@@ -44,6 +44,12 @@ model user {
   ecosystemInvitations   ecosystem_invitations[]
   ecosystemOrgs          ecosystem_orgs[]
   marketplaceSubscriptions marketplace_subscription[]
+  organisationInvitationsCreated  organisation_invitations[] @relation("organisation_invitations_createdBy")
+  organisationInvitationsApproved organisation_invitations[] @relation("organisation_invitations_approvedBy")
+  organisationInvitationsRejected organisation_invitations[] @relation("organisation_invitations_rejectedBy")
+  organisationInvitationsInfoRequested organisation_invitations[] @relation("organisation_invitations_infoRequestedBy")
+  organisationInvitationsAccepted organisation_invitations[] @relation("organisation_invitations_acceptedBy")
+  organisationInvitationsRevoked  organisation_invitations[] @relation("organisation_invitations_revokedBy")
 }
 
 model account {
@@ -172,6 +178,7 @@ model organisation {
   marketplaceSubscriptions  marketplace_subscription[]
   marketplaceUsageEvents    marketplace_usage_event[]
   billingUsageEvents        billing_usage_event[]
+  registeredByInvitation    organisation_invitations[]
 }
 
 model org_invitations {
@@ -188,6 +195,74 @@ model org_invitations {
   email               String?
   organisation        organisation @relation(fields: [orgId], references: [id])
   user                user         @relation(fields: [userId], references: [id])
+}
+
+/// Kind O (agency official) and Kind A (platform administrator) invitations — FLOW-ONB-02 Annex C.
+/// Kind M stays in org_invitations. Rows are never deleted: each is permanent control evidence, so
+/// every foreign key is ON DELETE RESTRICT. The partial unique indexes and CHECK constraints of
+/// Annex C.3 are added by hand in the migration.
+model organisation_invitations {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  /// The proposer: the inviter, or the root account for a root-issued Kind A.
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  /// ORGANISATION (Kind O) · PLATFORM_ADMIN (Kind A)
+  kind                String
+  /// Stored lower-cased and trimmed.
+  email               String    @db.VarChar(500)
+  /// PENDING_APPROVAL · PENDING · ACCEPTED · DECLINED · REJECTED · EXPIRED · REVOKED · VOID
+  status              String
+  orgName             String?   @db.VarChar(500)
+  registrationNumber  String?   @db.VarChar(100)
+  /// Kind O: FOUNDATIONAL_ISSUER · ACCREDITATION · BUSINESS_REGISTRATION
+  purpose             String?
+  purposeNote         String?
+  /// No foreign key until the designation table exists (Annex C.4).
+  designationId       String?   @db.Uuid
+  /// No foreign key until the accreditation table exists (Annex C.4).
+  accreditationId     String?   @db.Uuid
+  registeredOrgId     String?   @db.Uuid
+  requiresApproval    Boolean
+  approvedBy          String?   @db.Uuid
+  approvedAt          DateTime? @db.Timestamptz(6)
+  approvalDeadline    DateTime? @db.Timestamptz(6)
+  rejectedBy          String?   @db.Uuid
+  rejectedAt          DateTime? @db.Timestamptz(6)
+  rejectReason        String?
+  infoRequestedBy     String?   @db.Uuid
+  infoRequestedAt     DateTime? @db.Timestamptz(6)
+  infoRequest         String?
+  infoRespondedAt     DateTime? @db.Timestamptz(6)
+  infoResponse        String?
+  issuedByRoot        Boolean   @default(false)
+  rootCustodians      String[]
+  rootReason          String?
+  sentAt              DateTime? @db.Timestamptz(6)
+  lastSentAt          DateTime? @db.Timestamptz(6)
+  expiresAt           DateTime? @db.Timestamptz(6)
+  acceptedBy          String?   @db.Uuid
+  acceptedAt          DateTime? @db.Timestamptz(6)
+  declinedAt          DateTime? @db.Timestamptz(6)
+  revokedBy           String?   @db.Uuid
+  revokedAt           DateTime? @db.Timestamptz(6)
+  revokeReason        String?
+  voidedAt            DateTime? @db.Timestamptz(6)
+  voidReason          String?
+
+  creator       user          @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  approver      user?         @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  rejecter      user?         @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
+  infoRequester user?         @relation("organisation_invitations_infoRequestedBy", fields: [infoRequestedBy], references: [id], onDelete: Restrict)
+  acceptor      user?         @relation("organisation_invitations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
+  revoker       user?         @relation("organisation_invitations_revokedBy", fields: [revokedBy], references: [id], onDelete: Restrict)
+  registeredOrg organisation? @relation(fields: [registeredOrgId], references: [id], onDelete: Restrict)
+
+  @@index([status, expiresAt])
+  @@index([status, approvalDeadline])
+  @@index([createdBy, status])
+  @@index([email, status])
 }
 
 model user_devices {
