@@ -306,16 +306,22 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.logs.some((l) => l.includes('PLATFORM_ADMIN_SHORTFALL'))).toBe(true);
     });
 
-    it('AC-17: an unconfirmed Platform Admin cannot issue (E15), and can once confirmed', async () => {
-      ctx.confirmed.delete(dorji.id);
-      expect(await codeOf(ctx.service.create(dorji, kindA('x@ndi.bt')))).toBe(
-        InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED
-      );
-      expect(ctx.store.rows.size).toBe(0);
+    it.each([
+      ['an admin (Kind A)', kindA],
+      ['an agency (Kind O)', kindO]
+    ])(
+      'AC-17: an unconfirmed Platform Admin cannot issue %s invitation (E15), and can once confirmed',
+      async (_, kind) => {
+        ctx.confirmed.delete(dorji.id);
+        expect(await codeOf(ctx.service.create(dorji, kind('x@agency.gov.bt')))).toBe(
+          InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED
+        );
+        expect(ctx.store.rows.size).toBe(0);
 
-      ctx.confirmed.add(dorji.id);
-      expect((await ctx.service.create(dorji, kindA('x@ndi.bt'))).created).toBe(true);
-    });
+        ctx.confirmed.add(dorji.id);
+        expect((await ctx.service.create(dorji, kind('x@agency.gov.bt'))).created).toBe(true);
+      }
+    );
 
     it.each([
       ['a missing email', { kind: InvitationKind.PLATFORM_ADMIN, email: ' ' }],
@@ -425,10 +431,22 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED control failure'))).toBe(true);
     });
 
-    it('AC-17: an unconfirmed approver is refused (E15) and nothing changes', async () => {
+    it('AC-17: an unconfirmed approver of an admin (Kind A) invitation is refused (E15) and nothing changes', async () => {
       ctx.confirmed.delete(pema.id);
       expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
       expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+    });
+
+    it('AC-17: an unconfirmed approver of an agency (Kind O) invitation is refused (E15), and can approve once confirmed', async () => {
+      const agency = (await ctx.service.create(dorji, kindO('official@moice.gov.bt'))).invitation;
+      expect(agency.status).toBe(InvitationStatus.PENDING_APPROVAL);
+
+      ctx.confirmed.delete(pema.id);
+      expect(await codeOf(ctx.service.approve(pema, agency.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
+      expect(ctx.store.rows.get(agency.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+
+      ctx.confirmed.add(pema.id);
+      expect((await ctx.service.approve(pema, agency.id)).invitation.status).toBe(InvitationStatus.PENDING);
     });
 
     it('AC-20: a refusal with a reason is REJECTED, unsent, the inviter told, and can never be approved', async () => {
@@ -509,7 +527,7 @@ describe('OrganisationInvitationsService', () => {
       expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E7_ALREADY_ACCEPTED);
     });
 
-    it('AC-18: an unconfirmed invitee is refused (E15), stays PENDING, and can accept once confirmed', async () => {
+    it('AC-18: an unconfirmed admin (Kind A) invitee is refused (E15), stays PENDING, and can accept once confirmed', async () => {
       ctx.confirmed.delete(invitee.id);
       expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
       expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
@@ -570,6 +588,18 @@ describe('OrganisationInvitationsService', () => {
       expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E6_VOID);
       expect(ctx.store.rows.get(sent.id)).toMatchObject({ status: InvitationStatus.VOID });
       expect(ctx.store.admins.has(invitee.id)).toBe(false);
+    });
+
+    it('AC-18: an unconfirmed agency (Kind O) official is refused (E15), stays PENDING, and can accept once confirmed', async () => {
+      const official = ctx.person('Official', { email: 'official@moice.gov.bt', confirmed: false });
+      const o = (await ctx.service.create(dorji, kindO('official@moice.gov.bt'))).invitation;
+      await ctx.service.approve(pema, o.id);
+
+      expect(await codeOf(ctx.service.accept(official, o.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
+      expect(ctx.store.rows.get(o.id)?.status).toBe(InvitationStatus.PENDING);
+
+      ctx.confirmed.add(official.id);
+      expect((await ctx.service.accept(official, o.id)).status).toBe(InvitationStatus.ACCEPTED);
     });
 
     it('a Kind O acceptance records ACCEPTED as the authorisation to register, and grants no platform role', async () => {
