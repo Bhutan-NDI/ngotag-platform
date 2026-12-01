@@ -139,6 +139,48 @@ const ROOT_EMAIL = 'root@ndi.bt';
     expect((await store.findById(invitation.id))?.status).toBe(InvitationStatus.REJECTED);
   });
 
+  it('the expiry job lists overdue invitations oldest first in batches, and two racing runs expire each once (E10)', async () => {
+    const dorji = await actor(ids.dorji);
+    const overdue: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const { invitation } = await service.create(dorji, {
+        kind: InvitationKind.PLATFORM_ADMIN,
+        email: `expire-${n}@ndi.bt`
+      });
+      overdue.push(invitation.id);
+    }
+    await prisma.organisation_invitations.updateMany({
+      where: { id: { in: overdue } },
+      data: { approvalDeadline: new Date(Date.now() - 1000) }
+    });
+
+    expect((await store.listOverdue(new Date(), 2)).map((i) => i.id)).toEqual(overdue.slice(0, 2));
+
+    const told = jest.fn(async (): Promise<void> => undefined);
+    const job = new OrganisationInvitationsService(
+      store,
+      new SeededRootAccountPolicy(),
+      new AnchoredIdentityCheck(prisma as unknown as PrismaService),
+      { record: async (): Promise<void> => undefined },
+      {
+        invitationSent: async (): Promise<boolean> => true,
+        inviterTold: told,
+        approverTold: async (): Promise<void> => undefined
+      },
+      { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
+    );
+    const [first, second] = await Promise.all([job.expireOverdue(new Date()), job.expireOverdue(new Date())]);
+
+    expect(first + second).toBe(3);
+    expect(told).toHaveBeenCalledTimes(3);
+    const statuses = await prisma.organisation_invitations.findMany({
+      where: { id: { in: overdue } },
+      select: { status: true }
+    });
+    expect(statuses.map((r) => r.status)).toEqual(['EXPIRED', 'EXPIRED', 'EXPIRED']);
+    expect(await job.expireOverdue(new Date())).toBe(0);
+  });
+
   it('AC-26: deleting a user an invitation names is refused with a clear error, rows unchanged', async () => {
     const users = new UserRepository(prisma as unknown as PrismaService, { error: jest.fn() } as unknown as Logger);
 
