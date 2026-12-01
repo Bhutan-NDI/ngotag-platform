@@ -62,4 +62,19 @@ describe('UserRepository — identity anchor', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(ANCHOR);
     expect(logger.error).toHaveBeenCalledWith('Error in setIdentityAnchor: 22P02');
   });
+
+  it('moves an anchor to a new key only while the account still holds the old anchor', async () => {
+    const NEW_ANCHOR = 'b'.repeat(64);
+    const updateMany = jest.fn(async () => ({ count: 1 }));
+    const { repository } = repositoryWith(updateMany);
+
+    await expect(repository.moveIdentityAnchorToKey('user-1', ANCHOR, NEW_ANCHOR, 'v2')).resolves.toBe(true);
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'user-1', identityAnchor: ANCHOR },
+      data: expect.objectContaining({ identityAnchor: NEW_ANCHOR, identityAnchorKeyVersion: 'v2' })
+    });
+
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(repository.moveIdentityAnchorToKey('user-1', ANCHOR, NEW_ANCHOR, 'v2')).resolves.toBe(false);
+  });
 });

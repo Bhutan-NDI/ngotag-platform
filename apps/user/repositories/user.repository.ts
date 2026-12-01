@@ -1260,14 +1260,33 @@ export class UserRepository {
    * rotation is in progress (one per active key version).
    * Never logs: the anchors are linkable identifiers (ADR-001 Decision 6).
    */
-  async findUsersByIdentityAnchors(anchors: string[]): Promise<{ id: string }[]> {
+  async findUsersByIdentityAnchors(anchors: string[]): Promise<{ id: string; identityAnchor: string }[]> {
     if (!anchors.length) {
       return [];
     }
     return this.prisma.user.findMany({
       where: { identityAnchor: { in: anchors } },
-      select: { id: true }
+      select: { id: true, identityAnchor: true }
     });
+  }
+
+  /**
+   * Moves an account's anchor to the current key when it was computed under a previous one
+   * (ADR-001 *Locked in*): only while the account still holds `fromAnchor`, so a concurrent change is
+   * never overwritten. Without this no account leaves an old key, and that key can never be retired.
+   * @returns true if the anchor was moved
+   */
+  async moveIdentityAnchorToKey(
+    userId: string,
+    fromAnchor: string,
+    toAnchor: string,
+    toKeyVersion: string
+  ): Promise<boolean> {
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: userId, identityAnchor: fromAnchor },
+      data: { identityAnchor: toAnchor, identityAnchorKeyVersion: toKeyVersion, lastChangedDateTime: new Date() }
+    });
+    return 1 === count;
   }
 
   async getIdentityAnchorState(userId: string): Promise<{ id: string; identityAnchor: string | null } | null> {
