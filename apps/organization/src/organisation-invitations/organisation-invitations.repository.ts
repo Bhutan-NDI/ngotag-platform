@@ -82,14 +82,16 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
     return rows.map(toInvitation);
   }
 
-  async listOverdue(now: Date): Promise<OrganisationInvitation[]> {
+  async listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]> {
     const rows = await this.db.organisation_invitations.findMany({
       where: {
         OR: [
           { status: InvitationStatus.PENDING, expiresAt: { lte: now } },
           { status: InvitationStatus.PENDING_APPROVAL, approvalDeadline: { lte: now } }
         ]
-      }
+      },
+      orderBy: { createDateTime: 'asc' },
+      take: limit
     });
     return rows.map(toInvitation);
   }

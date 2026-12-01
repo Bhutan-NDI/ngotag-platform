@@ -60,12 +60,14 @@ class FakeStore implements OrganisationInvitationStore {
     return [...this.rows.values()].filter((r) => r.email === email);
   }
 
-  async listOverdue(now: Date): Promise<OrganisationInvitation[]> {
-    return [...this.rows.values()].filter(
-      (r) =>
-        (InvitationStatus.PENDING === r.status && r.expiresAt && r.expiresAt <= now) ||
-        (InvitationStatus.PENDING_APPROVAL === r.status && r.approvalDeadline && r.approvalDeadline <= now)
-    );
+  async listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]> {
+    return [...this.rows.values()]
+      .filter(
+        (r) =>
+          (InvitationStatus.PENDING === r.status && r.expiresAt && r.expiresAt <= now) ||
+          (InvitationStatus.PENDING_APPROVAL === r.status && r.approvalDeadline && r.approvalDeadline <= now)
+      )
+      .slice(0, limit);
   }
 
   async create(data: NewOrganisationInvitation): Promise<OrganisationInvitation> {
@@ -620,5 +622,70 @@ describe('OrganisationInvitationsService', () => {
 
     expect(result.delivered).toBe(false);
     expect(result.invitation.status).toBe(InvitationStatus.PENDING);
+  });
+
+  describe('the expiry job (E4, E10)', () => {
+    let overdue: OrganisationInvitation[];
+    const later = (): Date => new Date(Date.now() + THIRTY_ONE_DAYS);
+    beforeEach(async () => {
+      overdue = [];
+      for (const email of ['one@ndi.bt', 'two@ndi.bt', 'three@ndi.bt']) {
+        overdue.push((await ctx.service.create(dorji, kindA(email))).invitation);
+      }
+    });
+
+    it('carries on when one inviter cannot be told, and logs no address', async () => {
+      ctx.notifier.inviterTold.mockRejectedValueOnce(new Error('SMTP refused dorji@ndi.bt'));
+
+      expect(await ctx.service.expireOverdue(later())).toBe(3);
+      expect(overdue.map((i) => ctx.store.rows.get(i.id)?.status)).toEqual([
+        InvitationStatus.EXPIRED,
+        InvitationStatus.EXPIRED,
+        InvitationStatus.EXPIRED
+      ]);
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledTimes(3);
+      expect(ctx.logs.some((l) => l.includes('the inviter could not be told'))).toBe(true);
+      expect(ctx.logs.join('\n')).not.toContain('dorji@ndi.bt');
+    });
+
+    it('leaves an invitation that fails to expire for the next run, and expires the rest', async () => {
+      const failure = Object.assign(new Error('connection reset'), { code: 'P1017' });
+      jest.spyOn(ctx.store, 'updateIfStatus').mockRejectedValueOnce(failure);
+
+      expect(await ctx.service.expireOverdue(later())).toBe(2);
+      expect(ctx.store.rows.get(overdue[0].id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.logs.some((l) => l.includes(`${overdue[0].id} could not be expired`) && l.includes('P1017'))).toBe(
+        true
+      );
+
+      expect(await ctx.service.expireOverdue(later())).toBe(1);
+      expect(ctx.store.rows.get(overdue[0].id)?.status).toBe(InvitationStatus.EXPIRED);
+    });
+
+    it('handles at most one batch per run; the rest wait for the next run', async () => {
+      expect(await ctx.service.expireOverdue(later(), 2)).toBe(2);
+      expect(await ctx.service.expireOverdue(later(), 2)).toBe(1);
+      expect(await ctx.service.expireOverdue(later(), 2)).toBe(0);
+    });
+
+    it('two replicas running at once expire each invitation once and tell each inviter once', async () => {
+      const listed = jest.spyOn(ctx.store, 'listOverdue');
+      const [first, second] = await Promise.all([
+        ctx.service.expireOverdue(later()),
+        ctx.service.expireOverdue(later())
+      ]);
+
+      // Both runs found all three before either changed one, so they really raced.
+      const found = await Promise.all(listed.mock.results.map((r) => r.value));
+      expect(found.map((rows) => rows.length)).toEqual([3, 3]);
+      expect(first + second).toBe(3);
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledTimes(3);
+      expect(ctx.store.audit.filter((e) => 'EXPIRED' === e.action)).toHaveLength(3);
+    });
+
+    it('leaves invitations that are not yet overdue', async () => {
+      expect(await ctx.service.expireOverdue(new Date())).toBe(0);
+      expect(overdue.every((i) => InvitationStatus.PENDING_APPROVAL === ctx.store.rows.get(i.id)?.status)).toBe(true);
+    });
   });
 });

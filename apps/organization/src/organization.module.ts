@@ -27,6 +27,8 @@ import { ContextInterceptorModule } from '@credebl/context/contextInterceptorMod
 import { NATSClient } from '@credebl/common/NATSClient';
 import { OrganisationInvitationsController } from './organisation-invitations/organisation-invitations.controller';
 import { OrganisationInvitationsService } from './organisation-invitations/organisation-invitations.service';
+import { OrganisationInvitationExpiryScheduler } from './organisation-invitations/organisation-invitation-expiry.scheduler';
+import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaOrganisationInvitationStore } from './organisation-invitations/organisation-invitations.repository';
 import {
   AnchoredIdentityCheck,
@@ -60,7 +62,8 @@ import {
     LoggerModule,
     PlatformConfig,
     ContextInterceptorModule,
-    CacheModule.register()
+    CacheModule.register(),
+    ScheduleModule.forRoot()
   ],
   controllers: [OrganizationController, OrganisationInvitationsController],
   providers: [
@@ -81,6 +84,7 @@ import {
     NATSClient,
     // Kind O and Kind A invitations (FLOW-ONB-02)
     OrganisationInvitationsService,
+    OrganisationInvitationExpiryScheduler,
     {
       provide: ORGANISATION_INVITATION_STORE,
       useFactory: (prisma: PrismaService): PrismaOrganisationInvitationStore =>

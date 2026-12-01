@@ -173,8 +173,8 @@ export interface OrganisationInvitationStore {
     purpose: InvitationPurpose | null
   ): Promise<OrganisationInvitation | null>;
   listForEmail(email: string): Promise<OrganisationInvitation[]>;
-  /** PENDING past `expiresAt`, and PENDING_APPROVAL past `approvalDeadline` (E4, E10). */
-  listOverdue(now: Date): Promise<OrganisationInvitation[]>;
+  /** PENDING past `expiresAt`, and PENDING_APPROVAL past `approvalDeadline` (E4, E10); at most `limit`, oldest first. */
+  listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]>;
   /** Throws LiveInvitationExistsError when Annex C.3's one-live-invitation index refuses the row. */
   create(data: NewOrganisationInvitation): Promise<OrganisationInvitation>;
   /** Updates only while the record is still in `expectedStatus`; null if it has moved on (a concurrent change). */

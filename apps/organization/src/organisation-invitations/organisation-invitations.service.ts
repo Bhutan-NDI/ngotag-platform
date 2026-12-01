@@ -46,6 +46,9 @@ const STATUS_OF: Record<InvitationErrorCode, HttpStatus> = {
 /** Statuses an invitee never sees: the invitation was never sent to them. */
 const UNSENT = new Set([InvitationStatus.PENDING_APPROVAL, InvitationStatus.REJECTED]);
 
+/** How many overdue invitations one run of the expiry job handles; the rest wait for the next run. */
+export const EXPIRY_BATCH = 200;
+
 const MAX_ORG_NAME = 500;
 const MAX_REGISTRATION_NUMBER = 100;
 const MAX_EMAIL = 500;
@@ -87,6 +90,12 @@ export interface CreateInvitationResult {
 
 export function invitationError(code: InvitationErrorCode): HttpException {
   return new HttpException({ code, message: INVITATION_MESSAGES[code] }, STATUS_OF[code]);
+}
+
+/** A failure's code or type only: a message can carry an address or other personal data. */
+function errorName(error: unknown): string {
+  const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
+  return String(code ?? name ?? 'unknown error');
 }
 
 function normaliseEmail(raw: unknown): string {
@@ -445,13 +454,30 @@ export class OrganisationInvitationsService {
   // ── Expiry (E4, E10) ─────────────────────────────────────────────────────────────────────────────
 
   /** Marks overdue invitations EXPIRED. Run on a schedule; acceptance also checks expiry itself. */
-  async expireOverdue(now = new Date()): Promise<number> {
+  /**
+   * The expiry job (E4, E10, AC-04), run by OrganisationInvitationExpiryScheduler. Marks overdue invitations
+   * EXPIRED and tells each inviter. One invitation that fails is logged and left for the next run; it does
+   * not stop the rest. Replicas running it at the same time are harmless: each invitation is expired by a
+   * conditional update that only one of them can win, and only the winner tells the inviter.
+   */
+  async expireOverdue(now = new Date(), limit = EXPIRY_BATCH): Promise<number> {
     let expired = 0;
-    for (const invitation of await this.store.listOverdue(now)) {
-      const updated = await this.expire(invitation, now);
-      if (updated) {
-        expired++;
+    for (const invitation of await this.store.listOverdue(now, limit)) {
+      let updated: OrganisationInvitation | null;
+      try {
+        updated = await this.expire(invitation, now);
+      } catch (error) {
+        this.logger.error(`Invitation ${invitation.id} could not be expired; retried next run: ${errorName(error)}`);
+        continue;
+      }
+      if (!updated) {
+        continue;
+      }
+      expired++;
+      try {
         await this.notifier.inviterTold(updated, 'EXPIRED');
+      } catch (error) {
+        this.logger.warn(`Invitation ${invitation.id} expired, but the inviter could not be told: ${errorName(error)}`);
       }
     }
     return expired;
