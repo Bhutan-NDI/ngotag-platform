@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -57,7 +58,11 @@ import { UserActivityRepository } from 'libs/user-activity/repositories';
 import { ISchemaDetail } from '@credebl/common/interfaces/schema.interface';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { EmailService } from '@credebl/common/email.service';
-import { ProofResponseCodeService } from './response-code/proof-response-code.service';
+import {
+  newHostedScanToken,
+  ProofResponseCodeService,
+  REQUEST_DEADLINE_GRACE_SECONDS
+} from './response-code/proof-response-code.service';
 import {
   appendReturnUrl,
   buildReturnUrl,
@@ -67,7 +72,13 @@ import {
   parseRedirectUriAllowlist,
   toTerminalResponseCodeStatus
 } from './response-code/redirect-uri.util';
-import { IProofCallbackResult, ResponseCodeStatus } from './response-code/response-code.interface';
+import {
+  IHostedPage,
+  IHostedSession,
+  IHostedStatus,
+  IProofCallbackResult,
+  ResponseCodeStatus
+} from './response-code/response-code.interface';
 
 /**
  * The agent-controller value for `expiresInSeconds`: null or absent becomes undefined, so the field is
@@ -81,6 +92,27 @@ const toAgentExpiresInSeconds = (value: number | null | undefined): number | und
  * be sized to match. Capped at PROOF_REQUEST_EXPIRY_MAX_SECONDS so a deployment with a low purge ceiling still accepts it.
  */
 export const REDIRECT_DEFAULT_EXPIRES_IN_SECONDS = 600;
+
+/** Status reads allowed per hosted page per minute; the page polls every 2-5 s (DL-008). */
+const DEFAULT_HOSTED_STATUS_READS_PER_MINUTE = 60;
+
+function hostedStatusReadsPerMinute(): number {
+  const value = Number(process.env.HOSTED_STATUS_RATE_LIMIT_PER_MINUTE);
+  return Number.isInteger(value) && 0 < value ? value : DEFAULT_HOSTED_STATUS_READS_PER_MINUTE;
+}
+
+/** Where the NDI hosted page is served, e.g. https://id.bhutanndi.com (DL-012). Unset: no hosted page. */
+function hostedPageBaseUrl(): string | undefined {
+  return process.env.HOSTED_PAGE_BASE_URL?.trim().replace(/\/+$/, '') || undefined;
+}
+
+/**
+ * Public api-gateway URL for the hosted page's scan link. Unset: the QR code keeps the plain invitation, and returning
+ * users are not marked scanned (they send no connection message).
+ */
+function hostedScanBaseUrl(): string | undefined {
+  return process.env.HOSTED_SCAN_BASE_URL?.trim().replace(/\/+$/, '') || undefined;
+}
 
 function redirectDefaultExpiresInSeconds(): number {
   return Math.min(REDIRECT_DEFAULT_EXPIRES_IN_SECONDS, getMaxProofRequestExpiresInSeconds());
@@ -578,6 +610,8 @@ export class VerificationService {
         await this.verificationRepository.saveEmail(emailResponse as IEmailResponse[]);
         return emailResponse;
       } else {
+        // The agent counts the deadline from about now, so the hosted page never shows a later one (DL-017).
+        const requestedAt = Date.now();
         const presentationProof: IInvitation = await this.generateOOBProofReq(payload);
         const proofRequestInvitationUrl: string = presentationProof.invitationUrl;
         if (isShortenUrl) {
@@ -595,7 +629,14 @@ export class VerificationService {
           presentationProof.deepLinkURL = convertUrlToDeepLinkUrl(presentationProof.invitationUrl);
         }
         if (redirectUri) {
-          await this.attachRedirect(presentationProof, user.orgId, redirectUri, expiresInSeconds);
+          await this.attachRedirect(
+            presentationProof,
+            user.orgId,
+            redirectUri,
+            expiresInSeconds,
+            requestedAt,
+            proofRequestInvitationUrl
+          );
         }
         return presentationProof;
       }
@@ -612,7 +653,9 @@ export class VerificationService {
     presentationProof: IInvitation,
     orgId: string,
     redirectUri: string,
-    expiresInSeconds?: number
+    expiresInSeconds?: number,
+    requestedAt: number = Date.now(),
+    oobUrl: string = presentationProof.invitationUrl
   ): Promise<void> {
     const threadId = presentationProof.proofRecordThId;
     if (!threadId) {
@@ -631,6 +674,188 @@ export class VerificationService {
     if (presentationProof.deepLinkURL) {
       presentationProof.deepLinkURL = appendReturnUrl(presentationProof.deepLinkURL, presentationProof.returnUrl);
     }
+    await this.attachHostedPage(presentationProof, orgId, threadId, redirectUri, expiresInSeconds, requestedAt, oobUrl);
+  }
+
+  /**
+   * Creates the NDI hosted page's session beside the response_code session (HVP-SD §5.2, DL-017). It lives one grace
+   * period longer, so the page can read `expired` after the code session ends. Like the redirect itself, a failure
+   * leaves the invitation usable, only without hostedPageUrl.
+   * deepLinkURL carries returnUrl (E7, DL-007), so the hostedId holder can use up the code's single terminal read.
+   *
+   * With HOSTED_SCAN_BASE_URL set, the page's QR code points to the scan link instead of the invitation, so the platform
+   * sees the wallet fetch it, for new and returning users alike. The deep link stays the relying party's: once "Open
+   * Bhutan NDI" is tapped the page is already waiting, so routing it through the scan link would only add load.
+   */
+  private async attachHostedPage(
+    presentationProof: IInvitation,
+    orgId: string,
+    threadId: string,
+    redirectUri: string,
+    expiresInSeconds: number | undefined,
+    requestedAt: number,
+    oobUrl: string
+  ): Promise<void> {
+    const baseUrl = hostedPageBaseUrl();
+    if (!baseUrl) {
+      return;
+    }
+    const ttlSeconds = this.proofResponseCodeService.sessionTtlSeconds(expiresInSeconds);
+    const lifetimeMs = (expiresInSeconds ?? ttlSeconds) * 1000;
+    const scanBaseUrl = hostedScanBaseUrl();
+    const scanToken = scanBaseUrl ? newHostedScanToken() : undefined;
+    const scanUrl = scanToken ? `${scanBaseUrl}/verification/hosted/i/${scanToken}` : undefined;
+    try {
+      const hostedId = await this.proofResponseCodeService.createHostedSession(
+        {
+          orgId,
+          threadId,
+          proofRequestURL: scanUrl ?? presentationProof.invitationUrl,
+          oobUrl: scanUrl ? oobUrl : undefined,
+          deepLinkURL: presentationProof.deepLinkURL,
+          returnUrl: presentationProof.returnUrl,
+          redirectUri,
+          returnHost: new URL(redirectUri).host,
+          outOfBandId: presentationProof.outOfBandRecord?.id,
+          expiresAt: new Date(requestedAt + lifetimeMs).toISOString()
+        },
+        ttlSeconds + REQUEST_DEADLINE_GRACE_SECONDS,
+        scanToken
+      );
+      presentationProof.hostedPageUrl = `${baseUrl}/v/${hostedId}`;
+    } catch (error) {
+      this.logger.error(`[attachHostedPage] - failed to create hosted session: ${error?.message}`);
+    }
+  }
+
+  /** What the hosted page needs to show a request. Unknown and expired ids get the same not-found (HVP-SD §6). */
+  async getHostedPage(hostedId: string): Promise<IHostedPage> {
+    const session = await this.findHostedSession(hostedId);
+    return {
+      returnHost: session.returnHost,
+      redirectUri: session.redirectUri,
+      proofRequestURL: session.proofRequestURL,
+      deepLinkURL: session.deepLinkURL,
+      expiresAt: session.expiresAt
+    };
+  }
+
+  /** Adds returnUrlExpiresAt alongside returnUrl: when its response_code can no longer be exchanged. */
+  async getHostedStatus(hostedId: string): Promise<IHostedStatus> {
+    const hostedStatus = await this.readHostedStatus(hostedId);
+    const responseCode = hostedStatus.returnUrl && new URL(hostedStatus.returnUrl).searchParams.get('response_code');
+    if (!responseCode) {
+      return hostedStatus;
+    }
+    const remainingMs = await this.callHostedStore(() =>
+      this.proofResponseCodeService.responseCodeRemainingMs(responseCode)
+    );
+    return { ...hostedStatus, returnUrlExpiresAt: new Date(Date.now() + remainingMs).toISOString() };
+  }
+
+  /**
+   * The hosted page's polled status (HVP-SD §5.3). Reads the response_code session without consuming it, so the relying
+   * party can still exchange the code; callback-result cannot be used because a terminal read deletes the session.
+   */
+  private async readHostedStatus(hostedId: string): Promise<IHostedStatus> {
+    const session = await this.findHostedSession(hostedId);
+    const reads = await this.callHostedStore(() => this.proofResponseCodeService.countHostedStatusRead(hostedId));
+    if (reads > hostedStatusReadsPerMinute()) {
+      throw new RpcException({
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        message: ResponseMessages.verification.error.hostedStatusRateLimited,
+        error: 'Too Many Requests'
+      });
+    }
+    // Pending through the grace period: a result that lands then is still delivered, so `expired` is only reported
+    // once nothing can change it.
+    const graceMs = REQUEST_DEADLINE_GRACE_SECONDS * 1000;
+    const pastDeadline = Date.now() >= Date.parse(session.expiresAt) + graceMs;
+    const { threadId } = session;
+    const codeSession = await this.callHostedStore(() => this.proofResponseCodeService.getSessionByThreadId(threadId));
+    if (codeSession && ResponseCodeStatus.PENDING !== codeSession.status) {
+      return ResponseCodeStatus.EXPIRED === codeSession.status
+        ? { status: 'expired' }
+        : { status: codeSession.status, returnUrl: session.returnUrl };
+    }
+    if (!codeSession && session.outcome) {
+      // The code was already exchanged or its result window has passed: report the outcome, with nothing to return.
+      return { status: session.outcome };
+    }
+    if (pastDeadline) {
+      return { status: 'expired' };
+    }
+    // Optional: without the scan signal the page simply stays on pending (DL-016).
+    const scanned = await this.callHostedStore(() => this.proofResponseCodeService.isHostedScanned(hostedId));
+    return { status: scanned ? 'scanned' : 'pending' };
+  }
+
+  /**
+   * The wallet connected for an invitation, which it does as soon as it scans and before it shows the request
+   * (HVP-SD E10, DL-016). Sent by the connection service; never fails the connection webhook.
+   */
+  async markHostedScanned(outOfBandId: string, orgId: string): Promise<void> {
+    if (!outOfBandId || !orgId) {
+      return;
+    }
+    try {
+      await this.proofResponseCodeService.markHostedScanned(outOfBandId, orgId);
+    } catch (error) {
+      this.logger.warn(`[markHostedScanned] - could not mark ${outOfBandId} scanned: ${error?.message}`);
+    }
+  }
+
+  /**
+   * The wallet fetches the hosted page's scan link when it scans the QR code, before it decides
+   * how to handle the invitation, so this marks new and returning users scanned alike. `markScanned` is false for a
+   * fetch that is not the wallet's (no `Accept: application/json`), such as a link preview. Answers every fetch until
+   * the session ends; marking never fails the fetch.
+   */
+  async getHostedInvitation(scanToken: string, markScanned: boolean): Promise<string> {
+    const hostedId = scanToken
+      ? await this.callHostedStore(() => this.proofResponseCodeService.resolveHostedScan(scanToken))
+      : null;
+    const session = hostedId
+      ? await this.callHostedStore(() => this.proofResponseCodeService.getHostedSession(hostedId))
+      : null;
+    if (!session?.oobUrl) {
+      throw new RpcException(
+        new NotFoundException(ResponseMessages.verification.error.hostedSessionNotFound).getResponse()
+      );
+    }
+    if (markScanned) {
+      try {
+        // The session was just read, so marking it costs no second read.
+        await this.proofResponseCodeService.markHostedSessionScanned(session);
+      } catch (error) {
+        this.logger.warn(`[getHostedInvitation] - could not mark scanned: ${error?.message}`);
+      }
+    }
+    return session.oobUrl;
+  }
+
+  private async findHostedSession(hostedId: string): Promise<IHostedSession> {
+    const session = hostedId
+      ? await this.callHostedStore(() => this.proofResponseCodeService.getHostedSession(hostedId))
+      : null;
+    if (!session) {
+      throw new RpcException(
+        new NotFoundException(ResponseMessages.verification.error.hostedSessionNotFound).getResponse()
+      );
+    }
+    return session;
+  }
+
+  /** A store outage is a 503, never a not-found: the session may be fine once Redis is back. */
+  private async callHostedStore<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      this.logger.error(`[hosted] - session store unavailable: ${error?.message}`);
+      throw new RpcException(
+        new ServiceUnavailableException(ResponseMessages.verification.error.responseCodeUnavailable).getResponse()
+      );
+    }
   }
 
   private async updateResponseCodeSession({ proofPresentationPayload }: IProofPresentation): Promise<void> {
@@ -644,6 +869,7 @@ export class VerificationService {
         state,
         presentationId
       });
+      await this.proofResponseCodeService.recordHostedOutcome(threadId, status);
     } catch (error) {
       this.logger.error(`[updateResponseCodeSession] - error for threadId ${threadId}: ${error?.message}`);
     }
@@ -665,6 +891,15 @@ export class VerificationService {
       const consumed = await this.proofResponseCodeService.consume(responseCode, session.threadId);
       if (!consumed) {
         return expired;
+      }
+      // Integrations only know completed, failed and expired, so a refusal is reported as failed.
+      if (ResponseCodeStatus.DECLINED === session.status) {
+        return {
+          status: ResponseCodeStatus.FAILED,
+          reason: 'declined',
+          threadId: session.threadId,
+          result: session.result
+        };
       }
       return { status: session.status, threadId: session.threadId, result: session.result };
     } catch (error) {
