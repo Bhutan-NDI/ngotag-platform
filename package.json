@@ -26,6 +26,7 @@
     "seed": "ts-node libs/prisma-service/prisma/seed.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-kms": "^3.1044.0",
     "@aws-sdk/client-ses": "^3.997.0",
     "@azure/storage-blob": "12.26.0",
     "@elastic/ecs-winston-format": "^1.5.3",
@@ -223,6 +224,7 @@
       "^credebl/utility(|/.*)$": "<rootDir>/libs/utility/src/$1",
       "^@credebl/config(|/.*)$": "<rootDir>/libs/config/src/$1",
       "^@credebl/context(|/.*)$": "<rootDir>/libs/context/src/$1",
+      "^@credebl/identity-anchor(|/.*)$": "<rootDir>/libs/identity-anchor/src/$1",
       "^@credebl/logger(|/.*)$": "<rootDir>/libs/logger/src/$1"
     }
   },

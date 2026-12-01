@@ -27,6 +27,11 @@ model user {
   isFidoVerified         Boolean                  @default(false)
   publicProfile          Boolean                  @default(false)
   password               String?                  @db.VarChar
+  /// HMAC-SHA256(K, CID), hex. Never the CID itself. One account per citizen (ADR-001 Decisions 2, 3).
+  identityAnchor         String?                  @unique(map: "UQ_user_identity_anchor") @db.Char(64)
+  identityAnchorKeyVersion String?                @db.VarChar(100)
+  verifiedName           String?                  @db.VarChar(500)
+  identityAnchoredAt     DateTime?                @db.Timestamptz(6)
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
   userDevices            user_devices[]

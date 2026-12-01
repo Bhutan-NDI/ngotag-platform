@@ -1230,4 +1230,62 @@ export class UserRepository {
       throw error;
     }
   }
+
+  /**
+   * Accounts holding any of the given identity anchors. More than one anchor is passed while a key
+   * rotation is in progress (one per active key version).
+   * Never logs: the anchors are linkable identifiers (ADR-001 Decision 6).
+   */
+  async findUsersByIdentityAnchors(anchors: string[]): Promise<{ id: string }[]> {
+    if (!anchors.length) {
+      return [];
+    }
+    return this.prisma.user.findMany({
+      where: { identityAnchor: { in: anchors } },
+      select: { id: true }
+    });
+  }
+
+  async getIdentityAnchorState(userId: string): Promise<{ id: string; identityAnchor: string | null } | null> {
+    return this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, identityAnchor: true }
+    });
+  }
+
+  /**
+   * Anchors an account, once. Only an unanchored account is updated, so an account can never be
+   * re-pointed at a different citizen.
+   *
+   * @returns ANCHORED on success; NOT_UNANCHORED when the account is missing or already anchored;
+   *          ANCHOR_TAKEN when another account already holds the anchor (unique index, also covers a
+   *          race between two accounts confirming the same citizen).
+   */
+  async setIdentityAnchor(
+    userId: string,
+    anchor: string,
+    keyVersion: string,
+    verifiedName: string
+  ): Promise<'ANCHORED' | 'NOT_UNANCHORED' | 'ANCHOR_TAKEN'> {
+    try {
+      const { count } = await this.prisma.user.updateMany({
+        where: { id: userId, identityAnchor: null },
+        data: {
+          identityAnchor: anchor,
+          identityAnchorKeyVersion: keyVersion,
+          verifiedName,
+          identityAnchoredAt: new Date(),
+          lastChangedDateTime: new Date()
+        }
+      });
+      return 1 === count ? 'ANCHORED' : 'NOT_UNANCHORED';
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
+        return 'ANCHOR_TAKEN';
+      }
+      // Log the code only: a driver error's message can include the statement's parameters.
+      this.logger.error(`Error in setIdentityAnchor: ${error?.code ?? 'unknown error'}`);
+      throw new InternalServerErrorException('Could not save the confirmed identity');
+    }
+  }
 }
