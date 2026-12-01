@@ -41,6 +41,9 @@ export interface IdentityAnchorResult {
 
 const MAX_NAME_LENGTH = 500;
 
+/** Stable event name for the security log (FLOW-ONB-02 §10), so it can be searched and alerted on. */
+export const IDENTITY_ALREADY_ANCHORED_EVENT = 'IDENTITY_ALREADY_ANCHORED_TO_ANOTHER_ACCOUNT';
+
 const MESSAGES: Record<IdentityAnchorErrorCode, string> = {
   [IdentityAnchorErrorCode.INVALID_PROOF]: 'The identity proof was incomplete or invalid',
   [IdentityAnchorErrorCode.IDENTITY_IN_USE]: 'This identity is already confirmed on another account',
@@ -84,10 +87,11 @@ export class IdentityAnchoringService {
     }
 
     // Uniqueness across every active key version, so a rotation can't admit a second account.
-    const holders = await this.userRepository.findUsersByIdentityAnchors(anchors.all.map((a) => a.anchor));
-    if (holders.some((holder) => holder.id !== userId)) {
-      this.logger.warn(`Identity confirmation refused for user ${userId}: identity already used by another account`);
-      throw this.error(ConflictException, IdentityAnchorErrorCode.IDENTITY_IN_USE);
+    const anchorValues = anchors.all.map((a) => a.anchor);
+    const holders = await this.userRepository.findUsersByIdentityAnchors(anchorValues);
+    const otherHolders = holders.filter((holder) => holder.id !== userId).map((holder) => holder.id);
+    if (otherHolders.length) {
+      throw this.refuseIdentityInUse(userId, otherHolders);
     }
     if (holders.some((holder) => holder.id === userId)) {
       return { status: 'ALREADY_CONFIRMED' };
@@ -101,8 +105,12 @@ export class IdentityAnchoringService {
     );
 
     if ('ANCHOR_TAKEN' === outcome) {
-      this.logger.warn(`Identity confirmation refused for user ${userId}: identity already used by another account`);
-      throw this.error(ConflictException, IdentityAnchorErrorCode.IDENTITY_IN_USE);
+      // Lost a race to another account: look it up again so the security log names it.
+      const winners = await this.userRepository.findUsersByIdentityAnchors(anchorValues);
+      throw this.refuseIdentityInUse(
+        userId,
+        winners.filter((holder) => holder.id !== userId).map((holder) => holder.id)
+      );
     }
     if ('NOT_UNANCHORED' === outcome) {
       const account = await this.userRepository.getIdentityAnchorState(userId);
@@ -118,6 +126,22 @@ export class IdentityAnchoringService {
 
     this.logger.log(`Identity confirmed for user ${userId} (key version ${anchors.current.keyVersion})`);
     return { status: 'CONFIRMED', verifiedName };
+  }
+
+  /**
+   * FLOW-ONB-02 §10: "Confirm your identity refused because the identity is already anchored to another
+   * account" goes to the security log with the timestamp and both account IDs, never the CID or anchor.
+   * The person is told only that the identity is linked to another account; the response names neither
+   * the other account nor its address (SCR-ONB-06 "Error — already used").
+   * TODO(FLOW-ONB-02 §10): the silent alert to NDI's security team and DevSecOps for a Platform Admin or
+   * Kind A invitee — the alerting channel is not specified yet.
+   */
+  private refuseIdentityInUse(userId: string, otherAccountIds: string[]): Error {
+    this.logger.warn(
+      `[security] ${IDENTITY_ALREADY_ANCHORED_EVENT}: Confirm your identity refused for account ${userId}; ` +
+        `identity already anchored to account ${otherAccountIds.length ? otherAccountIds.join(', ') : 'unknown'}`
+    );
+    return this.error(ConflictException, IdentityAnchorErrorCode.IDENTITY_IN_USE);
   }
 
   private normaliseName(rawName: unknown): string {

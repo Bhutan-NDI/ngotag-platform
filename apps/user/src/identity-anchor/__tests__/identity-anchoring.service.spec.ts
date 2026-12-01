@@ -12,7 +12,12 @@
 import { HttpException, Logger } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import { IdentityAnchorKeyProvider, InMemoryIdentityAnchorKeyProvider } from '@credebl/identity-anchor';
-import { IdentityAnchorErrorCode, IdentityAnchorResult, IdentityAnchoringService } from '../identity-anchoring.service';
+import {
+  IDENTITY_ALREADY_ANCHORED_EVENT,
+  IdentityAnchorErrorCode,
+  IdentityAnchorResult,
+  IdentityAnchoringService
+} from '../identity-anchoring.service';
 
 const CID_A = '11512345678';
 const CID_B = '10987654321';
@@ -53,7 +58,9 @@ class FakeUserTable {
     }),
     setIdentityAnchor: jest.fn(async (id: string, anchor: string, keyVersion: string, verifiedName: string) => {
       if (this.raceOnNextSet) {
+        // Another account anchors the same citizen between our check and our write.
         this.raceOnNextSet = false;
+        this.add('race-winner', { anchor, keyVersion });
         return 'ANCHOR_TAKEN' as const;
       }
       const row = this.rows.get(id);
@@ -162,6 +169,19 @@ describe('IdentityAnchoringService', () => {
     expect(table.rows.get('user-2')?.identityAnchor).toBeNull();
   });
 
+  it('logs the refusal to the security log with both account IDs, and tells the person neither (FLOW-ONB-02 §10)', async () => {
+    const { table, observed, confirm } = setUp();
+    table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+    table.add('user-2');
+
+    const outcome = await confirm('user-2', { cid: CID_A, name: NAME });
+
+    const securityLine = observed.text.find((line) => line.includes(IDENTITY_ALREADY_ANCHORED_EVENT));
+    expect(securityLine).toContain('account user-2');
+    expect(securityLine).toContain('account user-1');
+    expect(JSON.stringify((outcome as HttpException).getResponse())).not.toContain('user-1');
+  });
+
   it('refuses a second account for the same citizen after a key rotation (old anchor still on record)', async () => {
     const { table, confirm } = setUp(new InMemoryIdentityAnchorKeyProvider({ v1: K1, v2: K2 }, 'v2'));
     table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
@@ -173,11 +193,14 @@ describe('IdentityAnchoringService', () => {
   });
 
   it('refuses when another account wins a race for the same citizen (unique index)', async () => {
-    const { table, confirm } = setUp();
+    const { table, observed, confirm } = setUp();
     table.add('user-2');
     table.raceOnNextSet = true;
 
     expect(codeOf(await confirm('user-2', { cid: CID_A, name: NAME }))).toBe(IdentityAnchorErrorCode.IDENTITY_IN_USE);
+    expect(observed.text.find((line) => line.includes(IDENTITY_ALREADY_ANCHORED_EVENT))).toContain(
+      'account race-winner'
+    );
   });
 
   it('refuses to re-point an account already confirmed to a different citizen', async () => {
