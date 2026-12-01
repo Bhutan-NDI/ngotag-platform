@@ -1,0 +1,594 @@
+/**
+ * FLOW-ONB-02 — Kind O and Kind A invitations. Test names cite the spec's acceptance criteria.
+ *
+ * Constructed directly with an in-memory store that enforces Annex C.3's one-live-invitation rule
+ * and rolls back on error, like a transaction. The database-level rules themselves (AC-22) are
+ * tested against a migrated schema, not here.
+ */
+import { HttpException, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { CreateInvitationInput, OrganisationInvitationsService } from '../organisation-invitations.service';
+import {
+  InvitationActor,
+  InvitationAuditEvent,
+  InvitationErrorCode,
+  InvitationKind,
+  InvitationPurpose,
+  InvitationStatus,
+  LiveInvitationExistsError,
+  NewOrganisationInvitation,
+  OrganisationInvitation,
+  OrganisationInvitationStore
+} from '../organisation-invitations.types';
+
+const DAY = 24 * 60 * 60 * 1000;
+const THIRTY_ONE_DAYS = 31 * DAY;
+const ROOT_EMAIL = 'root@ndi.bt';
+
+interface Person extends InvitationActor {
+  name: string;
+}
+
+class FakeStore implements OrganisationInvitationStore {
+  rows = new Map<string, OrganisationInvitation>();
+  admins = new Set<string>();
+  people = new Map<string, Person>();
+  audit: InvitationAuditEvent[] = [];
+
+  async findById(id: string): Promise<OrganisationInvitation | null> {
+    const row = this.rows.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async findLive(
+    kind: InvitationKind,
+    email: string,
+    purpose: InvitationPurpose | null
+  ): Promise<OrganisationInvitation | null> {
+    return (
+      [...this.rows.values()].find(
+        (r) =>
+          r.kind === kind &&
+          r.email === email &&
+          (InvitationKind.PLATFORM_ADMIN === kind || r.purpose === purpose) &&
+          (InvitationStatus.PENDING === r.status || InvitationStatus.PENDING_APPROVAL === r.status)
+      ) ?? null
+    );
+  }
+
+  async listForEmail(email: string): Promise<OrganisationInvitation[]> {
+    return [...this.rows.values()].filter((r) => r.email === email);
+  }
+
+  async listOverdue(now: Date): Promise<OrganisationInvitation[]> {
+    return [...this.rows.values()].filter(
+      (r) =>
+        (InvitationStatus.PENDING === r.status && r.expiresAt && r.expiresAt <= now) ||
+        (InvitationStatus.PENDING_APPROVAL === r.status && r.approvalDeadline && r.approvalDeadline <= now)
+    );
+  }
+
+  async create(data: NewOrganisationInvitation): Promise<OrganisationInvitation> {
+    if (await this.findLive(data.kind, data.email, data.purpose)) {
+      throw new LiveInvitationExistsError();
+    }
+    const now = new Date();
+    const row: OrganisationInvitation = {
+      id: randomUUID(),
+      createDateTime: now,
+      lastChangedDateTime: now,
+      accreditationId: null,
+      registeredOrgId: null,
+      approvedBy: null,
+      approvedAt: null,
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectReason: null,
+      infoRequestedBy: null,
+      infoRequestedAt: null,
+      infoRequest: null,
+      infoRespondedAt: null,
+      infoResponse: null,
+      acceptedBy: null,
+      acceptedAt: null,
+      declinedAt: null,
+      revokedBy: null,
+      revokedAt: null,
+      revokeReason: null,
+      voidedAt: null,
+      voidReason: null,
+      ...data
+    };
+    this.rows.set(row.id, row);
+    return { ...row };
+  }
+
+  async updateIfStatus(id: string, expected: InvitationStatus, change: object): Promise<OrganisationInvitation | null> {
+    const row = this.rows.get(id);
+    if (!row || row.status !== expected) {
+      return null;
+    }
+    Object.assign(row, change);
+    return { ...row };
+  }
+
+  async listPlatformAdmins(): Promise<{ id: string; email: string | null }[]> {
+    return [...this.admins].map((id) => ({ id, email: this.people.get(id)?.email ?? null }));
+  }
+
+  async isPlatformAdmin(userId: string): Promise<boolean> {
+    return this.admins.has(userId);
+  }
+
+  async getUserName(userId: string): Promise<string | null> {
+    return this.people.get(userId)?.name ?? null;
+  }
+
+  async grantPlatformAdmin(userId: string): Promise<void> {
+    this.admins.add(userId);
+  }
+
+  async transaction<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T> {
+    const rows = new Map([...this.rows].map(([k, v]) => [k, { ...v }]));
+    const admins = new Set(this.admins);
+    const audit = [...this.audit];
+    try {
+      return await work(this);
+    } catch (error) {
+      this.rows = rows;
+      this.admins = admins;
+      this.audit = audit;
+      throw error;
+    }
+  }
+
+  serialisedCalls = 0;
+
+  async serialisedOnPlatformAdmins<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T> {
+    this.serialisedCalls++;
+    return this.transaction(work);
+  }
+}
+
+interface Harness {
+  store: FakeStore;
+  service: OrganisationInvitationsService;
+  notifier: { invitationSent: jest.Mock; inviterTold: jest.Mock; approverTold: jest.Mock };
+  logs: string[];
+  confirmed: Set<string>;
+  person: (name: string, opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string }) => Person;
+  root: Person;
+}
+
+function setUp(): Harness {
+  const store = new FakeStore();
+  const confirmed = new Set<string>();
+  const logs: string[] = [];
+  const logger = {
+    log: jest.fn((m: string) => logs.push(m)),
+    warn: jest.fn((m: string) => logs.push(m)),
+    error: jest.fn((m: string) => logs.push(m))
+  };
+  const notifier = {
+    invitationSent: jest.fn(async () => true),
+    inviterTold: jest.fn(async () => undefined),
+    approverTold: jest.fn(async () => undefined)
+  };
+  const service = new OrganisationInvitationsService(
+    store,
+    { isRootAccount: (u): boolean => u.email?.toLowerCase() === ROOT_EMAIL },
+    { isConfirmed: async (id): Promise<boolean> => confirmed.has(id) },
+    {
+      record: async (s, event): Promise<void> => {
+        (s as FakeStore).audit.push(event);
+      }
+    },
+    notifier,
+    logger as unknown as Logger
+  );
+
+  const person = (
+    name: string,
+    opts: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string } = {}
+  ): Person => {
+    const p: Person = {
+      id: randomUUID(),
+      name,
+      email: opts.email ?? `${name.toLowerCase()}@ndi.bt`,
+      isEmailVerified: opts.verified ?? true
+    };
+    store.people.set(p.id, p);
+    if (opts.admin) {
+      store.admins.add(p.id);
+    }
+    if (opts.confirmed ?? true) {
+      confirmed.add(p.id);
+    }
+    return p;
+  };
+
+  const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL });
+  return { store, service, notifier, logs, confirmed, person, root };
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await promise;
+    return undefined;
+  } catch (error) {
+    if (error instanceof HttpException) {
+      return (error.getResponse() as { code: string }).code;
+    }
+    throw error;
+  }
+}
+
+const kindA = (email: string): CreateInvitationInput => ({ kind: InvitationKind.PLATFORM_ADMIN, email });
+const kindO = (email: string, purpose = InvitationPurpose.FOUNDATIONAL_ISSUER): CreateInvitationInput => ({
+  kind: InvitationKind.ORGANISATION,
+  email,
+  orgName: 'Registrar of Companies',
+  registrationNumber: 'GOV-001',
+  purpose
+});
+
+describe('OrganisationInvitationsService', () => {
+  let ctx: ReturnType<typeof setUp>;
+  let dorji: Person;
+  let pema: Person;
+
+  beforeEach(() => {
+    ctx = setUp();
+    dorji = ctx.person('Dorji', { admin: true });
+    pema = ctx.person('Pema', { admin: true });
+  });
+
+  describe('issuing (step 1)', () => {
+    it('records a Kind A invitation PENDING_APPROVAL with a 30-day approval deadline, and sends nothing', async () => {
+      const { invitation, created } = await ctx.service.create(dorji, kindA('  New.Admin@NDI.bt '));
+
+      expect(created).toBe(true);
+      expect(invitation).toMatchObject({
+        kind: InvitationKind.PLATFORM_ADMIN,
+        email: 'new.admin@ndi.bt',
+        status: InvitationStatus.PENDING_APPROVAL,
+        requiresApproval: true,
+        createdBy: dorji.id,
+        expiresAt: null
+      });
+      expect(invitation.approvalDeadline.getTime() - Date.now()).toBeGreaterThan(29 * DAY);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(ctx.store.audit.map((e) => e.action)).toEqual(['CREATED']);
+    });
+
+    it('sends a business-registration Kind O straight away: no second approval (P3), 30-day expiry', async () => {
+      const { invitation, delivered } = await ctx.service.create(
+        dorji,
+        kindO('owner@business.bt', InvitationPurpose.BUSINESS_REGISTRATION)
+      );
+
+      expect(invitation.status).toBe(InvitationStatus.PENDING);
+      expect(invitation.requiresApproval).toBe(false);
+      expect(invitation.expiresAt.getTime() - Date.now()).toBeGreaterThan(29 * DAY);
+      expect(delivered).toBe(true);
+    });
+
+    it('needs approval for a foundational-issuer Kind O', async () => {
+      const { invitation } = await ctx.service.create(dorji, kindO('registrar@moice.gov.bt'));
+      expect(invitation.status).toBe(InvitationStatus.PENDING_APPROVAL);
+    });
+
+    it('is idempotent on (email, purpose): a second request returns the live invitation', async () => {
+      const first = await ctx.service.create(dorji, kindO('registrar@moice.gov.bt'));
+      const second = await ctx.service.create(pema, kindO('REGISTRAR@moice.gov.bt'));
+
+      expect(second).toEqual({ invitation: first.invitation, created: false });
+      expect(ctx.store.rows.size).toBe(1);
+    });
+
+    it('E1: refuses someone who is not a Platform Admin, recording nothing', async () => {
+      const outsider = ctx.person('Outsider');
+      expect(await codeOf(ctx.service.create(outsider, kindA('x@ndi.bt')))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+      expect(ctx.store.rows.size).toBe(0);
+    });
+
+    it('E3: refuses a Kind A invitation to someone already a Platform Admin', async () => {
+      expect(await codeOf(ctx.service.create(dorji, kindA('PEMA@ndi.bt')))).toBe(
+        InvitationErrorCode.E3_ALREADY_PLATFORM_ADMIN
+      );
+    });
+
+    it('AC-12: with only one named Platform Admin active, an invitation needing approval is not issued and the shortfall is logged', async () => {
+      ctx.store.admins.delete(pema.id);
+
+      expect(await codeOf(ctx.service.create(dorji, kindA('x@ndi.bt')))).toBe(InvitationErrorCode.E12_NO_SECOND_ADMIN);
+      expect(ctx.store.rows.size).toBe(0);
+      expect(ctx.logs.some((l) => l.includes('PLATFORM_ADMIN_SHORTFALL'))).toBe(true);
+    });
+
+    it('AC-17: an unconfirmed Platform Admin cannot issue (E15), and can once confirmed', async () => {
+      ctx.confirmed.delete(dorji.id);
+      expect(await codeOf(ctx.service.create(dorji, kindA('x@ndi.bt')))).toBe(
+        InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED
+      );
+      expect(ctx.store.rows.size).toBe(0);
+
+      ctx.confirmed.add(dorji.id);
+      expect((await ctx.service.create(dorji, kindA('x@ndi.bt'))).created).toBe(true);
+    });
+
+    it.each([
+      ['a missing email', { kind: InvitationKind.PLATFORM_ADMIN, email: ' ' }],
+      ['an unknown kind', { kind: 'MEMBER', email: 'x@ndi.bt' }],
+      ['Kind O with no organisation name', { ...kindO('x@ndi.bt'), orgName: '' }],
+      ['Kind O with an unknown purpose', { ...kindO('x@ndi.bt'), purpose: 'OTHER' }],
+      ['Kind O for an accreditation (created by FLOW-ACC-01)', kindO('x@ndi.bt', InvitationPurpose.ACCREDITATION)],
+      [
+        'a designation on a non-issuer purpose',
+        { ...kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION), designationId: 'd-1' }
+      ],
+      ['Kind A naming an organisation', { ...kindA('x@ndi.bt'), orgName: 'Something' }]
+    ])('refuses %s', async (_label, input) => {
+      expect(await codeOf(ctx.service.create(dorji, input as never))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
+  });
+
+  describe('the root account (S9, P8)', () => {
+    beforeEach(() => {
+      ctx.store.admins.delete(pema.id);
+      ctx.store.admins.delete(dorji.id);
+    });
+
+    it('AC-13: issues a Kind A at bootstrap with custodians named; sent at once, logged as a root-account use', async () => {
+      const { invitation, delivered } = await ctx.service.create(ctx.root, {
+        ...kindA('first.admin@ndi.bt'),
+        rootCustodians: ['Custodian One', ' Custodian Two '],
+        rootReason: 'Bootstrap'
+      });
+
+      expect(invitation).toMatchObject({
+        status: InvitationStatus.PENDING,
+        issuedByRoot: true,
+        requiresApproval: false,
+        rootCustodians: ['Custodian One', 'Custodian Two'],
+        rootReason: 'Bootstrap'
+      });
+      expect(delivered).toBe(true);
+      expect(ctx.logs.find((l) => l.includes('ROOT_ACCOUNT_USED'))).toContain('Custodian One, Custodian Two');
+    });
+
+    it('is not refused for being unconfirmed: the root account is never anchored (AC-17)', async () => {
+      expect(ctx.confirmed.has(ctx.root.id)).toBe(false);
+      expect((await ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] })).created).toBe(true);
+    });
+
+    it('AC-13: naming no custodians is refused (E14)', async () => {
+      expect(await codeOf(ctx.service.create(ctx.root, kindA('a@ndi.bt')))).toBe(
+        InvitationErrorCode.E14_ROOT_OUTSIDE_S9
+      );
+    });
+
+    it('AC-15: with two named admins active it is refused (E14) and logged as a control failure', async () => {
+      ctx.store.admins.add(dorji.id);
+      ctx.store.admins.add(pema.id);
+
+      expect(await codeOf(ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] }))).toBe(
+        InvitationErrorCode.E14_ROOT_OUTSIDE_S9
+      );
+      expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED control failure'))).toBe(true);
+    });
+
+    it('issues no Kind O (S9)', async () => {
+      expect(await codeOf(ctx.service.create(ctx.root, { ...kindO('a@x.bt'), rootCustodians: ['C1'] }))).toBe(
+        InvitationErrorCode.E14_ROOT_OUTSIDE_S9
+      );
+    });
+
+    it('AC-16: once two named admins are active, a still-pending root-issued invitation is VOID at acceptance', async () => {
+      const invitee = ctx.person('Invitee', { email: 'late@ndi.bt' });
+      const { invitation } = await ctx.service.create(ctx.root, { ...kindA('late@ndi.bt'), rootCustodians: ['C1'] });
+      ctx.store.admins.add(dorji.id);
+      ctx.store.admins.add(pema.id);
+
+      expect(await codeOf(ctx.service.accept(invitee, invitation.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(ctx.store.rows.get(invitation.id)?.status).toBe(InvitationStatus.VOID);
+      expect(ctx.store.admins.has(invitee.id)).toBe(false);
+      expect(ctx.store.serialisedCalls).toBeGreaterThan(0);
+    });
+  });
+
+  describe('second approval (step 2)', () => {
+    let pending: OrganisationInvitation;
+    beforeEach(async () => {
+      pending = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
+    });
+
+    it('a second, distinct Platform Admin approves: PENDING with a 14-day expiry, and the invitation is sent', async () => {
+      const { invitation, delivered } = await ctx.service.approve(pema, pending.id);
+
+      expect(invitation).toMatchObject({ status: InvitationStatus.PENDING, approvedBy: pema.id });
+      expect(invitation.expiresAt.getTime() - Date.now()).toBeGreaterThan(13 * DAY);
+      expect(invitation.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(14 * DAY);
+      expect(delivered).toBe(true);
+      expect(ctx.store.audit.map((e) => e.action)).toEqual(['CREATED', 'APPROVED']);
+    });
+
+    it('AC-03: the inviter cannot approve their own invitation (E11); the attempt is logged', async () => {
+      expect(await codeOf(ctx.service.approve(dorji, pending.id))).toBe(InvitationErrorCode.E11_SELF_APPROVAL);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.logs.some((l) => l.includes('SELF_APPROVAL control failure'))).toBe(true);
+    });
+
+    it('AC-11: the root account cannot approve (E13); logged as a root-account use; still PENDING_APPROVAL', async () => {
+      expect(await codeOf(ctx.service.approve(ctx.root, pending.id))).toBe(InvitationErrorCode.E13_ROOT_CANNOT_APPROVE);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED control failure'))).toBe(true);
+    });
+
+    it('AC-17: an unconfirmed approver is refused (E15) and nothing changes', async () => {
+      ctx.confirmed.delete(pema.id);
+      expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+    });
+
+    it('AC-20: a refusal with a reason is REJECTED, unsent, the inviter told, and can never be approved', async () => {
+      const rejected = await ctx.service.reject(pema, pending.id, '  Not NDI staff  ');
+
+      expect(rejected).toMatchObject({
+        status: InvitationStatus.REJECTED,
+        rejectedBy: pema.id,
+        rejectReason: 'Not NDI staff'
+      });
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: pending.id }), 'REJECTED');
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.WRONG_STATE);
+    });
+
+    it.each([[''], ['   '], [undefined]])('AC-20: a refusal with no reason (%p) is refused (E16)', async (reason) => {
+      expect(await codeOf(ctx.service.reject(pema, pending.id, reason))).toBe(InvitationErrorCode.E16_REASON_REQUIRED);
+    });
+
+    it('AC-04 / E10: never approved, it expires unsent after 30 days and the inviter is told', async () => {
+      const later = new Date(Date.now() + THIRTY_ONE_DAYS);
+
+      expect(await ctx.service.expireOverdue(later)).toBe(1);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.EXPIRED);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: pending.id }), 'EXPIRED');
+    });
+
+    it('AC-27: the approver asks, the inviter replies; still PENDING_APPROVAL, deadline unchanged', async () => {
+      const asked = await ctx.service.requestInformation(pema, pending.id, 'Which division?');
+      const answered = await ctx.service.respondToInformationRequest(dorji, pending.id, 'Digital services');
+
+      expect(asked).toMatchObject({
+        status: InvitationStatus.PENDING_APPROVAL,
+        infoRequest: 'Which division?',
+        infoRequestedBy: pema.id
+      });
+      expect(answered).toMatchObject({ status: InvitationStatus.PENDING_APPROVAL, infoResponse: 'Digital services' });
+      expect(answered.approvalDeadline).toEqual(pending.approvalDeadline);
+      expect(ctx.store.audit.map((e) => e.action)).toEqual(['CREATED', 'INFO_REQUESTED', 'INFO_RESPONDED']);
+    });
+
+    it('AC-27: a question from the inviter, or a reply from anyone but the inviter, is refused', async () => {
+      expect(await codeOf(ctx.service.requestInformation(dorji, pending.id, 'Q?'))).toBe(
+        InvitationErrorCode.E11_SELF_APPROVAL
+      );
+      await ctx.service.requestInformation(pema, pending.id, 'Q?');
+      expect(await codeOf(ctx.service.respondToInformationRequest(pema, pending.id, 'A'))).toBe(
+        InvitationErrorCode.E1_NOT_AUTHORISED
+      );
+    });
+  });
+
+  describe('the invitee (steps 5–9)', () => {
+    let invitee: Person;
+    let sent: OrganisationInvitation;
+    beforeEach(async () => {
+      invitee = ctx.person('Invitee', { email: 'Name@Agency.gov.bt' });
+      const created = (await ctx.service.create(dorji, kindA('name@agency.gov.bt'))).invitation;
+      sent = (await ctx.service.approve(pema, created.id)).invitation;
+    });
+
+    it('AC-14 / AC-25: accepts (address compared ignoring case) and becomes a Platform Admin, inviter and approver recorded', async () => {
+      const view = await ctx.service.accept(invitee, sent.id);
+
+      expect(view.status).toBe(InvitationStatus.ACCEPTED);
+      expect(ctx.store.admins.has(invitee.id)).toBe(true);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({
+        createdBy: dorji.id,
+        approvedBy: pema.id,
+        acceptedBy: invitee.id
+      });
+      expect(ctx.store.serialisedCalls).toBeGreaterThan(0);
+    });
+
+    it('AC-06: accepting again is refused (E7) with no state change', async () => {
+      await ctx.service.accept(invitee, sent.id);
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E7_ALREADY_ACCEPTED);
+    });
+
+    it('AC-18: an unconfirmed invitee is refused (E15), stays PENDING, and can accept once confirmed', async () => {
+      ctx.confirmed.delete(invitee.id);
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E15_IDENTITY_NOT_CONFIRMED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
+
+      ctx.confirmed.add(invitee.id);
+      expect((await ctx.service.accept(invitee, sent.id)).status).toBe(InvitationStatus.ACCEPTED);
+    });
+
+    it('AC-21: another address can neither read nor accept it (E17); it stays acceptable by the invited address', async () => {
+      const other = ctx.person('Other');
+
+      expect(await codeOf(ctx.service.readForInvitee(other, sent.id))).toBe(InvitationErrorCode.E17_DIFFERENT_ADDRESS);
+      expect(await codeOf(ctx.service.accept(other, sent.id))).toBe(InvitationErrorCode.E17_DIFFERENT_ADDRESS);
+      expect((await ctx.service.accept(invitee, sent.id)).status).toBe(InvitationStatus.ACCEPTED);
+    });
+
+    it('AC-24: an unverified account is refused (E18) the same way whatever the invitation, and nothing changes', async () => {
+      const unverified = { ...invitee, isEmailVerified: false };
+      const stranger = ctx.person('Stranger', { verified: false });
+
+      expect(await codeOf(ctx.service.readForInvitee(unverified, sent.id))).toBe(
+        InvitationErrorCode.E18_EMAIL_NOT_VERIFIED
+      );
+      expect(await codeOf(ctx.service.accept(unverified, sent.id))).toBe(InvitationErrorCode.E18_EMAIL_NOT_VERIFIED);
+      expect(await codeOf(ctx.service.decline(stranger, sent.id))).toBe(InvitationErrorCode.E18_EMAIL_NOT_VERIFIED);
+      expect(await codeOf(ctx.service.readForInvitee(stranger, randomUUID()))).toBe(
+        InvitationErrorCode.E18_EMAIL_NOT_VERIFIED
+      );
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
+    });
+
+    it('shows the invitee who invited them and what it is for, and lists only sent invitations', async () => {
+      await ctx.service.create(dorji, kindO('name@agency.gov.bt')); // awaiting approval: not shown
+
+      expect(await ctx.service.readForInvitee(invitee, sent.id)).toMatchObject({
+        invitedBy: 'Dorji',
+        kind: InvitationKind.PLATFORM_ADMIN
+      });
+      expect((await ctx.service.listForInvitee(invitee)).map((v) => v.id)).toEqual([sent.id]);
+    });
+
+    it('A2: declines; DECLINED and the inviter told', async () => {
+      expect((await ctx.service.decline(invitee, sent.id)).status).toBe(InvitationStatus.DECLINED);
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id }), 'DECLINED');
+    });
+
+    it('AC-07: an expired invitation is refused (E4) and marked EXPIRED', async () => {
+      ctx.store.rows.get(sent.id).expiresAt = new Date(Date.now() - 1000);
+
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E4_EXPIRED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.EXPIRED);
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E4_EXPIRED);
+    });
+
+    it('AC-05 / E6: the inviter lost the Platform Admin role before acceptance; VOID and no membership', async () => {
+      ctx.store.admins.delete(dorji.id);
+
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({ status: InvitationStatus.VOID });
+      expect(ctx.store.admins.has(invitee.id)).toBe(false);
+    });
+
+    it('a Kind O acceptance records ACCEPTED as the authorisation to register, and grants no platform role', async () => {
+      const official = ctx.person('Official', { email: 'official@moice.gov.bt' });
+      const o = (await ctx.service.create(dorji, kindO('official@moice.gov.bt'))).invitation;
+      await ctx.service.approve(pema, o.id);
+
+      expect((await ctx.service.accept(official, o.id)).status).toBe(InvitationStatus.ACCEPTED);
+      expect(ctx.store.admins.has(official.id)).toBe(false);
+      expect(ctx.store.serialisedCalls).toBe(0);
+    });
+  });
+
+  it('E8: a failed delivery keeps the invitation PENDING and reports it to the inviter', async () => {
+    ctx.notifier.invitationSent.mockRejectedValueOnce(new Error('SMTP down'));
+
+    const result = await ctx.service.create(dorji, kindO('owner@business.bt', InvitationPurpose.BUSINESS_REGISTRATION));
+
+    expect(result.delivered).toBe(false);
+    expect(result.invitation.status).toBe(InvitationStatus.PENDING);
+  });
+});
