@@ -93,7 +93,11 @@ export class IdentityAnchoringService {
     if (otherHolders.length) {
       throw this.refuseIdentityInUse(userId, otherHolders);
     }
-    if (holders.some((holder) => holder.id === userId)) {
+    const own = holders.find((holder) => holder.id === userId);
+    if (own) {
+      if (own.identityAnchor !== anchors.current.anchor) {
+        await this.moveToCurrentKey(userId, own.identityAnchor, anchors.current);
+      }
       return { status: 'ALREADY_CONFIRMED' };
     }
 
@@ -142,6 +146,35 @@ export class IdentityAnchoringService {
         `identity already anchored to account ${otherAccountIds.length ? otherAccountIds.join(', ') : 'unknown'}`
     );
     return this.error(ConflictException, IdentityAnchorErrorCode.IDENTITY_IN_USE);
+  }
+
+  /**
+   * ADR-001 *Locked in*: an anchor moves to the current key when its account scans again, so that a
+   * previous key can be emptied from ANCHOR_KMS_PREVIOUS_KEY_IDS and retired. The person is already
+   * confirmed either way, so a failure here is logged (never with the anchor) and does not fail them.
+   */
+  private async moveToCurrentKey(
+    userId: string,
+    fromAnchor: string,
+    current: { anchor: string; keyVersion: string }
+  ): Promise<void> {
+    try {
+      const moved = await this.userRepository.moveIdentityAnchorToKey(
+        userId,
+        fromAnchor,
+        current.anchor,
+        current.keyVersion
+      );
+      if (moved) {
+        this.logger.log(`Identity anchor for user ${userId} moved to key version ${current.keyVersion}`);
+      } else {
+        this.logger.warn(`Identity anchor for user ${userId} changed concurrently; not moved to the current key`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Could not move the identity anchor for user ${userId} to key version ${current.keyVersion}: ${error?.code ?? error?.name ?? 'unknown error'}`
+      );
+    }
   }
 
   private normaliseName(rawName: unknown): string {

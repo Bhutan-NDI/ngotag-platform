@@ -50,8 +50,16 @@ class FakeUserTable {
     findUsersByIdentityAnchors: jest.fn(async (anchors: string[]) =>
       [...this.rows.values()]
         .filter((r) => r.identityAnchor && anchors.includes(r.identityAnchor))
-        .map((r) => ({ id: r.id }))
+        .map((r) => ({ id: r.id, identityAnchor: r.identityAnchor }))
     ),
+    moveIdentityAnchorToKey: jest.fn(async (id: string, fromAnchor: string, toAnchor: string, toKeyVersion: string) => {
+      const row = this.rows.get(id);
+      if (!row || row.identityAnchor !== fromAnchor) {
+        return false; // the conditional update finds nothing: changed concurrently
+      }
+      Object.assign(row, { identityAnchor: toAnchor, identityAnchorKeyVersion: toKeyVersion });
+      return true;
+    }),
     getIdentityAnchorState: jest.fn(async (id: string) => {
       const row = this.rows.get(id);
       return row ? { id: row.id, identityAnchor: row.identityAnchor } : null;
@@ -154,6 +162,67 @@ describe('IdentityAnchoringService', () => {
 
     expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
     expect(table.repository.setIdentityAnchor).not.toHaveBeenCalled();
+    expect(table.repository.moveIdentityAnchorToKey).not.toHaveBeenCalled();
+  });
+
+  describe('a rescan after a key rotation (ADR-001 Locked in)', () => {
+    const rotated = (): InMemoryIdentityAnchorKeyProvider =>
+      new InMemoryIdentityAnchorKeyProvider({ v1: K1, v2: K2 }, 'v2');
+
+    it('moves the anchor to the current key, keeping the verified name', async () => {
+      const { table, confirm } = setUp(rotated());
+      table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+
+      expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
+      expect(table.repository.moveIdentityAnchorToKey).toHaveBeenCalledWith(
+        'user-1',
+        anchorOf(K1, CID_A),
+        anchorOf(K2, CID_A),
+        'v2'
+      );
+      expect(table.rows.get('user-1')).toMatchObject({
+        identityAnchor: anchorOf(K2, CID_A),
+        identityAnchorKeyVersion: 'v2',
+        verifiedName: 'Someone'
+      });
+    });
+
+    it('so that, once every account has moved, the previous key holds no anchors and can be retired', async () => {
+      const { table, confirm } = setUp(rotated());
+      table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+      table.add('user-2', { anchor: anchorOf(K1, CID_B), keyVersion: 'v1' });
+
+      await confirm('user-1', { cid: CID_A, name: NAME });
+      await confirm('user-2', { cid: CID_B, name: NAME });
+
+      expect([...table.rows.values()].filter((r) => 'v1' === r.identityAnchorKeyVersion)).toHaveLength(0);
+    });
+
+    it('does not overwrite an anchor that changed concurrently', async () => {
+      const { table, confirm } = setUp(rotated());
+      table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+      table.repository.findUsersByIdentityAnchors.mockImplementationOnce(async () => [
+        { id: 'user-1', identityAnchor: anchorOf(K1, CID_A) }
+      ]);
+      table.rows.get('user-1').identityAnchor = anchorOf(K2, CID_A); // moved by a parallel request
+
+      expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
+      expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K2, CID_A));
+    });
+
+    it('still confirms the person if the move fails, and logs neither anchor', async () => {
+      const { table, observed, confirm } = setUp(rotated());
+      table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+      table.repository.moveIdentityAnchorToKey.mockRejectedValueOnce(
+        Object.assign(new Error(`update failed for ${anchorOf(K2, CID_A)}`), { code: 'P1001' })
+      );
+
+      expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
+      const text = observed.text.join('\n');
+      expect(text).toContain('P1001');
+      expect(text).not.toContain(anchorOf(K1, CID_A));
+      expect(text).not.toContain(anchorOf(K2, CID_A));
+    });
   });
 
   it('refuses a second account for the same citizen', async () => {
@@ -291,6 +360,7 @@ describe('IdentityAnchoringService', () => {
       await confirm('second', { cid: CID_A, name: NAME }); // in use
       await confirm('fresh', { cid: CID_B, name: NAME }); // in use by holder-v1, across rotation
       await confirm('holder-v1', { cid: CID_A, name: NAME }); // in use by 'fresh'
+      await confirm('holder-v1', { cid: CID_B, name: NAME }); // rescan: moved from v1 to v2
       table.raceOnNextSet = true;
       await confirm('race', { cid: '11111111111', name: NAME }); // race
       await confirm('second', { cid: `${CID_A}9`, name: NAME }); // invalid CID
