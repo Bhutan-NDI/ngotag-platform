@@ -77,4 +77,18 @@ describe('UserRepository — identity anchor', () => {
     updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(repository.moveIdentityAnchorToKey('user-1', ANCHOR, NEW_ANCHOR, 'v2')).resolves.toBe(false);
   });
+
+  it('reports a confirmed identity from identityAnchoredAt, without reading the anchor', async () => {
+    const findUnique = jest
+      .fn()
+      .mockResolvedValueOnce({ identityAnchoredAt: new Date() })
+      .mockResolvedValueOnce({ identityAnchoredAt: null })
+      .mockResolvedValueOnce(null);
+    const repository = new UserRepository({ user: { findUnique } } as never, {} as never);
+
+    await expect(repository.hasConfirmedIdentity('user-1')).resolves.toBe(true);
+    await expect(repository.hasConfirmedIdentity('user-2')).resolves.toBe(false);
+    await expect(repository.hasConfirmedIdentity('missing')).resolves.toBe(false);
+    expect(findUnique).toHaveBeenCalledWith({ where: { id: 'user-1' }, select: { identityAnchoredAt: true } });
+  });
 });

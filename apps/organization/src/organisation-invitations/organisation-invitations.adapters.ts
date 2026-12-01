@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
+import { isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import {
   IdentityConfirmationCheck,
   InvitationAudit,
@@ -15,14 +16,13 @@ import {
 
 /**
  * STAND-IN until "Part 2 — Set up and protect the NDI root account and admin organisation" defines the
- * root account. Today the seed creates one platform user from PLATFORM_ADMIN_EMAIL; FLOW-ONB-02 P6
- * makes that the NDI root account (a group mailbox under split custody).
+ * root account (see isNdiRootAccountEmail). Shared with the user profile flags, so Studio and these
+ * rules agree on who the root account is.
  */
 @Injectable()
 export class SeededRootAccountPolicy implements RootAccountPolicy {
   isRootAccount(user: { id: string; email: string | null }): boolean {
-    const rootEmail = process.env.PLATFORM_ADMIN_EMAIL?.trim().toLowerCase();
-    return Boolean(rootEmail) && user.email?.trim().toLowerCase() === rootEmail;
+    return isNdiRootAccountEmail(user.email);
   }
 }
 

@@ -1289,6 +1289,18 @@ export class UserRepository {
     return 1 === count;
   }
 
+  /**
+   * Whether the account has completed "Confirm your identity". Reads identityAnchoredAt, never the anchor;
+   * CK_user_identity_anchor_complete sets both together, so this matches the P9 check exactly.
+   */
+  async hasConfirmedIdentity(userId: string): Promise<boolean> {
+    const account = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { identityAnchoredAt: true }
+    });
+    return Boolean(account?.identityAnchoredAt);
+  }
+
   async getIdentityAnchorState(userId: string): Promise<{ id: string; identityAnchor: string | null } | null> {
     return this.prisma.user.findUnique({
       where: { id: userId },

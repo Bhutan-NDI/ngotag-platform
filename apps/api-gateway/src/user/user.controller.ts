@@ -140,7 +140,10 @@ export class UserController {
   @Get('/profile')
   @ApiOperation({
     summary: 'Fetch login user details',
-    description: 'Retrieves the profile details of the currently logged-in user.'
+    description:
+      'Retrieves the profile details of the currently logged-in user, with isRootAccount, isPlatformAdmin ' +
+      '(also true for the root account) and isIdentityConfirmed, so screens can be chosen. These only ' +
+      'choose screens; every rule is still enforced by the API.'
   })
   @UseGuards(AuthGuard('jwt'), UserAccessGuard)
   @ApiBearerAuth()

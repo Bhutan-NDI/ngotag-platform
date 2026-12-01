@@ -1,4 +1,5 @@
 import { $Enums, Prisma, RecordType } from '@prisma/client';
+import { PlatformAccountFlags } from '@credebl/common/platform-accounts';
 
 export interface IUsersProfile {
   id: string;
@@ -10,6 +11,9 @@ export interface IUsersProfile {
   keycloakUserId?: string;
   userOrgRoles?: IUserOrgRole[];
 }
+
+/** The logged-in user's own profile: the public fields plus the flags Studio uses to choose screens. */
+export interface IOwnUsersProfile extends IUsersProfile, PlatformAccountFlags {}
 
 interface IUserOrgRole {
   id: string;

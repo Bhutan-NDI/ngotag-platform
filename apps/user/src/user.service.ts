@@ -43,8 +43,10 @@ import {
   ISessionDetails,
   ISessions,
   IUpdateAccountDetails,
-  IRestrictedUserSession
+  IRestrictedUserSession,
+  IOwnUsersProfile
 } from '../interfaces/user.interface';
+import { withPlatformAccountFlags } from './own-profile';
 import { AcceptRejectInvitationDto } from '../dtos/accept-reject-invitation.dto';
 import { UserActivityService } from '@credebl/user-activity';
 import { SupabaseService } from '@credebl/supabase';
@@ -1107,10 +1109,10 @@ export class UserService {
     }
   }
 
-  async getProfile(payload: { id }): Promise<IUsersProfile> {
+  async getProfile(payload: { id }): Promise<IOwnUsersProfile> {
     try {
       const userData = await this.userRepository.getUserById(payload.id);
-      return userData;
+      return await withPlatformAccountFlags(userData, this.userRepository);
     } catch (error) {
       this.logger.error(`get user: ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
