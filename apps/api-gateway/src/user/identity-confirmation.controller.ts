@@ -31,6 +31,12 @@ import { UnauthorizedErrorDto } from '../dtos/unauthorized-error.dto';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
+/** The sign-in session from the access token (`sid`); a scan is tied to the session that started it. */
+const sessionOf = (reqUser: user): string | undefined => {
+  const sid = (reqUser as unknown as { sid?: unknown })?.sid;
+  return 'string' === typeof sid ? sid : undefined;
+};
+
 /**
  * "Confirm your identity" (ADR-001 Decision 5; UX-EW-01 SCR-ONB-06). Start a scan, show the QR code or deep
  * link, then poll the status every few seconds until it is final. The user service checks everything; the
@@ -57,13 +63,14 @@ export class IdentityConfirmationController {
     summary: 'Confirm your identity: start an NDI-wallet scan',
     description:
       'Returns `invitationUrl` for the QR code and `deepLinkUrl` for the same phone. The request lasts 5 minutes ' +
-      '(`expiresAt`). Starting again cancels the previous scan. Not for an account that is already confirmed, ' +
-      'or for the NDI root account.'
+      '(`expiresAt`). Starting again cancels the previous scan. Only the sign-in session that started a scan can read ' +
+      'it. Not for an account that is already confirmed, or for the NDI root account.'
   })
   @ApiResponse({ status: HttpStatus.CREATED })
   async start(@User() reqUser: user, @Res() res: Response): Promise<Response> {
     const data = await this.natsClient.sendNatsMessage(this.serviceProxy, 'identity-confirmation-start', {
-      userId: reqUser.id
+      userId: reqUser.id,
+      sessionId: sessionOf(reqUser)
     });
     return res.status(HttpStatus.CREATED).json({ statusCode: HttpStatus.CREATED, message: 'Scan started', data });
   }
@@ -79,6 +86,7 @@ export class IdentityConfirmationController {
   async status(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
     const data = await this.natsClient.sendNatsMessage(this.serviceProxy, 'identity-confirmation-status', {
       userId: reqUser.id,
+      sessionId: sessionOf(reqUser),
       id
     });
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Scan status fetched', data });

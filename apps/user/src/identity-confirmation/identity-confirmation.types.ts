@@ -25,6 +25,7 @@ export enum IdentityConfirmationErrorCode {
   ROLE_ACCOUNT = 'IDENTITY_NOT_FOR_ROLE_ACCOUNT',
   TOO_MANY_REQUESTS = 'IDENTITY_TOO_MANY_REQUESTS',
   NOT_FOUND = 'IDENTITY_CONFIRMATION_NOT_FOUND',
+  SESSION_REQUIRED = 'IDENTITY_SESSION_REQUIRED',
   ACCOUNT_NOT_FOUND = 'ACCOUNT_NOT_FOUND'
 }
 
@@ -35,6 +36,7 @@ export const IDENTITY_CONFIRMATION_MESSAGES: Record<IdentityConfirmationErrorCod
   [IdentityConfirmationErrorCode.ROLE_ACCOUNT]: 'Identity confirmation is for personal accounts only',
   [IdentityConfirmationErrorCode.TOO_MANY_REQUESTS]: 'Too many attempts. Please wait a while and try again.',
   [IdentityConfirmationErrorCode.NOT_FOUND]: 'Identity confirmation not found',
+  [IdentityConfirmationErrorCode.SESSION_REQUIRED]: 'Sign in again to confirm your identity',
   [IdentityConfirmationErrorCode.ACCOUNT_NOT_FOUND]: 'Account not found'
 };
 
@@ -48,6 +50,9 @@ export interface ConfirmationAccount {
 export interface ConfirmationRequest {
   id: string;
   userId: string;
+  /** The sign-in session that started the scan; only that session can read or complete it. */
+  sessionId: string;
+  createDateTime: Date;
   threadId: string;
   status: ConfirmationStatus;
   expiresAt: Date;
@@ -63,9 +68,17 @@ export const IDENTITY_CONFIRMATION_STORE = 'IDENTITY_CONFIRMATION_STORE';
 export interface IdentityConfirmationStore {
   loadAccount(userId: string): Promise<ConfirmationAccount | null>;
   countStartedSince(userId: string, since: Date): Promise<number>;
-  create(request: { userId: string; threadId: string; expiresAt: Date }): Promise<ConfirmationRequest>;
-  /** Marks the account's other live scans CANCELLED, so only the newest can confirm. */
-  cancelLive(userId: string, exceptId: string, live: ConfirmationStatus[], now: Date): Promise<void>;
+  create(request: {
+    userId: string;
+    sessionId: string;
+    threadId: string;
+    expiresAt: Date;
+  }): Promise<ConfirmationRequest>;
+  /**
+   * Marks the account's live scans started before `scan` CANCELLED, so the newest wins. Only earlier ones:
+   * two starts at once (a double click) must not cancel each other.
+   */
+  cancelEarlierLive(scan: ConfirmationRequest, live: ConfirmationStatus[], now: Date): Promise<void>;
   find(id: string, userId: string): Promise<ConfirmationRequest | null>;
   /** Moves a scan to a final status if it is still in one of `from`. False if another request got there first. */
   finish(id: string, from: ConfirmationStatus[], to: ConfirmationStatus, now: Date): Promise<boolean>;

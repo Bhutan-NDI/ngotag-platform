@@ -8,7 +8,15 @@ import {
   WalletAnswer
 } from './identity-confirmation.types';
 
-const REQUEST_FIELDS = { id: true, userId: true, threadId: true, status: true, expiresAt: true } as const;
+const REQUEST_FIELDS = {
+  id: true,
+  userId: true,
+  sessionId: true,
+  createDateTime: true,
+  threadId: true,
+  status: true,
+  expiresAt: true
+} as const;
 
 @Injectable()
 export class PrismaIdentityConfirmationStore implements IdentityConfirmationStore {
@@ -25,16 +33,28 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
     return this.prisma.identity_confirmation_requests.count({ where: { userId, createDateTime: { gte: since } } });
   }
 
-  async create(request: { userId: string; threadId: string; expiresAt: Date }): Promise<ConfirmationRequest> {
+  async create(request: {
+    userId: string;
+    sessionId: string;
+    threadId: string;
+    expiresAt: Date;
+  }): Promise<ConfirmationRequest> {
     return this.prisma.identity_confirmation_requests.create({
       data: request,
       select: REQUEST_FIELDS
     }) as Promise<ConfirmationRequest>;
   }
 
-  async cancelLive(userId: string, exceptId: string, live: ConfirmationStatus[], now: Date): Promise<void> {
+  async cancelEarlierLive(scan: ConfirmationRequest, live: ConfirmationStatus[], now: Date): Promise<void> {
     await this.prisma.identity_confirmation_requests.updateMany({
-      where: { userId, id: { not: exceptId }, status: { in: live } },
+      where: {
+        userId: scan.userId,
+        status: { in: live },
+        OR: [
+          { createDateTime: { lt: scan.createDateTime } },
+          { createDateTime: scan.createDateTime, id: { lt: scan.id } }
+        ]
+      },
       data: { status: ConfirmationStatus.CANCELLED, completedAt: now }
     });
   }

@@ -52,7 +52,12 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
 
   it('records a scan, finds it only for its own account, and counts recent starts', async () => {
     const since = new Date(Date.now() - 1000);
-    const scan = await store.create({ userId: ids.karma, threadId: thread(), expiresAt: inFiveMinutes() });
+    const scan = await store.create({
+      userId: ids.karma,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
 
     expect(scan.status).toBe(ConfirmationStatus.WAITING);
     expect(await store.find(scan.id, ids.karma)).toEqual(scan);
@@ -62,18 +67,59 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
   });
 
   it('a new scan cancels only the same account’s live ones', async () => {
-    const old = await store.create({ userId: ids.karma, threadId: thread(), expiresAt: inFiveMinutes() });
-    const other = await store.create({ userId: ids.pema, threadId: thread(), expiresAt: inFiveMinutes() });
-    const fresh = await store.create({ userId: ids.karma, threadId: thread(), expiresAt: inFiveMinutes() });
-    await store.cancelLive(ids.karma, fresh.id, LIVE_STATUSES, new Date());
+    const old = await store.create({
+      userId: ids.karma,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
+    const other = await store.create({
+      userId: ids.pema,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
+    const fresh = await store.create({
+      userId: ids.karma,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
+    await store.cancelEarlierLive(fresh, LIVE_STATUSES, new Date());
 
     expect((await store.find(old.id, ids.karma))?.status).toBe(ConfirmationStatus.CANCELLED);
     expect((await store.find(fresh.id, ids.karma))?.status).toBe(ConfirmationStatus.WAITING);
     expect((await store.find(other.id, ids.pema))?.status).toBe(ConfirmationStatus.WAITING);
   });
 
+  it('a newer scan never cancels itself or one started after it (double click)', async () => {
+    const first = await store.create({
+      userId: ids.pema,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
+    const second = await store.create({
+      userId: ids.pema,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
+    await store.cancelEarlierLive(second, LIVE_STATUSES, new Date());
+    await store.cancelEarlierLive(first, LIVE_STATUSES, new Date());
+
+    expect((await store.find(first.id, ids.pema))?.status).toBe(ConfirmationStatus.CANCELLED);
+    expect((await store.find(second.id, ids.pema))?.status).toBe(ConfirmationStatus.WAITING);
+    expect((await store.find(second.id, ids.pema))?.sessionId).toBe('session-1');
+  });
+
   it('two polls finishing the same scan at once: exactly one wins, and a final scan never changes', async () => {
-    const scan = await store.create({ userId: ids.pema, threadId: thread(), expiresAt: inFiveMinutes() });
+    const scan = await store.create({
+      userId: ids.pema,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
     const results = await Promise.all([
       store.finish(scan.id, LIVE_STATUSES, ConfirmationStatus.CONFIRMED, new Date()),
       store.finish(scan.id, LIVE_STATUSES, ConfirmationStatus.TIMED_OUT, new Date())
@@ -88,14 +134,22 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
 
   it('the table refuses an unknown status and a reused thread', async () => {
     const threadId = thread();
-    await store.create({ userId: ids.karma, threadId, expiresAt: inFiveMinutes() });
+    await store.create({ userId: ids.karma, sessionId: 'session-1', threadId, expiresAt: inFiveMinutes() });
 
     await expect(
       prisma.identity_confirmation_requests.create({
-        data: { userId: ids.karma, threadId: thread(), expiresAt: inFiveMinutes(), status: 'APPROVED' }
+        data: {
+          userId: ids.karma,
+          sessionId: 'session-1',
+          threadId: thread(),
+          expiresAt: inFiveMinutes(),
+          status: 'APPROVED'
+        }
       })
     ).rejects.toThrow();
-    await expect(store.create({ userId: ids.pema, threadId, expiresAt: inFiveMinutes() })).rejects.toThrow();
+    await expect(
+      store.create({ userId: ids.pema, sessionId: 'session-1', threadId, expiresAt: inFiveMinutes() })
+    ).rejects.toThrow();
   });
 
   it('reads the wallet answer only from the verification organisation record of the thread', async () => {
@@ -118,7 +172,12 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
   it('deleting an account deletes its scans', async () => {
     const gone = randomUUID();
     await prisma.user.create({ data: { id: gone, email: `gone-${gone}@ndi.bt` } });
-    const scan = await store.create({ userId: gone, threadId: thread(), expiresAt: inFiveMinutes() });
+    const scan = await store.create({
+      userId: gone,
+      sessionId: 'session-1',
+      threadId: thread(),
+      expiresAt: inFiveMinutes()
+    });
 
     await prisma.user.delete({ where: { id: gone } });
     expect(await prisma.identity_confirmation_requests.count({ where: { id: scan.id } })).toBe(0);

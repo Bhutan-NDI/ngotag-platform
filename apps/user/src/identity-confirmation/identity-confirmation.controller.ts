@@ -28,13 +28,13 @@ export class IdentityConfirmationController {
   ) {}
 
   @MessagePattern({ cmd: IDENTITY_CONFIRMATION_COMMANDS.start })
-  start(@Payload() payload: { userId: string }): Promise<StartedConfirmation> {
-    return this.run(() => this.confirmations.start(payload?.userId));
+  start(@Payload() payload: { userId: string; sessionId: string }): Promise<StartedConfirmation> {
+    return this.run(() => this.confirmations.start(payload?.userId, payload?.sessionId));
   }
 
   @MessagePattern({ cmd: IDENTITY_CONFIRMATION_COMMANDS.status })
-  status(@Payload() payload: { userId: string; id: string }): Promise<ConfirmationView> {
-    return this.run(() => this.confirmations.status(payload?.userId, payload?.id));
+  status(@Payload() payload: { userId: string; sessionId: string; id: string }): Promise<ConfirmationView> {
+    return this.run(() => this.confirmations.status(payload?.userId, payload?.sessionId, payload?.id));
   }
 
   private async run<T>(work: () => Promise<T>): Promise<T> {

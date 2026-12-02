@@ -1288,6 +1288,8 @@ model identity_confirmation_requests {
   id             String    @id @default(uuid()) @db.Uuid
   createDateTime DateTime  @default(now()) @db.Timestamptz(6)
   userId         String    @db.Uuid
+  /// The sign-in session (token `sid`) that started the scan; only that session can complete it.
+  sessionId      String    @db.VarChar(255)
   /// The proof request's thread in the verification organisation's wallet.
   threadId       String    @unique @db.VarChar(255)
   /// WAITING, CHECKING, CONFIRMED, DECLINED, TIMED_OUT, ALREADY_USED, NOT_CITIZENSHIP_ID, FAILED or CANCELLED.

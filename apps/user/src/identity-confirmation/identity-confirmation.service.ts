@@ -7,7 +7,8 @@ import {
   Logger,
   NotFoundException,
   ConflictException,
-  ServiceUnavailableException
+  ServiceUnavailableException,
+  UnauthorizedException
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
@@ -85,8 +86,12 @@ export class IdentityConfirmationService {
     @Inject(IDENTITY_PROOF_SETTINGS) private readonly settingsFrom: () => IdentityProofSettings | null
   ) {}
 
-  async start(userId: string, now: Date = new Date()): Promise<StartedConfirmation> {
+  async start(userId: string, sessionId: string, now: Date = new Date()): Promise<StartedConfirmation> {
     const settings = this.settings();
+    // The proof is tied to the signed-in session that asked for it (Kinzang, 2 Dec; SCR-ONB-06 task).
+    if (!sessionId) {
+      throw this.error(UnauthorizedException, IdentityConfirmationErrorCode.SESSION_REQUIRED);
+    }
     const account = await this.store.loadAccount(userId);
     if (!account) {
       throw this.error(NotFoundException, IdentityConfirmationErrorCode.ACCOUNT_NOT_FOUND);
@@ -125,8 +130,8 @@ export class IdentityConfirmationService {
     }
 
     const expiresAt = new Date(now.getTime() + LIFETIME_MS);
-    const request = await this.store.create({ userId, threadId: sent.threadId, expiresAt });
-    await this.store.cancelLive(userId, request.id, LIVE_STATUSES, now);
+    const request = await this.store.create({ userId, sessionId, threadId: sent.threadId, expiresAt });
+    await this.store.cancelEarlierLive(request, LIVE_STATUSES, now);
     this.logger.log(`Confirm your identity: scan ${request.id} started for user ${userId}`);
 
     return {
@@ -138,9 +143,10 @@ export class IdentityConfirmationService {
     };
   }
 
-  async status(userId: string, id: string, now: Date = new Date()): Promise<ConfirmationView> {
+  async status(userId: string, sessionId: string, id: string, now: Date = new Date()): Promise<ConfirmationView> {
     const request = await this.store.find(id, userId);
-    if (!request) {
+    // Another session of the same account sees nothing: the scan is tied to the session that started it.
+    if (!request || !sessionId || request.sessionId !== sessionId) {
       throw this.error(NotFoundException, IdentityConfirmationErrorCode.NOT_FOUND);
     }
     if (FINAL.has(request.status)) {
@@ -230,6 +236,7 @@ export class IdentityConfirmationService {
       }
       if (
         IdentityAnchorErrorCode.INVALID_PROOF === code ||
+        IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED === code ||
         IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED === code
       ) {
         return this.finish(request, ConfirmationStatus.FAILED, now);
