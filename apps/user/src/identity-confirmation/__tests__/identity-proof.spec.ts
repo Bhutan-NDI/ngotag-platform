@@ -14,15 +14,29 @@ const settings: IdentityProofSettings = {
   returnUri: 'https://studio.example/identity/return'
 };
 
+/** The DID Karma's Foundational ID was issued to, and another person's wallet. */
+const KARMA = 'did:key:z6MkKarmaHolder';
+const OTHER = 'did:key:z6MkSomeoneElse';
+const keyOf = (did: string): string => `${did}#${did.slice('did:key:'.length)}`;
+
 const credential = (overrides: Record<string, unknown> = {}, subject: Record<string, unknown> = {}): object => ({
   '@context': ['https://www.w3.org/2018/credentials/v1', SCHEMA],
   issuer: { id: ISSUER },
-  credentialSubject: { 'ID Number': '11512345678', 'Full Name': 'Karma Wangmo', 'ID Type': 'Citizenship', ...subject },
+  credentialSubject: {
+    id: KARMA,
+    'ID Number': '11512345678',
+    'Full Name': 'Karma Wangmo',
+    'ID Type': 'Citizenship',
+    ...subject
+  },
   ...overrides
 });
-const proofOf = (...credentials: object[]): object => ({
-  presentation: { presentationExchange: { verifiableCredential: credentials } }
+/** A presentation by `holder`, signed with `signer`'s key (as Credo has verified it). */
+const presentedBy = (holder: unknown, proof: unknown, ...credentials: object[]): object => ({
+  presentation: { presentationExchange: { holder, proof, verifiableCredential: credentials } }
 });
+const signedBy = (did: string): object => ({ type: 'Ed25519Signature2018', verificationMethod: keyOf(did) });
+const proofOf = (...credentials: object[]): object => presentedBy(KARMA, signedBy(KARMA), ...credentials);
 
 describe('Confirm your identity: settings', () => {
   it('is off unless the verifier, the schema, at least one issuer and the return route are set', () => {
@@ -126,5 +140,49 @@ describe('Confirm your identity: reading the answer', () => {
     ]) {
       expect(readIdentityFromProof(proof, settings)).toEqual({ refused: 'NO_MATCHING_CREDENTIAL' });
     }
+  });
+});
+
+describe('Confirm your identity: the presenter must be the person the ID was issued to', () => {
+  it('accepts the holder presenting their own Foundational ID, also with holder as an object', () => {
+    expect(readIdentityFromProof(proofOf(credential()), settings)).toMatchObject({ cid: '11512345678' });
+    expect(
+      readIdentityFromProof(presentedBy({ id: KARMA }, [signedBy(KARMA)], credential()), settings)
+    ).toMatchObject({ cid: '11512345678' });
+  });
+
+  it('refuses a Foundational ID replayed from another wallet', () => {
+    expect(readIdentityFromProof(presentedBy(OTHER, signedBy(OTHER), credential()), settings)).toEqual({
+      refused: 'NOT_THE_HOLDER'
+    });
+  });
+
+  it('refuses a presentation that names the holder but is signed with another key', () => {
+    expect(readIdentityFromProof(presentedBy(KARMA, signedBy(OTHER), credential()), settings)).toEqual({
+      refused: 'NOT_THE_HOLDER'
+    });
+    expect(
+      readIdentityFromProof(presentedBy(KARMA, [signedBy(KARMA), signedBy(OTHER)], credential()), settings)
+    ).toEqual({ refused: 'NOT_THE_HOLDER' });
+  });
+
+  it('refuses when the holder cannot be established: no subject DID, no signature, or a malformed one', () => {
+    for (const proof of [
+      proofOf(credential({}, { id: undefined })),
+      proofOf(credential({}, { id: keyOf(KARMA) })),
+      proofOf(credential({}, { id: 'not-a-did' })),
+      presentedBy(KARMA, undefined, credential()),
+      presentedBy(KARMA, [], credential()),
+      presentedBy(KARMA, { verificationMethod: '#key-1' }, credential()),
+      presentedBy(undefined, signedBy(KARMA), credential())
+    ]) {
+      expect(readIdentityFromProof(proof, settings)).toEqual({ refused: 'NOT_THE_HOLDER' });
+    }
+  });
+
+  it('checks the holder before the ID type, so a replayed passport is also refused as not the holder', () => {
+    expect(
+      readIdentityFromProof(presentedBy(OTHER, signedBy(OTHER), credential({}, { 'ID Type': 'Passport' })), settings)
+    ).toEqual({ refused: 'NOT_THE_HOLDER' });
   });
 });

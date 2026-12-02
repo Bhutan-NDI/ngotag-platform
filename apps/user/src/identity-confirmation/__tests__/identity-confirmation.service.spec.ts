@@ -11,6 +11,7 @@ import { IdentityAnchorErrorCode, IdentityAnchoringService } from '../../identit
 import { IdentityProofSettings } from '../identity-proof';
 import {
   IDENTITY_PROOF_MISMATCH_EVENT,
+  IDENTITY_PROOF_NOT_HOLDER_EVENT,
   IdentityConfirmationService,
   MAX_STARTS_PER_HOUR
 } from '../identity-confirmation.service';
@@ -48,14 +49,18 @@ const sha256 = (value: string): string => createHash('sha256').update(value).dig
 /** The n-th request's response_code, as the fake verification service makes it. */
 const code = (n: number): string => `code-${n}`;
 
-const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER): object => ({
+/** The DID the Foundational ID was issued to; by default the same wallet presents it. */
+const HOLDER = 'did:key:z6MkKarmaHolder';
+const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER, presenter = HOLDER): object => ({
   presentation: {
     presentationExchange: {
+      holder: presenter,
+      proof: { type: 'Ed25519Signature2018', verificationMethod: `${presenter}#key-1` },
       verifiableCredential: [
         {
           '@context': ['https://www.w3.org/2018/credentials/v1', SCHEMA],
           issuer: { id: issuer },
-          credentialSubject: { 'ID Number': CID, 'Full Name': NAME, 'ID Type': 'Citizenship', ...subject }
+          credentialSubject: { id: HOLDER, 'ID Number': CID, 'Full Name': NAME, 'ID Type': 'Citizenship', ...subject }
         }
       ]
     }
@@ -451,6 +456,7 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
         [{ isVerified: false }, ConfirmationStatus.FAILED],
         [{ data: proofData({}, 'did:ethr:self-issued') }, ConfirmationStatus.FAILED],
         [{ data: proofData({ 'ID Type': 'WorkPermit' }) }, ConfirmationStatus.NOT_CITIZENSHIP_ID],
+        [{ data: proofData({}, ISSUER, 'did:key:z6MkSomeoneElse') }, ConfirmationStatus.FAILED],
         [{ state: 'declined' }, ConfirmationStatus.DECLINED]
       ];
       for (const [n, [options, expected]] of cases.entries()) {
@@ -485,6 +491,22 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
   });
 
   describe('a forged webhook or code is never trusted', () => {
+    it('a Foundational ID replayed from another wallet fails, is logged as a security event, and anchors nothing', async () => {
+      const replayer = 'did:key:z6MkSomeoneElse';
+      await service.start('karma', SESSION, T0);
+      answered(1, { data: proofData({}, ISSUER, replayer) });
+
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.FAILED);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`[security] ${IDENTITY_PROOF_NOT_HOLDER_EVENT}: scan `)
+      );
+      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
+      const logged = JSON.stringify(logger.warn.mock.calls);
+      for (const secret of [CID, HOLDER, replayer]) {
+        expect(logged).not.toContain(secret);
+      }
+    });
+
     it('a completed exchange for another thread fails and is logged as a security event', async () => {
       await service.start('karma', SESSION, T0);
       exchanges.set(code(1), { status: 'completed', threadId: 'thread-99', presentationId: 'record-99' });

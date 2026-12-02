@@ -74,6 +74,8 @@ function responseCodeIn(returnUrl: string | undefined): string | undefined {
 
 /** Stable event names for the security log, so they can be searched and alerted on. */
 export const IDENTITY_PROOF_MISMATCH_EVENT = 'IDENTITY_PROOF_RECORD_MISMATCH';
+/** A Foundational ID presented by someone other than the person it was issued to (a replayed credential). */
+export const IDENTITY_PROOF_NOT_HOLDER_EVENT = 'IDENTITY_PROOF_NOT_HOLDER';
 
 /** Only a code or name: errors from the agent can carry proof data. */
 function errorName(error: unknown): string {
@@ -362,7 +364,12 @@ export class IdentityConfirmationService {
 
     const identity = readIdentityFromProof(proof.proofData, settings);
     if ('refused' in identity) {
-      this.logger.warn(`Confirm your identity: scan ${request.id} refused: ${identity.refused}`);
+      this.logger.warn(
+        'NOT_THE_HOLDER' === identity.refused
+          ? `[security] ${IDENTITY_PROOF_NOT_HOLDER_EVENT}: scan ${request.id} for user ${request.userId} ` +
+              'presented a Foundational ID issued to someone else'
+          : `Confirm your identity: scan ${request.id} refused: ${identity.refused}`
+      );
       return this.finish(
         request,
         'NOT_CITIZENSHIP_ID' === identity.refused ? ConfirmationStatus.NOT_CITIZENSHIP_ID : ConfirmationStatus.FAILED,

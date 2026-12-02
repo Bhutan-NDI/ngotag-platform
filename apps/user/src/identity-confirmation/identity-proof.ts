@@ -2,8 +2,10 @@
  * The "Confirm your identity" proof request and the check on the wallet's answer (ADR-001 Decisions 3, 5).
  *
  * Pure functions, so the rules can be tested without an agent. The agent (Credo) verifies the signatures
- * and reports `isVerified`; everything else is checked here, on the credential itself, because the
- * presentation-exchange constraints in the request are only a request to the wallet.
+ * and the challenge, and reports `isVerified`; everything else is checked here, on the presentation and the
+ * credential themselves, because the presentation-exchange constraints in the request are only a request to
+ * the wallet. That includes who presented it: Credo checks that some valid key signed the presentation,
+ * not that the key belongs to the person the credential was issued to.
  */
 
 /** The Foundational ID attributes the proof asks for (RGoB Foundational ID schema). */
@@ -88,7 +90,9 @@ export function identityPresentationDefinition(settings: IdentityProofSettings, 
 
 export type IdentityProofOutcome =
   | { cid: unknown; name: unknown }
-  | { refused: 'NO_MATCHING_CREDENTIAL' | 'NOT_CITIZENSHIP_ID' };
+  | { refused: 'NO_MATCHING_CREDENTIAL' | 'NOT_CITIZENSHIP_ID' | 'NOT_THE_HOLDER' };
+
+type Presentation = { holder?: unknown; proof?: unknown; verifiableCredential?: unknown };
 
 type Credential = {
   issuer?: unknown;
@@ -97,14 +101,20 @@ type Credential = {
   credentialSubject?: Record<string, unknown>;
 };
 
-const issuerOf = (credential: Credential): string | undefined => {
-  const { issuer } = credential;
-  if ('string' === typeof issuer) {
-    return issuer;
+/** A W3C `issuer` or `holder`: a string, or an object with an `id`. */
+const idOf = (value: unknown): string | undefined => {
+  if ('string' === typeof value) {
+    return value;
   }
-  const id = (issuer as { id?: unknown })?.id;
+  const id = (value as { id?: unknown })?.id;
   return 'string' === typeof id ? id : undefined;
 };
+
+const issuerOf = (credential: Credential): string | undefined => idOf(credential.issuer);
+
+/** The DID a DID URL belongs to: `did:key:z6Mk…#z6Mk…` is a key of `did:key:z6Mk…`. */
+const didOf = (didUrl: unknown): string | undefined =>
+  'string' === typeof didUrl && didUrl.startsWith('did:') ? didUrl.split(/[?#]/)[0] : undefined;
 
 const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : null == value ? [] : [value]);
 
@@ -114,14 +124,33 @@ const namesSchema = (credential: Credential, schemaUrl: string): boolean =>
   asList(credential.credentialSchema).some((schema) => (schema as { id?: unknown })?.id === schemaUrl);
 
 /**
+ * The person presenting must be the person the Foundational ID was issued to. NDI issues it to the
+ * holder's DID (`credentialSubject.id`), and the wallet sends the whole credential to every verifier, so
+ * without this anyone who once received a person's Foundational ID could present it from their own wallet
+ * and anchor their own account to that person's CID. The `holder` field is only what the presenter wrote,
+ * so the key that signed the presentation must belong to that DID too; Credo has checked that signature
+ * against the request's challenge.
+ */
+const presentedByItsHolder = (presentation: Presentation, subject: Record<string, unknown>): boolean => {
+  const holderDid = didOf(subject.id);
+  if (!holderDid || holderDid !== subject.id || idOf(presentation.holder) !== holderDid) {
+    return false;
+  }
+  const proofs = asList(presentation.proof);
+  return (
+    0 < proofs.length &&
+    proofs.every((proof) => didOf((proof as { verificationMethod?: unknown })?.verificationMethod) === holderDid)
+  );
+};
+
+/**
  * Finds the Foundational ID in a verified proof and returns the CID and name. Never logs or returns
  * anything else: the wallet sends the whole credential (no selective disclosure), so the rest is dropped.
  */
 export function readIdentityFromProof(proofData: unknown, settings: IdentityProofSettings): IdentityProofOutcome {
-  const credentials = asList(
-    (proofData as { presentation?: { presentationExchange?: { verifiableCredential?: unknown } } })?.presentation
-      ?.presentationExchange?.verifiableCredential
-  ) as Credential[];
+  const presentation = ((proofData as { presentation?: { presentationExchange?: unknown } })?.presentation
+    ?.presentationExchange ?? {}) as Presentation;
+  const credentials = asList(presentation.verifiableCredential) as Credential[];
 
   const foundational = credentials.find(
     (credential) =>
@@ -135,6 +164,9 @@ export function readIdentityFromProof(proofData: unknown, settings: IdentityProo
   }
 
   const subject = foundational.credentialSubject;
+  if (!presentedByItsHolder(presentation, subject)) {
+    return { refused: 'NOT_THE_HOLDER' };
+  }
   // Not asked for, but the wallet sends the whole credential (no selective disclosure). If that ever
   // changes, a missing ID Type is refused here rather than accepted, and the request must ask for it.
   if (CITIZENSHIP_ID_TYPE !== subject[ID_TYPE_ATTRIBUTE]) {
