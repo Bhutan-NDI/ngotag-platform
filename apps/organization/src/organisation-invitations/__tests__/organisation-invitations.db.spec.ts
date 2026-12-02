@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '@credebl/prisma-service';
 import { UserRepository } from '../../../../user/repositories/user.repository';
+import { OrganizationRepository } from '../../../repositories/organization.repository';
 import { OrganisationInvitationsService } from '../organisation-invitations.service';
 import { PrismaOrganisationInvitationStore } from '../organisation-invitations.repository';
 import { AnchoredIdentityCheck, SeededRootAccountPolicy } from '../organisation-invitations.adapters';
@@ -190,5 +191,34 @@ const ROOT_EMAIL = 'root@ndi.bt';
 
     await expect(users.deleteUserAndRelatedData(ids.dorji)).rejects.toBeInstanceOf(ConflictException);
     expect(await prisma.user.count({ where: { id: ids.dorji } })).toBe(1);
+  });
+
+  it('deleting an organisation an invitation brought on is refused with a clear error, rows unchanged', async () => {
+    const agency = randomUUID();
+    await prisma.organisation.create({
+      data: { id: agency, name: 'Department of Revenue', createdBy: ids.dorji, lastChangedBy: ids.dorji }
+    });
+    const { invitation } = await service.create(await actor(ids.dorji), {
+      kind: InvitationKind.ORGANISATION,
+      email: 'revenue@mof.gov.bt',
+      orgName: 'Department of Revenue',
+      purpose: 'BUSINESS_REGISTRATION' as never
+    });
+    // FLOW-ORG-02 sets registeredOrgId once the agency is set up; it isn't built yet.
+    await prisma.organisation_invitations.update({ where: { id: invitation.id }, data: { registeredOrgId: agency } });
+    const organisations = new OrganizationRepository(
+      prisma as unknown as PrismaService,
+      { error: jest.fn() } as unknown as Logger,
+      {} as never
+    );
+
+    expect(await organisations.countInvitationsNamingOrg(agency)).toBe(1);
+    const refusal = await organisations.deleteOrg(agency).catch((error) => error);
+    expect(refusal).toBeInstanceOf(ConflictException);
+    expect(refusal.message).toMatch(/brought on by an invitation/);
+    expect(await prisma.organisation.count({ where: { id: agency } })).toBe(1);
+    expect(
+      await prisma.organisation_invitations.findUnique({ where: { id: invitation.id }, select: { registeredOrgId: true } })
+    ).toEqual({ registeredOrgId: agency });
   });
 });

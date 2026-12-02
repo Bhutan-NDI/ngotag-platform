@@ -1743,6 +1743,11 @@ export class OrganizationService {
       if (!organizationDetails) {
         throw new NotFoundException(ResponseMessages.organisation.error.orgNotFound);
       }
+      // Before any Keycloak role is removed or member emailed: an invitation's rows are permanent control
+      // evidence (FLOW-ONB-02 Annex C), so the organisation it brought on is never deleted.
+      if (0 < (await this.organizationRepository.countInvitationsNamingOrg(orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
+      }
 
       const organizationInvitationDetails = await this.organizationRepository.getOrgInvitationsByOrg(orgId);
 
