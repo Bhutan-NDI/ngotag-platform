@@ -17,7 +17,7 @@ import { IdentityAnchorKeyProvider } from './identity-anchor-key.provider';
  * user service is granted kms:GenerateMac on this key.
  */
 
-/** Matches the identityAnchorKeyVersion column (VARCHAR(100)). */
+/** Matches user_identity_anchor.keyVersion (VARCHAR(100)). */
 const MAX_KEY_VERSION_LENGTH = 100;
 const KMS_REQUEST_TIMEOUT_MS = 3000;
 const KMS_CONNECTION_TIMEOUT_MS = 1000;

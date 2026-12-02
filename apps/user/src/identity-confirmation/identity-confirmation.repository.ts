@@ -22,11 +22,21 @@ const REQUEST_FIELDS = {
 export class PrismaIdentityConfirmationStore implements IdentityConfirmationStore {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** The account and, if confirmed, when and under which verified name (never the anchor). */
   async loadAccount(userId: string): Promise<ConfirmationAccount | null> {
-    return this.prisma.user.findUnique({
+    const account = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, identityAnchoredAt: true, verifiedName: true }
+      select: { id: true, email: true, identityAnchor: { select: { anchoredAt: true, verifiedName: true } } }
     });
+    if (!account) {
+      return null;
+    }
+    return {
+      id: account.id,
+      email: account.email,
+      identityAnchoredAt: account.identityAnchor?.anchoredAt ?? null,
+      verifiedName: account.identityAnchor?.verifiedName ?? null
+    };
   }
 
   async countStartedSince(userId: string, since: Date): Promise<number> {

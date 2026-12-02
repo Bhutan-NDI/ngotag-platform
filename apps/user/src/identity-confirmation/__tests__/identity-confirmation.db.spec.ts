@@ -169,6 +169,24 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
     expect(await store.findWalletAnswer(threadId, ids.otherOrg)).toEqual({ state: 'done', presentationId: 'record-1' });
   });
 
+  it('reads whether an account is confirmed, and its verified name, from user_identity_anchor', async () => {
+    expect(await store.loadAccount(ids.pema)).toMatchObject({
+      id: ids.pema,
+      identityAnchoredAt: null,
+      verifiedName: null
+    });
+
+    await prisma.user_identity_anchor.create({
+      data: { userId: ids.pema, anchor: Buffer.alloc(32, 7), keyVersion: 'test-key', verifiedName: 'Pema Choden' }
+    });
+    expect(await store.loadAccount(ids.pema)).toMatchObject({
+      identityAnchoredAt: expect.any(Date),
+      verifiedName: 'Pema Choden'
+    });
+    expect(await store.loadAccount(randomUUID())).toBeNull();
+    await prisma.user_identity_anchor.delete({ where: { userId: ids.pema } });
+  });
+
   it('deleting an account deletes its scans', async () => {
     const gone = randomUUID();
     await prisma.user.create({ data: { id: gone, email: `gone-${gone}@ndi.bt` } });

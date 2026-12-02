@@ -27,11 +27,7 @@ model user {
   isFidoVerified         Boolean                  @default(false)
   publicProfile          Boolean                  @default(false)
   password               String?                  @db.VarChar
-  /// HMAC-SHA256(K, CID), hex. Never the CID itself. One account per citizen (ADR-001 Decisions 2, 3).
-  identityAnchor         String?                  @unique(map: "UQ_user_identity_anchor") @db.Char(64)
-  identityAnchorKeyVersion String?                @db.VarChar(100)
-  verifiedName           String?                  @db.VarChar(500)
-  identityAnchoredAt     DateTime?                @db.Timestamptz(6)
+  identityAnchor         user_identity_anchor?
   identityConfirmations  identity_confirmation_requests[]
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
@@ -1282,8 +1278,8 @@ model mobile_verifier_webhook_config {
 }
 
 /// One "Confirm your identity" scan (ADR-001 Decision 5, UX-EW-01 SCR-ONB-06). Holds no CID, name or proof:
-/// the result is written to the user's anchor columns, and this row only remembers which proof request
-/// belongs to which account and how it ended.
+/// the result is written to user_identity_anchor, and this row only remembers which proof request belongs to
+/// which account and sign-in session, and how it ended.
 model identity_confirmation_requests {
   id             String    @id @default(uuid()) @db.Uuid
   createDateTime DateTime  @default(now()) @db.Timestamptz(6)
@@ -1299,4 +1295,17 @@ model identity_confirmation_requests {
   user           user      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createDateTime])
+}
+
+/// One account per citizen, one citizen per account (ADR-001 Decisions 2, 3). The anchor is HMAC-SHA256(K, CID)
+/// under key version keyVersion, never the CID. An unanchored account has no row.
+model user_identity_anchor {
+  userId       String   @id @db.Uuid
+  anchor       Bytes
+  keyVersion   String   @db.VarChar(100)
+  verifiedName String   @db.VarChar(500)
+  anchoredAt   DateTime @default(now()) @db.Timestamptz(6)
+  user         user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([keyVersion, anchor], map: "UQ_user_identity_anchor_key_anchor")
 }
