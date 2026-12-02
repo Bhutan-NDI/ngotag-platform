@@ -38,6 +38,29 @@ describe('UserRepository — identity anchor failures', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(A_V1.anchor);
     expect(logger.error).toHaveBeenCalledWith('Error in anchorIdentity: 22P02');
   });
+
+  it('the move and the read fail the same way, logging only the code', async () => {
+    const failure = Object.assign(new Error(`parameter $1 = '${A_V1.anchor}'`), { code: 'P1001' });
+    const logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
+    const repository = new UserRepository(
+      {
+        $transaction: jest.fn().mockRejectedValue(failure),
+        // eslint-disable-next-line camelcase -- the Prisma model name
+        user_identity_anchor: { findUnique: jest.fn().mockRejectedValue(failure) }
+      } as never,
+      logger as never
+    );
+
+    await expect(repository.moveIdentityAnchorToKey('user-1', A_V1, A_V2)).rejects.toBeInstanceOf(
+      InternalServerErrorException
+    );
+    await expect(repository.findConfirmedIdentity('user-1')).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(logger.error.mock.calls).toEqual([
+      ['Error in moveIdentityAnchorToKey: P1001'],
+      ['Error in findConfirmedIdentity: P1001']
+    ]);
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(A_V1.anchor);
+  });
 });
 
 const url = process.env.IDENTITY_ANCHOR_TEST_DB_URL;
