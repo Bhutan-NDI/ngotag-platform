@@ -44,7 +44,11 @@ const STATUS_OF: Record<InvitationErrorCode, HttpStatus> = {
 };
 
 /** Statuses an invitee never sees: the invitation was never sent to them. */
-const UNSENT = new Set([InvitationStatus.PENDING_APPROVAL, InvitationStatus.REJECTED]);
+/**
+ * Never sent to the invitee: still awaiting approval, refused, or expired or revoked before approval.
+ * Decided by `sentAt`, not status, because an unsent invitation can end in several states (E10).
+ */
+const wasNeverSent = (invitation: OrganisationInvitation): boolean => !invitation.sentAt;
 
 /** How many overdue invitations one run of the expiry job handles; the rest wait for the next run. */
 export const EXPIRY_BATCH = 200;
@@ -365,7 +369,7 @@ export class OrganisationInvitationsService {
   async listForInvitee(actor: InvitationActor): Promise<InviteeView[]> {
     const email = this.inviteeEmail(actor);
     const invitations = await this.store.listForEmail(email);
-    return Promise.all(invitations.filter((i) => !UNSENT.has(i.status)).map((i) => this.view(i)));
+    return Promise.all(invitations.filter((i) => !wasNeverSent(i)).map((i) => this.view(i)));
   }
 
   async readForInvitee(actor: InvitationActor, invitationId: string): Promise<InviteeView> {
@@ -602,7 +606,7 @@ export class OrganisationInvitationsService {
   private async loadForInvitee(actor: InvitationActor, invitationId: string): Promise<OrganisationInvitation> {
     const email = this.inviteeEmail(actor);
     const invitation = await this.store.findById(invitationId);
-    if (!invitation || UNSENT.has(invitation.status)) {
+    if (!invitation || wasNeverSent(invitation)) {
       throw invitationError(InvitationErrorCode.NOT_FOUND);
     }
     if (invitation.email !== email) {
