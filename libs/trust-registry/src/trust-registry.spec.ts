@@ -18,6 +18,8 @@ const SETTINGS: TrustRegistrySettings = {
   timeoutMs: 10_000
 };
 const RGOB = 'did:ethr:sepolia:0xrgob';
+/** The registry's real envelope (checked against its source by Dev, #162). */
+const ok = (data: unknown): object => ({ statusCode: 200, message: 'Success', data });
 const OTHER = 'did:ethr:sepolia:0xother';
 
 type Reply = { status: number; data?: unknown } | Error;
@@ -96,7 +98,7 @@ describe('Trust Registry settings', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('not configured'));
     expect(await unavailable(client.allCurrent([RGOB]))).toContain('not configured');
     await unavailable(client.currentStatus([RGOB]));
-    await unavailable(client.isOrganisationListed(RGOB));
+    await unavailable(client.hasRegistryRecord(RGOB));
   });
 });
 
@@ -115,7 +117,7 @@ describe('Trust Registry client', () => {
 
   describe('validate (issuer DIDs)', () => {
     it('asks once for every DID with status CURRENT and maps the registry answer', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: true, [OTHER]: false } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true, [OTHER]: false }) });
 
       expect(await client.currentStatus([RGOB, OTHER, RGOB])).toEqual({ [RGOB]: true, [OTHER]: false });
       expect(http.getCalls).toEqual([
@@ -129,20 +131,20 @@ describe('Trust Registry client', () => {
     });
 
     it('treats a DID the registry leaves out, or answers with anything but true, as not current', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: 'true' } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: 'true' }) });
       expect(await client.currentStatus([RGOB, OTHER])).toEqual({ [RGOB]: false, [OTHER]: false });
     });
 
     it('allCurrent needs every DID current, and at least one DID', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: true, [OTHER]: false } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true, [OTHER]: false }) });
       expect(await client.allCurrent([RGOB, OTHER])).toBe(false);
-      http.gets.push({ status: 200, data: { [RGOB]: true } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) });
       expect(await client.allCurrent([RGOB])).toBe(true);
       expect(await client.allCurrent([])).toBe(false);
       expect(http.getCalls).toHaveLength(2);
     });
 
-    it('fails closed on a server error, a timeout or an answer that is not a DID map', async () => {
+    it('fails closed on a server error, a timeout or an answer without a DID map', async () => {
       http.gets.push({ status: 503 });
       await unavailable(client.allCurrent([RGOB]));
       http.gets.push(Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }));
@@ -151,36 +153,43 @@ describe('Trust Registry client', () => {
       await unavailable(client.allCurrent([RGOB]));
       http.gets.push({ status: 200, data: 'ok' });
       await unavailable(client.allCurrent([RGOB]));
+      // The DID map unwrapped, as this client first assumed: refused rather than read as all false.
+      http.gets.push({ status: 200, data: { [RGOB]: true } });
+      await unavailable(client.allCurrent([RGOB]));
+      http.gets.push({ status: 200, data: ok([true]) });
+      await unavailable(client.allCurrent([RGOB]));
     });
   });
 
-  describe('organization (is an organisation listed?)', () => {
-    it('listed when the registry answers 200, as the NDI wallet reads it', async () => {
-      http.gets.push({ status: 200, data: { statusCode: 200, data: { name: 'Bhutan NDI' } } });
-      expect(await client.isOrganisationListed(RGOB)).toBe(true);
+  describe('organization (does the registry hold a record for this DID?)', () => {
+    it('true when the registry answers 200 with statusCode 200, as the NDI wallet reads it', async () => {
+      http.gets.push({ status: 200, data: ok({ total: 1, data: [{ name: 'Bhutan NDI Studio' }] }) });
+      expect(await client.hasRegistryRecord(RGOB)).toBe(true);
       expect(http.getCalls[0]).toMatchObject({
         url: 'https://qa.bhutanndi.com/trust-registry/organization',
         params: `publicDid=${encodeURIComponent(RGOB)}`
       });
     });
 
-    it('not listed on 404, or when the body reports another status', async () => {
+    it('false on 404, and for an empty DID', async () => {
       http.gets.push({ status: 404, data: { statusCode: 404, message: 'Organization not found' } });
-      expect(await client.isOrganisationListed(RGOB)).toBe(false);
-      http.gets.push({ status: 200, data: { statusCode: '404' } });
-      expect(await client.isOrganisationListed(RGOB)).toBe(false);
-      expect(await client.isOrganisationListed('  ')).toBe(false);
+      expect(await client.hasRegistryRecord(RGOB)).toBe(false);
+      expect(await client.hasRegistryRecord('  ')).toBe(false);
     });
 
-    it('fails closed on a server error', async () => {
+    it('fails closed on a server error, or a 2xx without statusCode 200 (an empty body is not a record)', async () => {
       http.gets.push({ status: 500 });
-      await unavailable(client.isOrganisationListed(RGOB));
+      await unavailable(client.hasRegistryRecord(RGOB));
+      http.gets.push({ status: 200, data: '' });
+      await unavailable(client.hasRegistryRecord(RGOB));
+      http.gets.push({ status: 200, data: { statusCode: '404' } });
+      await unavailable(client.hasRegistryRecord(RGOB));
     });
   });
 
   describe('the service login', () => {
     it('logs in with client credentials, form-encoded, as the NDI verifier service does', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: true } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) });
       await client.allCurrent([RGOB]);
 
       expect(http.postCalls).toEqual([
@@ -193,8 +202,8 @@ describe('Trust Registry client', () => {
     });
 
     it('reuses the token until 5 minutes before it expires, then logs in again', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: true } }, { status: 200, data: { [RGOB]: true } });
-      http.gets.push({ status: 200, data: { [RGOB]: true } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) }, { status: 200, data: ok({ [RGOB]: true }) });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) });
       http.logins.push({ status: 200, data: { access_token: 'token-1', expires_in: 3600 } });
       http.logins.push({ status: 200, data: { access_token: 'token-2', expires_in: 3600 } });
 
@@ -209,7 +218,7 @@ describe('Trust Registry client', () => {
     });
 
     it('concurrent calls share one login', async () => {
-      http.gets.push({ status: 200, data: { [RGOB]: true } }, { status: 200, data: { [RGOB]: true } });
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) }, { status: 200, data: ok({ [RGOB]: true }) });
       await Promise.all([client.allCurrent([RGOB]), client.allCurrent([RGOB])]);
       expect(http.postCalls).toHaveLength(1);
     });
@@ -217,7 +226,7 @@ describe('Trust Registry client', () => {
     it('a token the registry rejects is renewed once; a second rejection fails closed', async () => {
       http.logins.push({ status: 200, data: { access_token: 'stale', expires_in: 3600 } });
       http.logins.push({ status: 200, data: { access_token: 'fresh', expires_in: 3600 } });
-      http.gets.push({ status: 401 }, { status: 200, data: { [RGOB]: true } });
+      http.gets.push({ status: 401 }, { status: 200, data: ok({ [RGOB]: true }) });
       expect(await client.allCurrent([RGOB])).toBe(true);
       expect(http.getCalls.map((c) => c.auth)).toEqual(['Bearer stale', 'Bearer fresh']);
 

@@ -6,9 +6,12 @@ import axios from 'axios';
  *
  * The registry is run by NDI core, one per environment (dev, qa, staging, and core for production). It is
  * read the way NDI's own verifier service reads it:
- *   - `GET validate?publicDID=<did>&publicDID=<did>&status=CURRENT` answers `{ "<did>": true | false }`;
- *   - `GET organization?publicDid=<did>` answers status 200 when an organisation with that public DID is
- *     listed (the check the NDI wallet makes before it talks to an organisation).
+ *   - `GET validate?publicDID=<did>&publicDID=<did>&status=CURRENT` answers
+ *     `{ statusCode: 200, message, data: { "<did>": true | false } }`. This is the trust decision.
+ *   - `GET organization?publicDid=<did>` answers 200 with `{ statusCode: 200, message, data: { total, data } }`
+ *     when the registry holds a record for that DID, whatever its status, and HTTP 404 when it doesn't. The
+ *     NDI wallet uses it before it talks to an organisation. It is not a trust decision: a revoked
+ *     organisation still has a record.
  * Both need a bearer token from NDI core's client-credentials login.
  *
  * Fails closed: if the registry cannot be reached, answers oddly, or is not configured, every call throws
@@ -65,8 +68,11 @@ export interface TrustRegistryClient {
   currentStatus(dids: string[]): Promise<Record<string, boolean>>;
   /** True only if every DID is CURRENT (and at least one was given). */
   allCurrent(dids: string[]): Promise<boolean>;
-  /** Whether an organisation with this public DID is listed. */
-  isOrganisationListed(publicDid: string): Promise<boolean>;
+  /**
+   * Whether the registry holds a record for this public DID, whatever its status (what the NDI wallet
+   * checks). Not a trust decision: use `allCurrent` for that.
+   */
+  hasRegistryRecord(publicDid: string): Promise<boolean>;
 }
 
 export const TRUST_REGISTRY_CLIENT = 'TRUST_REGISTRY_CLIENT';
@@ -99,6 +105,9 @@ const MIN_TOKEN_LIFETIME_MS = 30 * 1000;
 
 const isOk = (status: number): boolean => 200 <= status && 300 > status;
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && 'object' === typeof value && !Array.isArray(value);
+
 export class HttpTrustRegistryClient implements TrustRegistryClient {
   private token: { value: string; renewAt: number } | null = null;
   private pendingToken: Promise<string> | null = null;
@@ -119,11 +128,12 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
     unique.forEach((did) => params.append('publicDID', did));
     params.append('status', 'CURRENT');
 
-    const { status, data } = await this.authorisedGet('validate', params);
-    if (!isOk(status) || !data || 'object' !== typeof data || Array.isArray(data)) {
-      throw new TrustRegistryUnavailableError(`validate answered ${status}`);
+    const { status, data: body } = await this.authorisedGet('validate', params);
+    // The answer is wrapped: { statusCode, message, data: { "<did>": true | false } }.
+    const answer = (body as { data?: unknown })?.data;
+    if (!isOk(status) || !isPlainObject(answer)) {
+      throw new TrustRegistryUnavailableError(`validate answered ${status} without a DID map`);
     }
-    const answer = data as Record<string, unknown>;
     return Object.fromEntries(unique.map((did) => [did, true === answer[did]]));
   }
 
@@ -133,7 +143,7 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
     return 0 < values.length && values.every(Boolean);
   }
 
-  async isOrganisationListed(publicDid: string): Promise<boolean> {
+  async hasRegistryRecord(publicDid: string): Promise<boolean> {
     if ('string' !== typeof publicDid || !publicDid.trim()) {
       return false;
     }
@@ -144,9 +154,11 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
     if (!isOk(status)) {
       throw new TrustRegistryUnavailableError(`organization answered ${status}`);
     }
-    // The wallet reads a body statusCode of 200 as listed; a body without one is taken as the record itself.
-    const bodyStatus = (data as { statusCode?: unknown })?.statusCode;
-    return undefined === bodyStatus || 200 === Number(bodyStatus);
+    // Found is { statusCode: 200, message, data: { total, data } }; anything else is an odd answer.
+    if (200 !== Number((data as { statusCode?: unknown })?.statusCode)) {
+      throw new TrustRegistryUnavailableError(`organization answered ${status} without statusCode 200`);
+    }
+    return true;
   }
 
   /** One GET with the bearer token; on 401 the token is renewed and the call tried once more. */
@@ -235,7 +247,7 @@ export class UnconfiguredTrustRegistryClient implements TrustRegistryClient {
     return this.fail();
   }
 
-  async isOrganisationListed(): Promise<boolean> {
+  async hasRegistryRecord(): Promise<boolean> {
     return this.fail();
   }
 }
