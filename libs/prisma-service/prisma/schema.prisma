@@ -18,6 +18,8 @@ model user {
   username               String?                  @unique(map: "UQ_username") @db.VarChar(255)
   verificationCode       String?                  @db.VarChar(500)
   isEmailVerified        Boolean                  @default(false)
+  // Marked once per environment by an operator; a partial unique index (raw SQL migration) allows only one.
+  isRootAccount          Boolean                  @default(false)
   supabaseUserId         String?                  @db.VarChar(500)
   keycloakUserId         String?                  @db.VarChar(500)
   clientId               String?                  @db.VarChar(500)

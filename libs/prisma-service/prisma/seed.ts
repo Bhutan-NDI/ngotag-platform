@@ -210,6 +210,8 @@ const createPlatformUser = async (): Promise<void> => {
 
     platformAdminData.email = process.env.PLATFORM_ADMIN_EMAIL;
     platformAdminData.username = process.env.PLATFORM_ADMIN_EMAIL;
+    // The seed runs only on local databases; deployed environments mark the root account by user ID.
+    platformAdminData.isRootAccount = true;
     const encryptedPlatformAdminPassword = getEncryptedPlatformAdminPassword();
 
     if (encryptedPlatformAdminPassword) {
@@ -233,6 +235,10 @@ const createPlatformUser = async (): Promise<void> => {
       logger.log(platformUser);
     } else {
       platformUserId = existPlatformAdminUser[0].id;
+
+      if (!existPlatformAdminUser[0].isRootAccount) {
+        await prisma.user.update({ where: { id: platformUserId }, data: { isRootAccount: true } });
+      }
 
       if (encryptedPlatformAdminPassword) {
         await prisma.user.update({
