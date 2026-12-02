@@ -7,7 +7,7 @@
  * never the key material itself.
  *
  * Implementations:
- * - KMS-backed (production): pending "Part 2 — DevSecOps: Set up the platform key for the identity anchor".
+ * - KmsIdentityAnchorKeyProvider (kms-key.provider.ts): production.
  * - InMemoryIdentityAnchorKeyProvider: tests and local development only; refuses to start in production.
  */
 export const IDENTITY_ANCHOR_KEY_PROVIDER = Symbol('IDENTITY_ANCHOR_KEY_PROVIDER');

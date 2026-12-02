@@ -26,6 +26,11 @@ const K1 = Buffer.alloc(32, 7);
 const K2 = Buffer.alloc(32, 9);
 const anchorOf = (key: Buffer, cid: string): string => createHmac('sha256', key).update(cid).digest('hex');
 
+interface AnchorValue {
+  anchor: string;
+  keyVersion: string;
+}
+
 interface Row {
   id: string;
   identityAnchor: string | null;
@@ -46,40 +51,49 @@ class FakeUserTable {
     });
   }
 
+  /**
+   * Mirrors UserRepository.anchorIdentity: the check and the insert happen in one step (the real one runs in
+   * a transaction behind an advisory lock), so nothing can interleave between them.
+   */
   repository = {
-    findUsersByIdentityAnchors: jest.fn(async (anchors: string[]) =>
-      [...this.rows.values()]
-        .filter((r) => r.identityAnchor && anchors.includes(r.identityAnchor))
-        .map((r) => ({ id: r.id, identityAnchor: r.identityAnchor }))
+    anchorIdentity: jest.fn(
+      async (userId: string, candidates: AnchorValue[], current: AnchorValue, verifiedName: string) => {
+        if (this.raceOnNextSet) {
+          // Another account confirmed the same citizen just before this one.
+          this.raceOnNextSet = false;
+          this.add('race-winner', current);
+        }
+        const row = this.rows.get(userId);
+        if (!row) {
+          return { outcome: 'ACCOUNT_NOT_FOUND' as const };
+        }
+        const holds = (r: Row): AnchorValue | undefined =>
+          candidates.find((c) => r.identityAnchor === c.anchor && r.identityAnchorKeyVersion === c.keyVersion);
+        const others = [...this.rows.values()].filter((r) => r.id !== userId && holds(r)).map((r) => r.id);
+        if (others.length) {
+          return { outcome: 'IN_USE' as const, holderIds: others };
+        }
+        if (holds(row)) {
+          return { outcome: 'ALREADY_ANCHORED' as const, keyVersion: row.identityAnchorKeyVersion };
+        }
+        if (row.identityAnchor) {
+          return { outcome: 'ANCHORED_TO_ANOTHER' as const, keyVersion: row.identityAnchorKeyVersion };
+        }
+        Object.assign(row, {
+          identityAnchor: current.anchor,
+          identityAnchorKeyVersion: current.keyVersion,
+          verifiedName
+        });
+        return { outcome: 'ANCHORED' as const };
+      }
     ),
-    moveIdentityAnchorToKey: jest.fn(async (id: string, fromAnchor: string, toAnchor: string, toKeyVersion: string) => {
+    moveIdentityAnchorToKey: jest.fn(async (id: string, from: AnchorValue, to: AnchorValue) => {
       const row = this.rows.get(id);
-      if (!row || row.identityAnchor !== fromAnchor) {
+      if (!row || row.identityAnchor !== from.anchor || row.identityAnchorKeyVersion !== from.keyVersion) {
         return false; // the conditional update finds nothing: changed concurrently
       }
-      Object.assign(row, { identityAnchor: toAnchor, identityAnchorKeyVersion: toKeyVersion });
+      Object.assign(row, { identityAnchor: to.anchor, identityAnchorKeyVersion: to.keyVersion });
       return true;
-    }),
-    getIdentityAnchorState: jest.fn(async (id: string) => {
-      const row = this.rows.get(id);
-      return row ? { id: row.id, identityAnchor: row.identityAnchor } : null;
-    }),
-    setIdentityAnchor: jest.fn(async (id: string, anchor: string, keyVersion: string, verifiedName: string) => {
-      if (this.raceOnNextSet) {
-        // Another account anchors the same citizen between our check and our write.
-        this.raceOnNextSet = false;
-        this.add('race-winner', { anchor, keyVersion });
-        return 'ANCHOR_TAKEN' as const;
-      }
-      const row = this.rows.get(id);
-      if (!row || row.identityAnchor) {
-        return 'NOT_UNANCHORED' as const;
-      }
-      if ([...this.rows.values()].some((r) => r.identityAnchor === anchor)) {
-        return 'ANCHOR_TAKEN' as const; // the unique index
-      }
-      Object.assign(row, { identityAnchor: anchor, identityAnchorKeyVersion: keyVersion, verifiedName });
-      return 'ANCHORED' as const;
     })
   };
 }
@@ -161,7 +175,7 @@ describe('IdentityAnchoringService', () => {
     table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
 
     expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
-    expect(table.repository.setIdentityAnchor).not.toHaveBeenCalled();
+    expect(table.rows.get('user-1')).toMatchObject({ identityAnchor: anchorOf(K1, CID_A), verifiedName: 'Someone' });
     expect(table.repository.moveIdentityAnchorToKey).not.toHaveBeenCalled();
   });
 
@@ -176,9 +190,8 @@ describe('IdentityAnchoringService', () => {
       expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
       expect(table.repository.moveIdentityAnchorToKey).toHaveBeenCalledWith(
         'user-1',
-        anchorOf(K1, CID_A),
-        anchorOf(K2, CID_A),
-        'v2'
+        { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' },
+        { anchor: anchorOf(K2, CID_A), keyVersion: 'v2' }
       );
       expect(table.rows.get('user-1')).toMatchObject({
         identityAnchor: anchorOf(K2, CID_A),
@@ -201,10 +214,14 @@ describe('IdentityAnchoringService', () => {
     it('does not overwrite an anchor that changed concurrently', async () => {
       const { table, confirm } = setUp(rotated());
       table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
-      table.repository.findUsersByIdentityAnchors.mockImplementationOnce(async () => [
-        { id: 'user-1', identityAnchor: anchorOf(K1, CID_A) }
-      ]);
-      table.rows.get('user-1').identityAnchor = anchorOf(K2, CID_A); // moved by a parallel request
+      table.repository.anchorIdentity.mockImplementationOnce(async () => {
+        // Seen under v1, then moved by a parallel request before this one moves it.
+        Object.assign(table.rows.get('user-1'), {
+          identityAnchor: anchorOf(K2, CID_A),
+          identityAnchorKeyVersion: 'v2'
+        });
+        return { outcome: 'ALREADY_ANCHORED' as const, keyVersion: 'v1' };
+      });
 
       expect(await confirm('user-1', { cid: CID_A, name: NAME })).toEqual({ status: 'ALREADY_CONFIRMED' });
       expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K2, CID_A));
@@ -261,7 +278,7 @@ describe('IdentityAnchoringService', () => {
     expect(codeOf(outcome)).toBe(IdentityAnchorErrorCode.IDENTITY_IN_USE);
   });
 
-  it('refuses when another account wins a race for the same citizen (unique index)', async () => {
+  it('refuses when another account confirmed the same citizen just before (one transaction decides)', async () => {
     const { table, observed, confirm } = setUp();
     table.add('user-2');
     table.raceOnNextSet = true;
@@ -279,6 +296,32 @@ describe('IdentityAnchoringService', () => {
     const outcome = await confirm('user-1', { cid: CID_B, name: NAME });
 
     expect(codeOf(outcome)).toBe(IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED);
+    expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
+  });
+
+  it('two confirmations of the same account and citizen at once both succeed (no "different identity")', async () => {
+    const { table, confirm } = setUp();
+    table.add('user-1');
+
+    const results = await Promise.all([
+      confirm('user-1', { cid: CID_A, name: NAME }),
+      confirm('user-1', { cid: CID_A, name: NAME })
+    ]);
+
+    expect(results).toEqual(
+      expect.arrayContaining([{ status: 'CONFIRMED', verifiedName: NAME }, { status: 'ALREADY_CONFIRMED' }])
+    );
+    expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
+  });
+
+  it('an account anchored under a retired key is asked to reconfirm, never told "a different identity"', async () => {
+    const { table, confirm } = setUp(new InMemoryIdentityAnchorKeyProvider({ v2: K2 }, 'v2'));
+    table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+
+    const outcome = await confirm('user-1', { cid: CID_A, name: NAME });
+
+    expect(codeOf(outcome)).toBe(IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED);
+    expect((outcome as HttpException).getStatus()).toBe(409);
     expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
   });
 

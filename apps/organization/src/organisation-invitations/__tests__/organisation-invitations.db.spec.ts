@@ -36,11 +36,12 @@ const ROOT_EMAIL = 'root@ndi.bt';
   };
   const originalRootEmail = process.env.PLATFORM_ADMIN_EMAIL;
 
-  const anchored = (): object => ({
-    identityAnchor: randomBytes(32).toString('hex'),
-    identityAnchorKeyVersion: 'test-key',
-    verifiedName: 'Test Person',
-    identityAnchoredAt: new Date()
+  /** A confirmed identity (ADR-001): the user_identity_anchor record Confirm your identity writes. */
+  const anchored = (userId: string): { userId: string; anchor: Buffer; keyVersion: string; verifiedName: string } => ({
+    userId,
+    anchor: randomBytes(32),
+    keyVersion: 'test-key',
+    verifiedName: 'Test Person'
   });
 
   beforeAll(async () => {
@@ -52,10 +53,13 @@ const ROOT_EMAIL = 'root@ndi.bt';
     await prisma.user.createMany({
       data: [
         { id: ids.root, email: ROOT_EMAIL, isEmailVerified: true },
-        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true, firstName: 'Dorji', ...anchored() },
-        { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true, firstName: 'Pema', ...anchored() },
-        { id: ids.invitee, email: 'Name@Agency.gov.bt', isEmailVerified: true, ...anchored() }
+        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true, firstName: 'Dorji' },
+        { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true, firstName: 'Pema' },
+        { id: ids.invitee, email: 'Name@Agency.gov.bt', isEmailVerified: true }
       ]
+    });
+    await prisma.user_identity_anchor.createMany({
+      data: [ids.dorji, ids.pema, ids.invitee].map(anchored)
     });
     await prisma.org_roles.create({
       data: { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' }

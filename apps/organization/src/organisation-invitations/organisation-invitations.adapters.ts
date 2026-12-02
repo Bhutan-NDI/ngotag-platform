@@ -26,14 +26,13 @@ export class SeededRootAccountPolicy implements RootAccountPolicy {
   }
 }
 
-/** P9 / S11: the account is anchored (ADR-001) — the identityAnchor written by Confirm your identity. */
+/** P9 / S11: the account is anchored (ADR-001) — it has the user_identity_anchor record Confirm your identity writes. */
 @Injectable()
 export class AnchoredIdentityCheck implements IdentityConfirmationCheck {
   constructor(private readonly prisma: PrismaService) {}
 
   async isConfirmed(userId: string): Promise<boolean> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { identityAnchor: true } });
-    return Boolean(user?.identityAnchor);
+    return 0 < (await this.prisma.user_identity_anchor.count({ where: { userId } }));
   }
 }
 
@@ -169,8 +168,10 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     }
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { firstName: true, lastName: true, verifiedName: true }
+      select: { firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
     });
-    return user ? user.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null : null;
+    return user
+      ? user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null
+      : null;
   }
 }
