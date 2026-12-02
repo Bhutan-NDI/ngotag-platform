@@ -22,6 +22,8 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
   let store: PrismaIdentityConfirmationStore;
   const ids = { karma: randomUUID(), pema: randomUUID(), verifierOrg: randomUUID(), otherOrg: randomUUID() };
   const thread = (): string => `thread-${randomUUID()}`;
+  /** A response_code hash: 64 hex characters, unique per request. */
+  const codeHash = (): string => randomUUID().replace(/-/g, '').repeat(2);
   const inFiveMinutes = (): Date => new Date(Date.now() + 300_000);
 
   beforeAll(async () => {
@@ -56,6 +58,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       userId: ids.karma,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
 
@@ -71,18 +74,21 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       userId: ids.karma,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     const other = await store.create({
       userId: ids.pema,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     const fresh = await store.create({
       userId: ids.karma,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     await store.cancelEarlierLive(fresh, LIVE_STATUSES, new Date());
@@ -97,12 +103,14 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       userId: ids.pema,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     const second = await store.create({
       userId: ids.pema,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     await store.cancelEarlierLive(second, LIVE_STATUSES, new Date());
@@ -118,6 +126,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       userId: ids.pema,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
     const results = await Promise.all([
@@ -134,7 +143,13 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
 
   it('the table refuses an unknown status and a reused thread', async () => {
     const threadId = thread();
-    await store.create({ userId: ids.karma, sessionId: 'session-1', threadId, expiresAt: inFiveMinutes() });
+    await store.create({
+      userId: ids.karma,
+      sessionId: 'session-1',
+      threadId,
+      responseCodeHash: codeHash(),
+      expiresAt: inFiveMinutes()
+    });
 
     await expect(
       prisma.identity_confirmation_requests.create({
@@ -142,31 +157,66 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
           userId: ids.karma,
           sessionId: 'session-1',
           threadId: thread(),
+          responseCodeHash: codeHash(),
           expiresAt: inFiveMinutes(),
           status: 'APPROVED'
         }
       })
     ).rejects.toThrow();
     await expect(
-      store.create({ userId: ids.pema, sessionId: 'session-1', threadId, expiresAt: inFiveMinutes() })
+      store.create({
+        userId: ids.pema,
+        sessionId: 'session-1',
+        threadId,
+        responseCodeHash: codeHash(),
+        expiresAt: inFiveMinutes()
+      })
     ).rejects.toThrow();
   });
 
-  it('reads the wallet answer only from the verification organisation record of the thread', async () => {
-    const threadId = thread();
-    await prisma.presentations.create({
-      data: {
-        threadId,
-        state: 'done',
-        isVerified: true,
-        presentationId: 'record-1',
-        orgId: ids.otherOrg,
-        createdBy: ids.otherOrg,
-        lastChangedBy: ids.otherOrg
-      }
+  it('finds a request by its response_code hash for its own account only; the hash is unique', async () => {
+    const hash = codeHash();
+    const request = await store.create({
+      userId: ids.karma,
+      sessionId: 'session-1',
+      threadId: thread(),
+      responseCodeHash: hash,
+      expiresAt: inFiveMinutes()
     });
-    expect(await store.findWalletAnswer(threadId, ids.verifierOrg)).toBeNull();
-    expect(await store.findWalletAnswer(threadId, ids.otherOrg)).toEqual({ state: 'done', presentationId: 'record-1' });
+
+    expect((await store.findByResponseCode(hash, ids.karma))?.id).toBe(request.id);
+    expect(await store.findByResponseCode(hash, ids.pema)).toBeNull();
+    await expect(
+      store.create({
+        userId: ids.pema,
+        sessionId: 'session-1',
+        threadId: thread(),
+        responseCodeHash: hash,
+        expiresAt: inFiveMinutes()
+      })
+    ).rejects.toThrow();
+  });
+
+  it('marks a request CHECKING with its proof record, and finds the latest request of a session', async () => {
+    const request = await store.create({
+      userId: ids.karma,
+      sessionId: 'session-latest',
+      threadId: thread(),
+      responseCodeHash: codeHash(),
+      expiresAt: inFiveMinutes()
+    });
+    await store.markChecking(request.id, 'record-1');
+
+    expect(await store.find(request.id, ids.karma)).toMatchObject({
+      status: ConfirmationStatus.CHECKING,
+      proofRecordId: 'record-1'
+    });
+    expect((await store.findLatest(ids.karma, 'session-latest'))?.id).toBe(request.id);
+    expect(await store.findLatest(ids.karma, 'session-none')).toBeNull();
+
+    await store.finish(request.id, LIVE_STATUSES, ConfirmationStatus.CANCELLED, new Date());
+    await store.markChecking(request.id, 'record-2');
+    expect((await store.find(request.id, ids.karma))?.status).toBe(ConfirmationStatus.CANCELLED);
   });
 
   it('reads whether an account is confirmed, and its verified name, from user_identity_anchor', async () => {
@@ -194,6 +244,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       userId: gone,
       sessionId: 'session-1',
       threadId: thread(),
+      responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
 

@@ -7,6 +7,10 @@ CREATE TABLE "identity_confirmation_requests" (
     "userId" UUID NOT NULL,
     "sessionId" VARCHAR(255) NOT NULL,
     "threadId" VARCHAR(255) NOT NULL,
+    -- SHA-256 (hex) of the single-use response_code from the NDI Hosted Verification page; never the code.
+    "responseCodeHash" CHAR(64) NOT NULL,
+    -- The agent's proof record, once the response_code has been exchanged.
+    "proofRecordId" VARCHAR(255),
     "status" VARCHAR(30) NOT NULL DEFAULT 'WAITING',
     "expiresAt" TIMESTAMPTZ(6) NOT NULL,
     "completedAt" TIMESTAMPTZ(6),
@@ -18,6 +22,7 @@ CREATE TABLE "identity_confirmation_requests" (
 );
 
 CREATE UNIQUE INDEX "identity_confirmation_requests_threadId_key" ON "identity_confirmation_requests"("threadId");
+CREATE UNIQUE INDEX "identity_confirmation_requests_responseCodeHash_key" ON "identity_confirmation_requests"("responseCodeHash");
 CREATE INDEX "identity_confirmation_requests_userId_createDateTime_idx" ON "identity_confirmation_requests"("userId", "createDateTime");
 
 -- A deleted account takes its scans with it; they hold nothing else.

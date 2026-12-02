@@ -1,7 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { NATSClient } from '@credebl/common/NATSClient';
-import { AgentProofRecord, IdentityVerificationGateway, SentProofRequest } from './identity-confirmation.types';
+import {
+  AgentProofRecord,
+  ExchangedResponseCode,
+  IdentityVerificationGateway,
+  SentProofRequest
+} from './identity-confirmation.types';
 
 /**
  * The verification service's existing NATS commands, called as the NDI verification organisation.
@@ -18,12 +23,15 @@ export class NatsIdentityVerificationGateway implements IdentityVerificationGate
   async sendProofRequest(
     verifierOrgId: string,
     presentationDefinition: object,
-    expiresInSeconds: number
+    expiresInSeconds: number,
+    redirectUri: string
   ): Promise<SentProofRequest> {
+    // The redirect flow: the verification service creates the response_code session and the NDI Hosted
+    // Verification page (HVP-SD §5.2), checking redirectUri against the organisation's allowlist.
     const invitation = await this.natsClient.send<{
       proofRecordThId?: string;
-      invitationUrl?: string;
-      deepLinkURL?: string;
+      hostedPageUrl?: string;
+      returnUrl?: string;
     }>(
       this.serviceProxy,
       { cmd: 'send-out-of-band-proof-request' },
@@ -32,7 +40,7 @@ export class NatsIdentityVerificationGateway implements IdentityVerificationGate
           type: 'presentationExchange',
           presentationDefinition,
           comment: 'Confirm your identity',
-          isShortenUrl: true,
+          redirectUri,
           expiresInSeconds
         },
         user: { orgId: verifierOrgId }
@@ -40,8 +48,23 @@ export class NatsIdentityVerificationGateway implements IdentityVerificationGate
     );
     return {
       threadId: invitation?.proofRecordThId,
-      invitationUrl: invitation?.invitationUrl,
-      deepLinkUrl: invitation?.deepLinkURL
+      hostedPageUrl: invitation?.hostedPageUrl,
+      returnUrl: invitation?.returnUrl
+    };
+  }
+
+  async exchangeResponseCode(responseCode: string): Promise<ExchangedResponseCode> {
+    const result = await this.natsClient.send<{
+      status?: string;
+      reason?: string;
+      threadId?: string;
+      result?: { presentationId?: string };
+    }>(this.serviceProxy, { cmd: 'get-proof-callback-result' }, { responseCode });
+    return {
+      status: result?.status,
+      reason: result?.reason,
+      threadId: result?.threadId,
+      presentationId: result?.result?.presentationId
     };
   }
 

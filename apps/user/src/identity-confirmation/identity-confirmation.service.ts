@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -10,7 +11,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import { IdentityAnchorErrorCode, IdentityAnchoringService } from '../identity-anchor/identity-anchoring.service';
 import {
@@ -23,6 +24,7 @@ import {
 import {
   ConfirmationRequest,
   ConfirmationStatus,
+  ConfirmationStatusView,
   ConfirmationView,
   IDENTITY_CONFIRMATION_MESSAGES,
   IDENTITY_CONFIRMATION_STORE,
@@ -34,7 +36,7 @@ import {
   StartedConfirmation
 } from './identity-confirmation.types';
 
-/** Scans one account may start in an hour; each one creates a proof request in the agent. */
+/** Requests one account may start in an hour; each one creates a proof request in the agent. */
 export const MAX_STARTS_PER_HOUR = 10;
 const HOUR_MS = 60 * 60 * 1000;
 const LIFETIME_MS = PROOF_REQUEST_LIFETIME_SECONDS * 1000;
@@ -42,8 +44,24 @@ const LIFETIME_MS = PROOF_REQUEST_LIFETIME_SECONDS * 1000;
 /** Proof record states (Credo) that end the exchange. */
 const AGENT_DONE = 'done';
 const AGENT_REFUSED = new Set(['abandoned', 'declined']);
-const AGENT_ANSWERED = new Set([AGENT_DONE, ...AGENT_REFUSED]);
-const AGENT_RECEIVED = 'presentation-received';
+
+/** What the verification service's response_code exchange answers (`ResponseCodeStatus`). */
+const CODE_PENDING = 'pending';
+const CODE_COMPLETED = 'completed';
+const CODE_FAILED = 'failed';
+const CODE_EXPIRED = 'expired';
+const MAX_RESPONSE_CODE_LENGTH = 512;
+
+const hashOf = (responseCode: string): string => createHash('sha256').update(responseCode).digest('hex');
+
+/** The response_code the verification service put on Studio's return URL. */
+function responseCodeIn(returnUrl: string | undefined): string | undefined {
+  try {
+    return new URL(returnUrl ?? '').searchParams.get('response_code') || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Stable event names for the security log, so they can be searched and alerted on. */
 export const IDENTITY_PROOF_MISMATCH_EVENT = 'IDENTITY_PROOF_RECORD_MISMATCH';
@@ -66,15 +84,21 @@ const FINAL = new Set<ConfirmationStatus>(
 );
 
 /**
- * "Confirm your identity" (ADR-001 Decision 5, Amendment 1; UX-EW-01 SCR-ONB-06): one NDI-wallet scan
- * that ties a personal account to one citizen.
+ * "Confirm your identity" (ADR-001 Decision 5, Amendment 1, items 8-11; FLOW-ONB-02 0.9 §7.2; UX-EW-01
+ * SCR-ONB-06): one NDI-wallet answer that ties a personal account to one citizen, through the NDI Hosted
+ * Verification page.
  *
- * `start` asks for the Foundational ID through the NDI verification organisation and returns the QR link;
- * the screen then polls `status`. Each poll looks for the wallet's answer and, once there is one, confirms
- * it with the agent itself (the verification webhook is unauthenticated), checks the credential, and
- * writes the anchor through IdentityAnchoringService, the only place an anchor is written.
+ * - `start` creates the proof request internally as Bhutan NDI Studio, with Studio's return route as the
+ *   redirectUri, and returns hostedPageUrl.
+ * - `complete` takes the response_code Studio gets back. The code must belong to a request this account
+ *   started in this session, checked before it is exchanged, so nobody can use up someone else's code. The
+ *   exchange is single-use; the answer is then confirmed with the agent itself (the verification webhook is
+ *   unauthenticated), the credential is checked here, and IdentityAnchoringService writes the anchor.
+ * - `status` says whether the account is confirmed and how its latest request stands; a returned `error`
+ *   is only a hint (HVP-DL DL-019).
+ * - `cancel` ends a request, so a QR code left on screen can no longer confirm the account.
  *
- * Nothing here logs or returns the CID or the proof.
+ * Nothing here logs or returns the CID, the proof or the response_code.
  */
 @Injectable()
 export class IdentityConfirmationService {
@@ -118,66 +142,153 @@ export class IdentityConfirmationService {
       sent = await this.verification.sendProofRequest(
         settings.verifierOrgId,
         identityPresentationDefinition(settings, randomUUID()),
-        PROOF_REQUEST_LIFETIME_SECONDS
+        PROOF_REQUEST_LIFETIME_SECONDS,
+        settings.returnUri
       );
     } catch (error) {
+      // Includes a return route missing from Bhutan NDI Studio's allowlist: a set-up error, not the person's.
       this.logger.error(`Confirm your identity: proof request not sent for user ${userId}: ${errorName(error)}`);
       throw this.error(ServiceUnavailableException, IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE);
     }
-    if (!sent?.threadId || !sent?.invitationUrl) {
-      this.logger.error(`Confirm your identity: the agent returned no thread or link for user ${userId}`);
+    const responseCode = responseCodeIn(sent?.returnUrl);
+    if (!sent?.threadId || !sent?.hostedPageUrl || !responseCode) {
+      this.logger.error(
+        `Confirm your identity: no thread, hosted page or response_code for user ${userId} ` +
+          '(is HOSTED_PAGE_BASE_URL set for the verification service?)'
+      );
       throw this.error(ServiceUnavailableException, IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE);
     }
 
     const expiresAt = new Date(now.getTime() + LIFETIME_MS);
-    const request = await this.store.create({ userId, sessionId, threadId: sent.threadId, expiresAt });
+    const request = await this.store.create({
+      userId,
+      sessionId,
+      threadId: sent.threadId,
+      responseCodeHash: hashOf(responseCode),
+      expiresAt
+    });
     await this.store.cancelEarlierLive(request, LIVE_STATUSES, now);
-    this.logger.log(`Confirm your identity: scan ${request.id} started for user ${userId}`);
+    this.logger.log(`Confirm your identity: request ${request.id} started for user ${userId}`);
 
-    return {
-      id: request.id,
-      status: ConfirmationStatus.WAITING,
-      expiresAt,
-      invitationUrl: sent.invitationUrl,
-      deepLinkUrl: sent.deepLinkUrl
-    };
+    return { id: request.id, status: ConfirmationStatus.WAITING, expiresAt, hostedPageUrl: sent.hostedPageUrl };
   }
 
-  async status(userId: string, sessionId: string, id: string, now: Date = new Date()): Promise<ConfirmationView> {
+  /**
+   * The person is back from the hosted page with a response_code. Idempotent: a finished request answers
+   * its outcome, and one whose code was exchanged but not finished (an outage) resumes without the code.
+   */
+  async complete(
+    userId: string,
+    sessionId: string,
+    responseCode: string,
+    now: Date = new Date()
+  ): Promise<ConfirmationView> {
+    if (!sessionId) {
+      throw this.error(UnauthorizedException, IdentityConfirmationErrorCode.SESSION_REQUIRED);
+    }
+    if ('string' !== typeof responseCode || !responseCode.trim() || responseCode.length > MAX_RESPONSE_CODE_LENGTH) {
+      throw this.error(BadRequestException, IdentityConfirmationErrorCode.RESPONSE_CODE_REQUIRED);
+    }
+    // Bound to this account and session before the single-use exchange (ADR-001 item 11).
+    const request = await this.store.findByResponseCode(hashOf(responseCode.trim()), userId);
+    if (!request || request.sessionId !== sessionId) {
+      throw this.error(NotFoundException, IdentityConfirmationErrorCode.NOT_FOUND);
+    }
+    if (FINAL.has(request.status)) {
+      return this.view(request, request.status);
+    }
+    const settings = this.settings();
+
+    let { proofRecordId } = request;
+    if (!proofRecordId) {
+      const exchanged = await this.unavailableOnError(
+        () => this.verification.exchangeResponseCode(responseCode.trim()),
+        request
+      );
+      switch (exchanged?.status) {
+        case CODE_PENDING:
+          // Not answered yet, and the code is not used up: the person came back early.
+          return now > request.expiresAt
+            ? this.finish(request, ConfirmationStatus.TIMED_OUT, now)
+            : this.view(request, request.status);
+        case CODE_EXPIRED:
+          return this.finish(request, ConfirmationStatus.TIMED_OUT, now);
+        case CODE_FAILED:
+          return this.finish(
+            request,
+            'declined' === exchanged.reason ? ConfirmationStatus.DECLINED : ConfirmationStatus.FAILED,
+            now
+          );
+        case CODE_COMPLETED:
+          if (exchanged.threadId !== request.threadId || !exchanged.presentationId) {
+            this.logger.warn(
+              `[security] ${IDENTITY_PROOF_MISMATCH_EVENT}: request ${request.id} for user ${request.userId} ` +
+                'exchanged a response_code that does not answer its own proof request'
+            );
+            return this.finish(request, ConfirmationStatus.FAILED, now);
+          }
+          proofRecordId = exchanged.presentationId;
+          await this.store.markChecking(request.id, proofRecordId);
+          break;
+        default:
+          this.logger.warn(`Confirm your identity: request ${request.id}: unexpected exchange answer`);
+          return this.finish(request, ConfirmationStatus.FAILED, now);
+      }
+    }
+    return this.settle(request, proofRecordId, settings, now);
+  }
+
+  /** Whether the account is confirmed, and how its latest request in this session stands. */
+  async status(userId: string, sessionId: string, now: Date = new Date()): Promise<ConfirmationStatusView> {
+    if (!sessionId) {
+      throw this.error(UnauthorizedException, IdentityConfirmationErrorCode.SESSION_REQUIRED);
+    }
+    const [account, latest] = await Promise.all([
+      this.store.loadAccount(userId),
+      this.store.findLatest(userId, sessionId)
+    ]);
+    if (!account) {
+      throw this.error(NotFoundException, IdentityConfirmationErrorCode.ACCOUNT_NOT_FOUND);
+    }
+    let latestView: ConfirmationView | null = null;
+    if (latest) {
+      // An unexchanged request past its lifetime can no longer be answered.
+      latestView =
+        ConfirmationStatus.WAITING === latest.status && now > latest.expiresAt
+          ? await this.finish(latest, ConfirmationStatus.TIMED_OUT, now)
+          : await this.view(latest, latest.status);
+    }
+    const view: ConfirmationStatusView = { identityConfirmed: Boolean(account.identityAnchoredAt), latest: latestView };
+    if (account.identityAnchoredAt && account.verifiedName) {
+      view.verifiedName = account.verifiedName;
+    }
+    return view;
+  }
+
+  /** Ends a live request started in this session; a finished one is left as it is. */
+  async cancel(userId: string, sessionId: string, id: string, now: Date = new Date()): Promise<ConfirmationView> {
     const request = await this.store.find(id, userId);
-    // Another session of the same account sees nothing: the scan is tied to the session that started it.
     if (!request || !sessionId || request.sessionId !== sessionId) {
       throw this.error(NotFoundException, IdentityConfirmationErrorCode.NOT_FOUND);
     }
     if (FINAL.has(request.status)) {
       return this.view(request, request.status);
     }
-
-    const settings = this.settings();
-    const answer = await this.store.findWalletAnswer(request.threadId, settings.verifierOrgId);
-    if (answer?.presentationId && AGENT_ANSWERED.has(answer.state ?? '')) {
-      const settled = await this.settle(request, answer.presentationId, settings, now);
-      if (settled) {
-        return settled;
-      }
-    }
-
-    if (now > request.expiresAt) {
-      return this.finish(request, ConfirmationStatus.TIMED_OUT, now);
-    }
-    return this.view(request, AGENT_RECEIVED === answer?.state ? ConfirmationStatus.CHECKING : request.status);
+    this.logger.log(`Confirm your identity: request ${request.id} cancelled by user ${userId}`);
+    return this.finish(request, ConfirmationStatus.CANCELLED, now);
   }
 
   /**
-   * Acts on an answer, after confirming it with the agent. Returns null to keep waiting: the agent has not
-   * finished, or the record named by the webhook is not this scan's (logged as a security event).
+   * Acts on an exchanged answer, after confirming it with the agent itself: the response_code session is
+   * written from the unauthenticated webhook, so it is never trusted on its own. Answers CHECKING while the
+   * agent is still verifying; `complete` again finishes it.
    */
   private async settle(
     request: ConfirmationRequest,
     proofRecordId: string,
     settings: IdentityProofSettings,
     now: Date
-  ): Promise<ConfirmationView | null> {
+  ): Promise<ConfirmationView> {
     const record = await this.unavailableOnError(
       () => this.verification.agentProofRecord(settings.verifierOrgId, proofRecordId),
       request
@@ -187,7 +298,7 @@ export class IdentityConfirmationService {
         `[security] ${IDENTITY_PROOF_MISMATCH_EVENT}: scan ${request.id} for user ${request.userId} ` +
           `was pointed at proof record ${proofRecordId}, which belongs to another thread`
       );
-      return null;
+      return this.finish(request, ConfirmationStatus.FAILED, now);
     }
     if (AGENT_REFUSED.has(record.state ?? '')) {
       // An unanswered request the agent gave up on reads as a timeout, not a refusal.
@@ -198,7 +309,7 @@ export class IdentityConfirmationService {
       );
     }
     if (AGENT_DONE !== record.state) {
-      return null;
+      return this.view(request, ConfirmationStatus.CHECKING);
     }
     if (true !== record.isVerified) {
       this.logger.warn(`Confirm your identity: scan ${request.id} answered with a proof that did not verify`);
@@ -214,7 +325,7 @@ export class IdentityConfirmationService {
         `[security] ${IDENTITY_PROOF_MISMATCH_EVENT}: scan ${request.id} for user ${request.userId} ` +
           `read a proof from a different record than the agent confirmed`
       );
-      return null;
+      return this.finish(request, ConfirmationStatus.FAILED, now);
     }
 
     const identity = readIdentityFromProof(proof.proofData, settings);
@@ -241,8 +352,8 @@ export class IdentityConfirmationService {
       ) {
         return this.finish(request, ConfirmationStatus.FAILED, now);
       }
-      // The key is unavailable, or something unexpected: nothing was saved and the scan stays live,
-      // so the next poll tries again until the request expires.
+      // The key is unavailable, or something unexpected: nothing was saved and the request stays CHECKING,
+      // so calling complete again resumes it.
       throw error;
     }
     return this.finish(request, ConfirmationStatus.CONFIRMED, now);
@@ -269,7 +380,8 @@ export class IdentityConfirmationService {
     const settings = this.settingsFrom();
     if (!settings) {
       this.logger.error(
-        'Confirm your identity is not configured: set IDENTITY_VERIFIER_ORG_ID, IDENTITY_PROOF_SCHEMA_URL and IDENTITY_PROOF_ISSUER_DIDS'
+        'Confirm your identity is not configured: set IDENTITY_VERIFIER_ORG_ID, IDENTITY_PROOF_SCHEMA_URL, ' +
+          'IDENTITY_PROOF_ISSUER_DIDS and IDENTITY_RETURN_URI'
       );
       throw this.error(ServiceUnavailableException, IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE);
     }

@@ -4,8 +4,7 @@ import {
   ConfirmationAccount,
   ConfirmationRequest,
   ConfirmationStatus,
-  IdentityConfirmationStore,
-  WalletAnswer
+  IdentityConfirmationStore
 } from './identity-confirmation.types';
 
 const REQUEST_FIELDS = {
@@ -15,7 +14,8 @@ const REQUEST_FIELDS = {
   createDateTime: true,
   threadId: true,
   status: true,
-  expiresAt: true
+  expiresAt: true,
+  proofRecordId: true
 } as const;
 
 @Injectable()
@@ -47,6 +47,7 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
     userId: string;
     sessionId: string;
     threadId: string;
+    responseCodeHash: string;
     expiresAt: Date;
   }): Promise<ConfirmationRequest> {
     return this.prisma.identity_confirmation_requests.create({
@@ -84,14 +85,25 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
     return 1 === count;
   }
 
-  /**
-   * The verification service's record of the answer, written by the agent's webhook. That webhook is not
-   * authenticated, so this is only a hint: the service confirms it with the agent before acting on it.
-   */
-  async findWalletAnswer(threadId: string, verifierOrgId: string): Promise<WalletAnswer | null> {
-    return this.prisma.presentations.findFirst({
-      where: { threadId, orgId: verifierOrgId },
-      select: { state: true, presentationId: true }
+  async findByResponseCode(responseCodeHash: string, userId: string): Promise<ConfirmationRequest | null> {
+    return this.prisma.identity_confirmation_requests.findFirst({
+      where: { responseCodeHash, userId },
+      select: REQUEST_FIELDS
+    }) as Promise<ConfirmationRequest | null>;
+  }
+
+  async findLatest(userId: string, sessionId: string): Promise<ConfirmationRequest | null> {
+    return this.prisma.identity_confirmation_requests.findFirst({
+      where: { userId, sessionId },
+      orderBy: [{ createDateTime: 'desc' }, { id: 'desc' }],
+      select: REQUEST_FIELDS
+    }) as Promise<ConfirmationRequest | null>;
+  }
+
+  async markChecking(id: string, proofRecordId: string): Promise<void> {
+    await this.prisma.identity_confirmation_requests.updateMany({
+      where: { id, status: { in: [ConfirmationStatus.WAITING, ConfirmationStatus.CHECKING] } },
+      data: { status: ConfirmationStatus.CHECKING, proofRecordId }
     });
   }
 }

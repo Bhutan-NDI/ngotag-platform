@@ -1288,6 +1288,10 @@ model identity_confirmation_requests {
   sessionId      String    @db.VarChar(255)
   /// The proof request's thread in the verification organisation's wallet.
   threadId       String    @unique @db.VarChar(255)
+  /// SHA-256 (hex) of the single-use response_code from the NDI Hosted Verification page; never the code.
+  responseCodeHash String  @unique @db.Char(64)
+  /// The agent's proof record, once the response_code has been exchanged.
+  proofRecordId  String?   @db.VarChar(255)
   /// WAITING, CHECKING, CONFIRMED, DECLINED, TIMED_OUT, ALREADY_USED, NOT_CITIZENSHIP_ID, FAILED or CANCELLED.
   status         String    @default("WAITING") @db.VarChar(30)
   expiresAt      DateTime  @db.Timestamptz(6)

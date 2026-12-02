@@ -7,7 +7,12 @@ import {
 
 const SCHEMA = 'https://dev-schema.ngotag.com/schemas/c7952a0a-e9b5-4a4b-a714-1e5d0a1ae076';
 const ISSUER = 'did:ethr:sepolia:0x0317fe0788da8ddbd5f167d43d6254c87591002ef16f7e80517178f14e5ae56288';
-const settings: IdentityProofSettings = { verifierOrgId: 'org-1', schemaUrl: SCHEMA, issuerDids: [ISSUER] };
+const settings: IdentityProofSettings = {
+  verifierOrgId: 'org-1',
+  schemaUrl: SCHEMA,
+  issuerDids: [ISSUER],
+  returnUri: 'https://studio.example/identity/return'
+};
 
 const credential = (overrides: Record<string, unknown> = {}, subject: Record<string, unknown> = {}): object => ({
   '@context': ['https://www.w3.org/2018/credentials/v1', SCHEMA],
@@ -20,16 +25,29 @@ const proofOf = (...credentials: object[]): object => ({
 });
 
 describe('Confirm your identity: settings', () => {
-  it('is off unless the verifier, the schema and at least one issuer are set', () => {
+  it('is off unless the verifier, the schema, at least one issuer and the return route are set', () => {
     expect(identityProofSettings({})).toBeNull();
     expect(identityProofSettings({ IDENTITY_VERIFIER_ORG_ID: 'o', IDENTITY_PROOF_SCHEMA_URL: SCHEMA })).toBeNull();
     expect(
       identityProofSettings({
+        IDENTITY_VERIFIER_ORG_ID: 'o',
+        IDENTITY_PROOF_SCHEMA_URL: SCHEMA,
+        IDENTITY_PROOF_ISSUER_DIDS: ISSUER
+      })
+    ).toBeNull();
+    expect(
+      identityProofSettings({
         IDENTITY_VERIFIER_ORG_ID: ' o ',
         IDENTITY_PROOF_SCHEMA_URL: SCHEMA,
-        IDENTITY_PROOF_ISSUER_DIDS: ` ${ISSUER} , did:ethr:other ,`
+        IDENTITY_PROOF_ISSUER_DIDS: ` ${ISSUER} , did:ethr:other ,`,
+        IDENTITY_RETURN_URI: ' https://studio.example/identity/return '
       })
-    ).toEqual({ verifierOrgId: 'o', schemaUrl: SCHEMA, issuerDids: [ISSUER, 'did:ethr:other'] });
+    ).toEqual({
+      verifierOrgId: 'o',
+      schemaUrl: SCHEMA,
+      issuerDids: [ISSUER, 'did:ethr:other'],
+      returnUri: 'https://studio.example/identity/return'
+    });
   });
 });
 

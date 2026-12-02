@@ -1,10 +1,12 @@
 /**
- * Flow 1 Part 2 — "Confirm your identity" (ADR-001 Decision 5; UX-EW-01 SCR-ONB-06 states).
+ * Flow 1 Part 2 — "Confirm your identity" through the NDI Hosted Verification page (ADR-001 items 8-11;
+ * FLOW-ONB-02 0.9 §7.2: start, complete, status, cancel; UX-EW-01 SCR-ONB-06).
  *
- * Constructed directly with an in-memory scan table, a fake verification service and a mocked anchoring
- * service, so it runs without NATS, an agent or a database.
+ * Constructed directly with an in-memory request table, a fake verification service (with a single-use
+ * response_code exchange) and a mocked anchoring service, so it runs without NATS, an agent or a database.
  */
 import { ConflictException, HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { IdentityAnchorErrorCode, IdentityAnchoringService } from '../../identity-anchor/identity-anchoring.service';
 import { IdentityProofSettings } from '../identity-proof';
 import {
@@ -17,10 +19,10 @@ import {
   ConfirmationAccount,
   ConfirmationRequest,
   ConfirmationStatus,
+  ExchangedResponseCode,
   IdentityConfirmationErrorCode,
   IdentityConfirmationStore,
-  IdentityVerificationGateway,
-  WalletAnswer
+  IdentityVerificationGateway
 } from '../identity-confirmation.types';
 
 const CID = '11512345678';
@@ -29,13 +31,22 @@ const SCHEMA = 'https://schema.example/foundational-id';
 const ISSUER = 'did:ethr:sepolia:0xrgob';
 const ROOT_EMAIL = 'root@ndi.bt';
 const SESSION = 'session-1';
-const SETTINGS: IdentityProofSettings = { verifierOrgId: 'verifier-org', schemaUrl: SCHEMA, issuerDids: [ISSUER] };
+const RETURN = 'https://studio.example/identity/return';
+const SETTINGS: IdentityProofSettings = {
+  verifierOrgId: 'studio-verifier',
+  schemaUrl: SCHEMA,
+  issuerDids: [ISSUER],
+  returnUri: RETURN
+};
 const SECOND = 1000;
 const T0 = new Date('2026-12-02T08:00:00Z');
 const later = (seconds: number): Date => {
   const ms = seconds * SECOND;
   return new Date(T0.getTime() + ms);
 };
+const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
+/** The n-th request's response_code, as the fake verification service makes it. */
+const code = (n: number): string => `code-${n}`;
 
 const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER): object => ({
   presentation: {
@@ -53,8 +64,7 @@ const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER): obje
 
 class FakeStore implements IdentityConfirmationStore {
   accounts = new Map<string, ConfirmationAccount>();
-  scans: ConfirmationRequest[] = [];
-  answers = new Map<string, WalletAnswer>();
+  requests: (ConfirmationRequest & { responseCodeHash: string })[] = [];
   private next = 1;
 
   addAccount(id: string, extra: Partial<ConfirmationAccount> = {}): void {
@@ -65,48 +75,62 @@ class FakeStore implements IdentityConfirmationStore {
     return this.accounts.get(userId) ?? null;
   }
   async countStartedSince(userId: string, since: Date): Promise<number> {
-    return this.scans.filter((s) => s.userId === userId && s.createDateTime >= since).length;
+    return this.requests.filter((r) => r.userId === userId && r.createDateTime >= since).length;
   }
   async create(request: {
     userId: string;
     sessionId: string;
     threadId: string;
+    responseCodeHash: string;
     expiresAt: Date;
   }): Promise<ConfirmationRequest> {
     const n = this.next++;
-    const scan = {
-      id: `scan-${n}`,
+    const row = {
+      id: `request-${n}`,
       status: ConfirmationStatus.WAITING,
       createDateTime: new Date(T0.getTime() + n),
+      proofRecordId: null,
       ...request
     };
-    this.scans.push(scan);
-    return { ...scan };
+    this.requests.push(row);
+    return { ...row };
   }
   async cancelEarlierLive(scan: ConfirmationRequest, live: ConfirmationStatus[]): Promise<void> {
-    this.scans
-      .filter((s) => s.userId === scan.userId && s.createDateTime < scan.createDateTime && live.includes(s.status))
-      .forEach((s) => (s.status = ConfirmationStatus.CANCELLED));
+    this.requests
+      .filter((r) => r.userId === scan.userId && r.createDateTime < scan.createDateTime && live.includes(r.status))
+      .forEach((r) => (r.status = ConfirmationStatus.CANCELLED));
   }
   async find(id: string, userId: string): Promise<ConfirmationRequest | null> {
-    const scan = this.scans.find((s) => s.id === id && s.userId === userId);
-    return scan ? { ...scan } : null;
+    const row = this.requests.find((r) => r.id === id && r.userId === userId);
+    return row ? { ...row } : null;
+  }
+  async findByResponseCode(responseCodeHash: string, userId: string): Promise<ConfirmationRequest | null> {
+    const row = this.requests.find((r) => r.responseCodeHash === responseCodeHash && r.userId === userId);
+    return row ? { ...row } : null;
+  }
+  async findLatest(userId: string, sessionId: string): Promise<ConfirmationRequest | null> {
+    const rows = this.requests.filter((r) => r.userId === userId && r.sessionId === sessionId);
+    return rows.length ? { ...rows[rows.length - 1] } : null;
+  }
+  async markChecking(id: string, proofRecordId: string): Promise<void> {
+    const row = this.requests.find((r) => r.id === id);
+    if (row && [ConfirmationStatus.WAITING, ConfirmationStatus.CHECKING].includes(row.status)) {
+      Object.assign(row, { status: ConfirmationStatus.CHECKING, proofRecordId });
+    }
   }
   async finish(id: string, from: ConfirmationStatus[], to: ConfirmationStatus): Promise<boolean> {
-    const scan = this.scans.find((s) => s.id === id);
-    if (!scan || !from.includes(scan.status)) {
+    const row = this.requests.find((r) => r.id === id);
+    if (!row || !from.includes(row.status)) {
       return false;
     }
-    scan.status = to;
+    row.status = to;
     return true;
-  }
-  async findWalletAnswer(threadId: string): Promise<WalletAnswer | null> {
-    return this.answers.get(threadId) ?? null;
   }
 }
 
-describe('Confirm your identity', () => {
+describe('Confirm your identity (NDI Hosted Verification)', () => {
   let store: FakeStore;
+  let exchanges: Map<string, ExchangedResponseCode>;
   let agentRecords: Map<string, AgentProofRecord>;
   let proofs: Map<string, { presentationId: string; proofData: unknown }>;
   let verification: jest.Mocked<IdentityVerificationGateway>;
@@ -114,7 +138,7 @@ describe('Confirm your identity', () => {
   let logger: { log: jest.Mock; warn: jest.Mock; error: jest.Mock };
   let settings: IdentityProofSettings | null;
   let service: IdentityConfirmationService;
-  let threads: number;
+  let sent: number;
   const originalRoot = process.env.PLATFORM_ADMIN_EMAIL;
 
   beforeEach(() => {
@@ -122,22 +146,33 @@ describe('Confirm your identity', () => {
     store = new FakeStore();
     store.addAccount('karma');
     store.addAccount('pema');
+    exchanges = new Map();
     agentRecords = new Map();
     proofs = new Map();
-    threads = 0;
+    sent = 0;
     verification = {
-      sendProofRequest: jest.fn(async () => ({
-        threadId: `thread-${++threads}`,
-        invitationUrl: `https://short.example/${threads}`,
-        deepLinkUrl: `bhutanndi://${threads}`
-      })),
+      sendProofRequest: jest.fn(async () => {
+        const n = ++sent;
+        return {
+          threadId: `thread-${n}`,
+          hostedPageUrl: `https://id.bhutanndi.example/v/hosted-${n}`,
+          returnUrl: `${RETURN}?response_code=${code(n)}`
+        };
+      }),
+      // Single-use, like the verification service: anything but pending is used up by the first read.
+      exchangeResponseCode: jest.fn(async (responseCode: string) => {
+        const result = exchanges.get(responseCode) ?? { status: 'pending' };
+        if ('pending' !== result.status) {
+          exchanges.set(responseCode, { status: 'expired' });
+        }
+        return result;
+      }),
       agentProofRecord: jest.fn(async (_org: string, id: string) => agentRecords.get(id) ?? {}),
       verifiedProof: jest.fn(async (_org: string, threadId: string) => proofs.get(threadId))
     } as unknown as jest.Mocked<IdentityVerificationGateway>;
     anchoring = {
       anchorVerifiedIdentity: jest.fn(async (userId: string) => {
-        store.accounts.get(userId).verifiedName = NAME;
-        store.accounts.get(userId).identityAnchoredAt = T0;
+        Object.assign(store.accounts.get(userId), { verifiedName: NAME, identityAnchoredAt: T0 });
         return { status: 'CONFIRMED', verifiedName: NAME };
       })
     };
@@ -156,12 +191,15 @@ describe('Confirm your identity', () => {
     process.env.PLATFORM_ADMIN_EMAIL = originalRoot;
   });
 
-  /** The wallet answered thread `threadId`: the webhook row, the agent's record and the proof agree. */
-  const answered = (threadId: string, state = 'done', data: unknown = proofData(), isVerified = true): void => {
-    const recordId = `record-${threadId}`;
-    store.answers.set(threadId, { state, presentationId: recordId });
-    agentRecords.set(recordId, { threadId, state, isVerified });
-    proofs.set(threadId, { presentationId: recordId, proofData: data });
+  /** The person answered request n in the wallet: the exchange, the agent's record and the proof agree. */
+  const answered = (n: number, options: { data?: unknown; isVerified?: boolean; state?: string } = {}): void => {
+    exchanges.set(code(n), { status: 'completed', threadId: `thread-${n}`, presentationId: `record-${n}` });
+    agentRecords.set(`record-${n}`, {
+      threadId: `thread-${n}`,
+      state: options.state ?? 'done',
+      isVerified: options.isVerified ?? true
+    });
+    proofs.set(`thread-${n}`, { presentationId: `record-${n}`, proofData: options.data ?? proofData() });
   };
 
   const codeOf = async (promise: Promise<unknown>): Promise<{ status: number; code: string }> => {
@@ -173,60 +211,45 @@ describe('Confirm your identity', () => {
     return { status: error.getStatus(), code: error.getResponse().code };
   };
 
-  describe('starting a scan', () => {
-    it('asks for the Foundational ID as the verification organisation, for 5 minutes, and returns the links', async () => {
+  describe('start', () => {
+    it('creates the request as Bhutan NDI Studio, returning to Studio, for 5 minutes; returns the hosted page only', async () => {
       const started = await service.start('karma', SESSION, T0);
 
       expect(started).toEqual({
-        id: 'scan-1',
+        id: 'request-1',
         status: ConfirmationStatus.WAITING,
         expiresAt: later(300),
-        invitationUrl: 'https://short.example/1',
-        deepLinkUrl: 'bhutanndi://1'
+        hostedPageUrl: 'https://id.bhutanndi.example/v/hosted-1'
       });
-      const [[orgId, definition, lifetime]] = verification.sendProofRequest.mock.calls;
-      expect(orgId).toBe('verifier-org');
-      expect(lifetime).toBe(300);
+      const [[orgId, definition, lifetime, redirectUri]] = verification.sendProofRequest.mock.calls;
+      expect([orgId, lifetime, redirectUri]).toEqual(['studio-verifier', 300, RETURN]);
       expect(JSON.stringify(definition)).toContain(SCHEMA);
-      expect(store.scans[0]).toMatchObject({ userId: 'karma', threadId: 'thread-1', expiresAt: later(300) });
+      // The code is kept only as its hash, and never handed to Studio from here.
+      expect(store.requests[0]).toMatchObject({
+        threadId: 'thread-1',
+        sessionId: SESSION,
+        responseCodeHash: sha256(code(1))
+      });
+      expect(JSON.stringify(started)).not.toContain(code(1));
     });
 
-    it('cancels the previous scan, so only the newest can confirm', async () => {
+    it('cancels the earlier live request; a double click leaves the newer one live', async () => {
       const first = await service.start('karma', SESSION, T0);
-      await service.start('karma', SESSION, T0);
-      await service.start('pema', SESSION, T0);
-
-      expect((await service.status('karma', SESSION, first.id, T0)).status).toBe(ConfirmationStatus.CANCELLED);
-      expect(store.scans.map((s) => s.status)).toEqual([
-        ConfirmationStatus.CANCELLED,
-        ConfirmationStatus.WAITING,
-        ConfirmationStatus.WAITING
-      ]);
-    });
-
-    it('a double click (two starts at once) leaves the newer scan live instead of cancelling both', async () => {
-      const [first, second] = await Promise.all([
+      const [second, third] = await Promise.all([
         service.start('karma', SESSION, T0),
         service.start('karma', SESSION, T0)
       ]);
 
-      const statuses = [
-        (await service.status('karma', SESSION, first.id, T0)).status,
-        (await service.status('karma', SESSION, second.id, T0)).status
-      ];
-      expect(statuses).toContain(ConfirmationStatus.WAITING);
+      expect(store.requests.find((r) => r.id === first.id)?.status).toBe(ConfirmationStatus.CANCELLED);
+      const statuses = [second, third].map((r) => store.requests.find((row) => row.id === r.id)?.status);
       expect(statuses.filter((s) => ConfirmationStatus.WAITING === s)).toHaveLength(1);
     });
 
-    it('needs a sign-in session, because the proof is tied to it', async () => {
+    it('needs a sign-in session, and is off (503) until configured', async () => {
       expect(await codeOf(service.start('karma', undefined, T0))).toEqual({
         status: 401,
         code: IdentityConfirmationErrorCode.SESSION_REQUIRED
       });
-      expect(verification.sendProofRequest).not.toHaveBeenCalled();
-    });
-
-    it('is off (503 "service unavailable") until the environment is configured, and sends nothing', async () => {
       settings = null;
       expect(await codeOf(service.start('karma', SESSION, T0))).toEqual({
         status: 503,
@@ -235,218 +258,278 @@ describe('Confirm your identity', () => {
       expect(verification.sendProofRequest).not.toHaveBeenCalled();
     });
 
-    it('is not offered to the NDI root account (ADR-001 Decision 6) or to an account already confirmed', async () => {
+    it('is not offered to the NDI root account or an account already confirmed', async () => {
       store.addAccount('root', { email: 'Root@NDI.bt' });
       store.addAccount('done', { identityAnchoredAt: T0, verifiedName: NAME });
 
-      expect(await codeOf(service.start('root', SESSION, T0))).toEqual({
-        status: 403,
-        code: IdentityConfirmationErrorCode.ROLE_ACCOUNT
-      });
+      expect(await codeOf(service.start('root', SESSION, T0))).toMatchObject({ status: 403 });
       expect(await codeOf(service.start('done', SESSION, T0))).toEqual({
         status: 409,
         code: IdentityConfirmationErrorCode.ALREADY_CONFIRMED
       });
-      expect(await codeOf(service.start('nobody', SESSION, T0))).toEqual({
-        status: 404,
-        code: IdentityConfirmationErrorCode.ACCOUNT_NOT_FOUND
-      });
+      expect(await codeOf(service.start('nobody', SESSION, T0))).toMatchObject({ status: 404 });
       expect(verification.sendProofRequest).not.toHaveBeenCalled();
     });
 
-    it(`allows ${MAX_STARTS_PER_HOUR} scans an hour per account`, async () => {
+    it(`allows ${MAX_STARTS_PER_HOUR} requests an hour per account`, async () => {
       for (let n = 0; MAX_STARTS_PER_HOUR > n; n++) {
         await service.start('karma', SESSION, T0);
       }
-      expect(await codeOf(service.start('karma', SESSION, T0))).toEqual({
-        status: 429,
-        code: IdentityConfirmationErrorCode.TOO_MANY_REQUESTS
-      });
+      expect(await codeOf(service.start('karma', SESSION, T0))).toMatchObject({ status: 429 });
       expect(await service.start('karma', SESSION, later(3601))).toMatchObject({ status: ConfirmationStatus.WAITING });
     });
 
-    it('records nothing when the agent cannot be reached or returns no thread', async () => {
-      verification.sendProofRequest.mockRejectedValueOnce({ statusCode: 500, message: 'agent down' });
-      expect(await codeOf(service.start('karma', SESSION, T0))).toEqual({
-        status: 503,
-        code: IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE
-      });
-      verification.sendProofRequest.mockResolvedValueOnce({ threadId: undefined, invitationUrl: 'x' });
-      expect(await codeOf(service.start('karma', SESSION, T0))).toMatchObject({ status: 503 });
-      expect(store.scans).toHaveLength(0);
+    it('records nothing without a thread, a hosted page and a response_code (e.g. return route not allowlisted)', async () => {
+      verification.sendProofRequest.mockRejectedValueOnce({ statusCode: 400, message: 'redirectUri not allowed' });
+      verification.sendProofRequest.mockResolvedValueOnce({ threadId: 't', returnUrl: `${RETURN}?response_code=x` });
+      verification.sendProofRequest.mockResolvedValueOnce({ threadId: 't', hostedPageUrl: 'h', returnUrl: RETURN });
+
+      for (let n = 0; 3 > n; n++) {
+        expect(await codeOf(service.start('karma', SESSION, T0))).toEqual({
+          status: 503,
+          code: IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE
+        });
+      }
+      expect(store.requests).toHaveLength(0);
     });
   });
 
-  describe('reading a scan', () => {
-    it('confirms a citizenship Foundational ID from the expected issuer: anchors once, shows the verified name', async () => {
+  describe('complete', () => {
+    it('exchanges the code once, checks the answer with the agent, anchors and shows the verified name', async () => {
       const { id } = await service.start('karma', SESSION, T0);
-      expect((await service.status('karma', SESSION, id, later(5))).status).toBe(ConfirmationStatus.WAITING);
+      answered(1);
 
-      answered('thread-1');
-      const view = await service.status('karma', SESSION, id, later(30));
+      const view = await service.complete('karma', SESSION, code(1), later(30));
 
       expect(view).toEqual({ id, status: ConfirmationStatus.CONFIRMED, expiresAt: later(300), verifiedName: NAME });
       expect(anchoring.anchorVerifiedIdentity).toHaveBeenCalledWith('karma', { cid: CID, name: NAME });
-
-      expect(await service.status('karma', SESSION, id, later(40))).toEqual(view);
+      // Idempotent: the same code again answers the outcome without a second exchange or anchor.
+      expect(await service.complete('karma', SESSION, code(1), later(40))).toEqual(view);
+      expect(verification.exchangeResponseCode).toHaveBeenCalledTimes(1);
       expect(anchoring.anchorVerifiedIdentity).toHaveBeenCalledTimes(1);
-      expect(verification.agentProofRecord).toHaveBeenCalledTimes(1);
     });
 
-    it('shows CHECKING once the answer has arrived and the agent is still verifying it', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      store.answers.set('thread-1', { state: 'presentation-received', presentationId: 'record-thread-1' });
+    it('checks the code belongs to this account and session before exchanging it, so nobody can use it up', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
 
-      expect((await service.status('karma', SESSION, id, later(10))).status).toBe(ConfirmationStatus.CHECKING);
-      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
-    });
-
-    it('only the account and the sign-in session that started a scan can read or complete it', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      answered('thread-1');
-      for (const [userId, sessionId] of [
-        ['pema', SESSION],
-        ['karma', 'another-session'],
-        ['karma', undefined]
+      for (const [userId, sessionId, responseCode] of [
+        ['pema', SESSION, code(1)],
+        ['karma', 'another-session', code(1)],
+        ['karma', SESSION, 'code-unknown']
       ]) {
-        expect(await codeOf(service.status(userId, sessionId, id, later(10)))).toEqual({
+        expect(await codeOf(service.complete(userId, sessionId, responseCode, later(10)))).toEqual({
           status: 404,
           code: IdentityConfirmationErrorCode.NOT_FOUND
         });
       }
-      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
-      expect((await service.status('karma', SESSION, id, later(10))).status).toBe(ConfirmationStatus.CONFIRMED);
+      expect(verification.exchangeResponseCode).not.toHaveBeenCalled();
+      expect((await service.complete('karma', SESSION, code(1), later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
     });
 
-    it('times out after 5 minutes with no answer', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      expect((await service.status('karma', SESSION, id, later(299))).status).toBe(ConfirmationStatus.WAITING);
-      expect((await service.status('karma', SESSION, id, later(301))).status).toBe(ConfirmationStatus.TIMED_OUT);
-      answered('thread-1');
-      expect((await service.status('karma', SESSION, id, later(302))).status).toBe(ConfirmationStatus.TIMED_OUT);
-      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
-    });
-
-    it('declined in the wallet: nothing saved; a request the agent abandoned after expiry reads as timed out', async () => {
-      const first = await service.start('karma', SESSION, T0);
-      answered('thread-1', 'declined');
-      expect((await service.status('karma', SESSION, first.id, later(20))).status).toBe(ConfirmationStatus.DECLINED);
-
-      const second = await service.start('karma', SESSION, later(30));
-      answered('thread-2', 'abandoned');
-      expect((await service.status('karma', SESSION, second.id, later(400))).status).toBe(ConfirmationStatus.TIMED_OUT);
-      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
-    });
-
-    it('a proof the agent could not verify, or the wrong credential, fails without anchoring', async () => {
-      const scans = [];
-      for (let n = 0; 3 > n; n++) {
-        scans.push((await service.start('karma', SESSION, T0)).id);
+    it('refuses a missing or oversized code', async () => {
+      for (const bad of ['', '   ', 'x'.repeat(513), undefined]) {
+        expect(await codeOf(service.complete('karma', SESSION, bad, T0))).toEqual({
+          status: 400,
+          code: IdentityConfirmationErrorCode.RESPONSE_CODE_REQUIRED
+        });
       }
-      // Starting again cancels the previous scan; reopen them so each answer is read on its own.
-      store.scans.forEach((s) => (s.status = ConfirmationStatus.WAITING));
-      answered('thread-1', 'done', proofData(), false);
-      answered('thread-2', 'done', proofData({}, 'did:ethr:self-issued'));
-      answered('thread-3', 'done', proofData({ 'ID Type': 'WorkPermit' }));
+    });
 
-      expect((await service.status('karma', SESSION, scans[0], later(10))).status).toBe(ConfirmationStatus.FAILED);
-      expect((await service.status('karma', SESSION, scans[1], later(10))).status).toBe(ConfirmationStatus.FAILED);
-      expect((await service.status('karma', SESSION, scans[2], later(10))).status).toBe(
-        ConfirmationStatus.NOT_CITIZENSHIP_ID
-      );
+    it('back before answering: WAITING, and the code still works; after the lifetime: TIMED_OUT', async () => {
+      await service.start('karma', SESSION, T0);
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.WAITING);
+      answered(1);
+      expect((await service.complete('karma', SESSION, code(1), later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
+
+      await service.start('pema', SESSION, T0);
+      expect((await service.complete('pema', SESSION, code(2), later(301))).status).toBe(ConfirmationStatus.TIMED_OUT);
+    });
+
+    it('expired, declined and failed answers end the request without anchoring', async () => {
+      const outcomes: [ExchangedResponseCode, ConfirmationStatus][] = [
+        [{ status: 'expired' }, ConfirmationStatus.TIMED_OUT],
+        [{ status: 'failed', reason: 'declined', threadId: 'thread-2' }, ConfirmationStatus.DECLINED],
+        [{ status: 'failed', threadId: 'thread-3' }, ConfirmationStatus.FAILED],
+        [{ status: 'something-new' }, ConfirmationStatus.FAILED]
+      ];
+      for (const [n, [exchange, expected]] of outcomes.entries()) {
+        await service.start('karma', SESSION, T0);
+        exchanges.set(code(n + 1), exchange);
+        expect((await service.complete('karma', SESSION, code(n + 1), later(10))).status).toBe(expected);
+      }
       expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
     });
 
-    it('an identity already linked to another account ends as ALREADY_USED', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      answered('thread-1');
-      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
-        new ConflictException({ code: IdentityAnchorErrorCode.IDENTITY_IN_USE, message: 'in use' })
-      );
+    it('while the agent is still verifying: CHECKING, and completing again finishes without a second exchange', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1, { state: 'presentation-received' });
 
-      expect(await service.status('karma', SESSION, id, later(10))).toEqual({
-        id,
-        status: ConfirmationStatus.ALREADY_USED,
-        expiresAt: later(300)
-      });
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.CHECKING);
+      agentRecords.set('record-1', { threadId: 'thread-1', state: 'done', isVerified: true });
+      expect((await service.complete('karma', SESSION, code(1), later(15))).status).toBe(ConfirmationStatus.CONFIRMED);
+      expect(verification.exchangeResponseCode).toHaveBeenCalledTimes(1);
     });
 
-    it('an account anchored under a retired key fails the scan without being told "a different identity"', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      answered('thread-1');
-      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
-        new ConflictException({ code: IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED, message: 'reconfirm' })
-      );
-      expect((await service.status('karma', SESSION, id, later(10))).status).toBe(ConfirmationStatus.FAILED);
-    });
-
-    it('when the anchor key or the agent is unavailable: 503, nothing saved, and the next poll tries again', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      answered('thread-1');
-      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
-        new ServiceUnavailableException({ code: IdentityAnchorErrorCode.KEY_UNAVAILABLE, message: 'later' })
-      );
-      expect(await codeOf(service.status('karma', SESSION, id, later(10)))).toEqual({
-        status: 503,
-        code: IdentityAnchorErrorCode.KEY_UNAVAILABLE
-      });
-
+    it('an outage after the exchange: 503, nothing saved, and completing again resumes without the used-up code', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
       verification.agentProofRecord.mockRejectedValueOnce({ statusCode: 502 });
-      expect(await codeOf(service.status('karma', SESSION, id, later(15)))).toEqual({
+      expect(await codeOf(service.complete('karma', SESSION, code(1), later(10)))).toEqual({
         status: 503,
         code: IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE
       });
 
-      expect((await service.status('karma', SESSION, id, later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
+      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
+        new ServiceUnavailableException({ code: IdentityAnchorErrorCode.KEY_UNAVAILABLE, message: 'later' })
+      );
+      expect(await codeOf(service.complete('karma', SESSION, code(1), later(15)))).toMatchObject({ status: 503 });
+
+      expect((await service.complete('karma', SESSION, code(1), later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
+      expect(verification.exchangeResponseCode).toHaveBeenCalledTimes(1);
+    });
+
+    it('the exchange store unreachable: 503 and the code is not used up', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
+      verification.exchangeResponseCode.mockRejectedValueOnce({ statusCode: 503 });
+
+      expect(await codeOf(service.complete('karma', SESSION, code(1), later(10)))).toMatchObject({ status: 503 });
+      expect((await service.complete('karma', SESSION, code(1), later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
+    });
+
+    it('refused answers are FAILED or NOT_CITIZENSHIP_ID, never saying which check failed', async () => {
+      const cases: [Parameters<typeof answered>[1], ConfirmationStatus][] = [
+        [{ isVerified: false }, ConfirmationStatus.FAILED],
+        [{ data: proofData({}, 'did:ethr:self-issued') }, ConfirmationStatus.FAILED],
+        [{ data: proofData({ 'ID Type': 'WorkPermit' }) }, ConfirmationStatus.NOT_CITIZENSHIP_ID],
+        [{ state: 'declined' }, ConfirmationStatus.DECLINED]
+      ];
+      for (const [n, [options, expected]] of cases.entries()) {
+        const { id } = await service.start('karma', SESSION, T0);
+        answered(n + 1, options);
+        expect(await service.complete('karma', SESSION, code(n + 1), later(10))).toEqual({
+          id,
+          status: expected,
+          expiresAt: later(300)
+        });
+      }
+      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
+    });
+
+    it('an identity linked to another account is ALREADY_USED; a retired-key account is FAILED', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
+      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
+        new ConflictException({ code: IdentityAnchorErrorCode.IDENTITY_IN_USE, message: 'in use' })
+      );
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(
+        ConfirmationStatus.ALREADY_USED
+      );
+
+      await service.start('pema', SESSION, T0);
+      answered(2);
+      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
+        new ConflictException({ code: IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED, message: 'reconfirm' })
+      );
+      expect((await service.complete('pema', SESSION, code(2), later(10))).status).toBe(ConfirmationStatus.FAILED);
     });
   });
 
-  describe('the unauthenticated proof webhook is never trusted', () => {
-    it('a webhook row naming the verified proof of another scan is ignored and logged as a security event', async () => {
-      const victim = await service.start('pema', SESSION, T0);
-      answered('thread-1');
-      expect((await service.status('pema', SESSION, victim.id, later(10))).status).toBe(ConfirmationStatus.CONFIRMED);
+  describe('a forged webhook or code is never trusted', () => {
+    it('a completed exchange for another thread fails and is logged as a security event', async () => {
+      await service.start('karma', SESSION, T0);
+      exchanges.set(code(1), { status: 'completed', threadId: 'thread-99', presentationId: 'record-99' });
 
-      const attacker = await service.start('karma', SESSION, T0);
-      store.answers.set('thread-2', { state: 'done', presentationId: 'record-thread-1' });
-
-      expect((await service.status('karma', SESSION, attacker.id, later(20))).status).toBe(ConfirmationStatus.WAITING);
-      expect(anchoring.anchorVerifiedIdentity).toHaveBeenCalledTimes(1);
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.FAILED);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`[security] ${IDENTITY_PROOF_MISMATCH_EVENT}`));
+      expect(verification.agentProofRecord).not.toHaveBeenCalled();
     });
 
-    it('a forged "done" the agent has not reached keeps waiting', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      store.answers.set('thread-1', { state: 'done', presentationId: 'record-thread-1' });
-      agentRecords.set('record-thread-1', { threadId: 'thread-1', state: 'request-sent' });
+    it('an exchange naming the verified proof record of another request fails: the agent record has another thread', async () => {
+      await service.start('pema', SESSION, T0);
+      answered(1);
+      expect((await service.complete('pema', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.CONFIRMED);
 
-      expect((await service.status('karma', SESSION, id, later(10))).status).toBe(ConfirmationStatus.WAITING);
-      expect(verification.verifiedProof).not.toHaveBeenCalled();
+      await service.start('karma', SESSION, T0);
+      exchanges.set(code(2), { status: 'completed', threadId: 'thread-2', presentationId: 'record-1' });
+      expect((await service.complete('karma', SESSION, code(2), later(20))).status).toBe(ConfirmationStatus.FAILED);
+      expect(anchoring.anchorVerifiedIdentity).toHaveBeenCalledTimes(1);
     });
 
-    it('a proof read from a different record than the agent confirmed is ignored', async () => {
-      const { id } = await service.start('karma', SESSION, T0);
-      answered('thread-1');
+    it('a proof read from a different record than the agent confirmed fails', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
       proofs.set('thread-1', { presentationId: 'record-other', proofData: proofData() });
 
-      expect((await service.status('karma', SESSION, id, later(10))).status).toBe(ConfirmationStatus.WAITING);
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.FAILED);
       expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
     });
   });
 
-  it('never puts the CID in a log line, a response or an error', async () => {
+  describe('status and cancel', () => {
+    it('status: whether the account is confirmed, and the latest request in this session', async () => {
+      expect(await service.status('karma', SESSION, T0)).toEqual({ identityConfirmed: false, latest: null });
+
+      const { id } = await service.start('karma', SESSION, T0);
+      expect(await service.status('karma', SESSION, later(10))).toEqual({
+        identityConfirmed: false,
+        latest: { id, status: ConfirmationStatus.WAITING, expiresAt: later(300) }
+      });
+      expect((await service.status('karma', 'another-session', later(10))).latest).toBeNull();
+
+      answered(1);
+      await service.complete('karma', SESSION, code(1), later(20));
+      expect(await service.status('karma', SESSION, later(30))).toMatchObject({
+        identityConfirmed: true,
+        verifiedName: NAME,
+        latest: { id, status: ConfirmationStatus.CONFIRMED, verifiedName: NAME }
+      });
+      expect(await codeOf(service.status('karma', undefined, T0))).toMatchObject({ status: 401 });
+    });
+
+    it('status: an unanswered request past its lifetime reads as TIMED_OUT', async () => {
+      await service.start('karma', SESSION, T0);
+      expect((await service.status('karma', SESSION, later(301))).latest?.status).toBe(ConfirmationStatus.TIMED_OUT);
+    });
+
+    it('cancel: a cancelled request can no longer confirm the account, even with its code', async () => {
+      const { id } = await service.start('karma', SESSION, T0);
+      expect((await service.cancel('karma', SESSION, id, later(5))).status).toBe(ConfirmationStatus.CANCELLED);
+      expect((await service.cancel('karma', SESSION, id, later(6))).status).toBe(ConfirmationStatus.CANCELLED);
+
+      answered(1);
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.CANCELLED);
+      expect(verification.exchangeResponseCode).not.toHaveBeenCalled();
+      expect(anchoring.anchorVerifiedIdentity).not.toHaveBeenCalled();
+    });
+
+    it('cancel: only the session that started the request; a finished request is left as it is', async () => {
+      const { id } = await service.start('karma', SESSION, T0);
+      expect(await codeOf(service.cancel('karma', 'another-session', id, T0))).toMatchObject({ status: 404 });
+      expect(await codeOf(service.cancel('pema', SESSION, id, T0))).toMatchObject({ status: 404 });
+
+      answered(1);
+      await service.complete('karma', SESSION, code(1), later(10));
+      expect((await service.cancel('karma', SESSION, id, later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
+    });
+  });
+
+  it('never puts the CID or a response_code in a log line, a response or an error', async () => {
     const seen: unknown[] = [];
-    const first = await service.start('karma', SESSION, T0);
-    seen.push(first);
-    answered('thread-1', 'done', proofData({ 'ID Type': 'Passport' }));
-    seen.push(await service.status('karma', SESSION, first.id, later(10)));
-    const second = await service.start('karma', SESSION, T0);
-    answered('thread-2');
-    seen.push(await service.status('karma', SESSION, second.id, later(10)));
+    seen.push(await service.start('karma', SESSION, T0));
+    answered(1, { data: proofData({ 'ID Type': 'Passport' }) });
+    seen.push(await service.complete('karma', SESSION, code(1), later(10)));
+    seen.push(await service.start('karma', SESSION, T0));
+    answered(2);
+    seen.push(await service.complete('karma', SESSION, code(2), later(10)));
+    seen.push(await service.status('karma', SESSION, later(20)));
     verification.sendProofRequest.mockRejectedValueOnce({ message: `agent echoed ${CID}` });
     seen.push(await service.start('pema', SESSION, T0).catch((e) => e.getResponse()));
 
     const everything = JSON.stringify([seen, logger.log.mock.calls, logger.warn.mock.calls, logger.error.mock.calls]);
     expect(everything).not.toContain(CID);
+    expect(everything).not.toContain(code(1));
+    expect(everything).not.toContain(code(2));
   });
 });

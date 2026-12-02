@@ -1,11 +1,13 @@
 import { Controller, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { MessagePattern, Payload, RpcException } from '@nestjs/microservices';
 import { IdentityConfirmationService } from './identity-confirmation.service';
-import { ConfirmationView, StartedConfirmation } from './identity-confirmation.types';
+import { ConfirmationStatusView, ConfirmationView, StartedConfirmation } from './identity-confirmation.types';
 
 export const IDENTITY_CONFIRMATION_COMMANDS = {
   start: 'identity-confirmation-start',
-  status: 'identity-confirmation-status'
+  complete: 'identity-confirmation-complete',
+  status: 'identity-confirmation-status',
+  cancel: 'identity-confirmation-cancel'
 } as const;
 
 /**
@@ -32,9 +34,19 @@ export class IdentityConfirmationController {
     return this.run(() => this.confirmations.start(payload?.userId, payload?.sessionId));
   }
 
+  @MessagePattern({ cmd: IDENTITY_CONFIRMATION_COMMANDS.complete })
+  complete(@Payload() payload: { userId: string; sessionId: string; responseCode: string }): Promise<ConfirmationView> {
+    return this.run(() => this.confirmations.complete(payload?.userId, payload?.sessionId, payload?.responseCode));
+  }
+
   @MessagePattern({ cmd: IDENTITY_CONFIRMATION_COMMANDS.status })
-  status(@Payload() payload: { userId: string; sessionId: string; id: string }): Promise<ConfirmationView> {
-    return this.run(() => this.confirmations.status(payload?.userId, payload?.sessionId, payload?.id));
+  status(@Payload() payload: { userId: string; sessionId: string }): Promise<ConfirmationStatusView> {
+    return this.run(() => this.confirmations.status(payload?.userId, payload?.sessionId));
+  }
+
+  @MessagePattern({ cmd: IDENTITY_CONFIRMATION_COMMANDS.cancel })
+  cancel(@Payload() payload: { userId: string; sessionId: string; id: string }): Promise<ConfirmationView> {
+    return this.run(() => this.confirmations.cancel(payload?.userId, payload?.sessionId, payload?.id));
   }
 
   private async run<T>(work: () => Promise<T>): Promise<T> {

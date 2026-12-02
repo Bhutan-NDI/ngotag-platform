@@ -23,6 +23,11 @@ export interface IdentityProofSettings {
   schemaUrl: string;
   /** The DIDs allowed to have issued the Foundational ID in this environment. */
   issuerDids: string[];
+  /**
+   * Studio's return route: the NDI Hosted Verification page sends the person back here with the
+   * single-use response_code (ADR-001 item 10). It must be on Bhutan NDI Studio's redirect allowlist.
+   */
+  returnUri: string;
 }
 
 /** Injection token for the settings reader (`identityProofSettings`, replaced in tests). */
@@ -39,10 +44,11 @@ export function identityProofSettings(env: NodeJS.ProcessEnv = process.env): Ide
     .split(',')
     .map((did) => did.trim())
     .filter(Boolean);
-  if (!verifierOrgId || !schemaUrl || !issuerDids.length) {
+  const returnUri = env.IDENTITY_RETURN_URI?.trim();
+  if (!verifierOrgId || !schemaUrl || !issuerDids.length || !returnUri) {
     return null;
   }
-  return { verifierOrgId, schemaUrl, issuerDids };
+  return { verifierOrgId, schemaUrl, issuerDids, returnUri };
 }
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
