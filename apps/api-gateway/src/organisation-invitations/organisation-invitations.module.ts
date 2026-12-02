@@ -21,6 +21,8 @@ import { OrganisationInvitationsService } from './organisation-invitations.servi
     ])
   ],
   controllers: [OrganisationInvitationsController],
-  providers: [OrganisationInvitationsService, NATSClient]
+  providers: [OrganisationInvitationsService, NATSClient],
+  // UserController serves GET /users/organisation-invitations (see there for why).
+  exports: [OrganisationInvitationsService]
 })
 export class OrganisationInvitationsModule {}

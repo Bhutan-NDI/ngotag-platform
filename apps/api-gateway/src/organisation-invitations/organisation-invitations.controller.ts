@@ -116,12 +116,8 @@ export class OrganisationInvitationsController {
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Reply sent', data });
   }
 
-  @Get('/users/organisation-invitations')
-  @ApiOperation({ summary: "List invitations sent to the signed-in user's verified email" })
-  async listForInvitee(@User() reqUser: user, @Res() res: Response): Promise<Response> {
-    const data = await this.invitations.listForInvitee(reqUser.id);
-    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitations fetched', data });
-  }
+  // GET /users/organisation-invitations (the invitee's list) is served by UserController, above its
+  // `/:email` route, which would otherwise answer it.
 
   @Get('/users/organisation-invitations/:id')
   @ApiOperation({ summary: 'Read an invitation (only the invited address, verified)' })

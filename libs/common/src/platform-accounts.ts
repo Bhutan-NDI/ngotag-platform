@@ -19,6 +19,15 @@ export function isNdiRootAccountEmail(
   return Boolean(root) && email?.trim().toLowerCase() === root;
 }
 
+/**
+ * Whether this service knows the root account at all. Without PLATFORM_ADMIN_EMAIL, the root account
+ * would count as an ordinary Platform Admin (it could approve, and count towards S9's two named admins),
+ * so the actions that depend on it refuse instead (fail closed) until the setting is fixed.
+ */
+export function isNdiRootAccountConfigured(rootEmail: string | undefined = process.env.PLATFORM_ADMIN_EMAIL): boolean {
+  return Boolean(rootEmail?.trim());
+}
+
 export interface PlatformRoleHolding {
   orgRole?: { name?: string | null } | null;
   organisation?: { name?: string | null } | null;

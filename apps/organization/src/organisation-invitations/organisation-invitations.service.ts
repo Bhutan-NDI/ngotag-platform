@@ -40,7 +40,8 @@ const STATUS_OF: Record<InvitationErrorCode, HttpStatus> = {
   [InvitationErrorCode.E18_EMAIL_NOT_VERIFIED]: HttpStatus.FORBIDDEN,
   [InvitationErrorCode.NOT_FOUND]: HttpStatus.NOT_FOUND,
   [InvitationErrorCode.WRONG_STATE]: HttpStatus.CONFLICT,
-  [InvitationErrorCode.INVALID_REQUEST]: HttpStatus.BAD_REQUEST
+  [InvitationErrorCode.INVALID_REQUEST]: HttpStatus.BAD_REQUEST,
+  [InvitationErrorCode.UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
 /** Statuses an invitee never sees: the invitation was never sent to them. */
@@ -151,6 +152,7 @@ export class OrganisationInvitationsService {
     if (InvitationKind.ORGANISATION !== kind && InvitationKind.PLATFORM_ADMIN !== kind) {
       throw invitationError(InvitationErrorCode.INVALID_REQUEST);
     }
+    this.assertRootAccountKnown(actor, 'issue');
 
     const issuedByRoot = this.rootPolicy.isRootAccount(actor);
     const target = InvitationKind.ORGANISATION === kind ? this.organisationTarget(input) : this.adminTarget(input);
@@ -255,6 +257,7 @@ export class OrganisationInvitationsService {
   // ── Step 2: second approval ──────────────────────────────────────────────────────────────────────
 
   async approve(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
+    this.assertRootAccountKnown(actor, 'approve');
     const invitation = await this.loadForDecision(actor, invitationId, 'approve');
     const now = new Date();
     const approved = await this.store.transaction(async (tx) => {
@@ -299,7 +302,7 @@ export class OrganisationInvitationsService {
       await this.record(tx, 'REJECTED', updated, actor.id, { reason: rejectReason });
       return updated;
     });
-    await this.notifier.inviterTold(rejected, 'REJECTED');
+    await this.tell(rejected, 'REJECTED', () => this.notifier.inviterTold(rejected, 'REJECTED'));
     return rejected;
   }
 
@@ -328,7 +331,7 @@ export class OrganisationInvitationsService {
       await this.record(tx, 'INFO_REQUESTED', changed, actor.id, { question: infoRequest });
       return changed;
     });
-    await this.notifier.inviterTold(updated, 'INFO_REQUESTED');
+    await this.tell(updated, 'INFO_REQUESTED', () => this.notifier.inviterTold(updated, 'INFO_REQUESTED'));
     return updated;
   }
 
@@ -360,7 +363,7 @@ export class OrganisationInvitationsService {
       await this.record(tx, 'INFO_RESPONDED', changed, actor.id, { answer: infoResponse });
       return changed;
     });
-    await this.notifier.approverTold(updated, 'INFO_RESPONDED');
+    await this.tell(updated, 'INFO_RESPONDED', () => this.notifier.approverTold(updated, 'INFO_RESPONDED'));
     return updated;
   }
 
@@ -392,7 +395,7 @@ export class OrganisationInvitationsService {
       await this.record(tx, 'DECLINED', updated, actor.id);
       return updated;
     });
-    await this.notifier.inviterTold(declined, 'DECLINED');
+    await this.tell(declined, 'DECLINED', () => this.notifier.inviterTold(declined, 'DECLINED'));
     return this.view(declined);
   }
 
@@ -587,7 +590,7 @@ export class OrganisationInvitationsService {
     if (invitation.approvalDeadline && invitation.approvalDeadline.getTime() <= Date.now()) {
       const expired = await this.expire(invitation, new Date());
       if (expired) {
-        await this.notifier.inviterTold(expired, 'EXPIRED');
+        await this.tell(expired, 'EXPIRED', () => this.notifier.inviterTold(expired, 'EXPIRED'));
       }
       throw invitationError(InvitationErrorCode.E4_EXPIRED);
     }
@@ -687,6 +690,33 @@ export class OrganisationInvitationsService {
       // E8: the invitation stays PENDING and the failure is surfaced to the inviter.
       this.logger.warn(`Invitation ${invitation.id} could not be delivered (E8)`);
       return false;
+    }
+  }
+
+  /**
+   * Fails closed when this service can't tell who the root account is (Tashi's review of #157): the root
+   * account would otherwise pass as an ordinary Platform Admin, approving (E13) and counting as a named
+   * admin under S9. Replaced by the root-account flag from "Set up and protect the NDI root account".
+   */
+  private assertRootAccountKnown(actor: InvitationActor, action: 'issue' | 'approve'): void {
+    if (!this.rootPolicy.isRootAccountKnown()) {
+      this.logger.error(
+        `[security] ROOT_ACCOUNT_UNKNOWN: PLATFORM_ADMIN_EMAIL is not set in the organisation service; ` +
+          `${action} refused for user ${actor.id}`
+      );
+      throw invitationError(InvitationErrorCode.UNAVAILABLE);
+    }
+  }
+
+  /**
+   * Tells the inviter or the approvers about a change that is already saved. E8: a delivery failure never
+   * undoes the change, so a failed email is logged (by error name only) and the caller still gets the result.
+   */
+  private async tell(invitation: OrganisationInvitation, event: string, send: () => Promise<void>): Promise<void> {
+    try {
+      await send();
+    } catch (error) {
+      this.logger.warn(`Invitation ${invitation.id} ${event}, but the email could not be sent: ${errorName(error)}`);
     }
   }
 

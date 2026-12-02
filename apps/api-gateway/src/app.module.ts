@@ -69,7 +69,6 @@ import { shouldLoadOidcModules } from '@credebl/common/common.utils';
     MarketplaceModule,
     FidoModule,
     OrganizationModule,
-    // Before UserModule: its GET /users/:email would otherwise match GET /users/organisation-invitations.
     OrganisationInvitationsModule,
     UserModule,
     ConnectionModule,

@@ -132,7 +132,9 @@ export enum InvitationErrorCode {
   E18_EMAIL_NOT_VERIFIED = 'INVITATION_E18_EMAIL_NOT_VERIFIED',
   NOT_FOUND = 'INVITATION_NOT_FOUND',
   WRONG_STATE = 'INVITATION_WRONG_STATE',
-  INVALID_REQUEST = 'INVITATION_INVALID_REQUEST'
+  INVALID_REQUEST = 'INVITATION_INVALID_REQUEST',
+  /** The service can't tell who the root account is (PLATFORM_ADMIN_EMAIL unset): fail closed. */
+  UNAVAILABLE = 'INVITATION_SERVICE_UNAVAILABLE'
 }
 
 /** User-visible messages from FLOW-ONB-02 §6. */
@@ -157,7 +159,8 @@ export const INVITATION_MESSAGES: Record<InvitationErrorCode, string> = {
   [InvitationErrorCode.E18_EMAIL_NOT_VERIFIED]: 'Verify your email address to open this invitation.',
   [InvitationErrorCode.NOT_FOUND]: 'Invitation not found.',
   [InvitationErrorCode.WRONG_STATE]: 'This invitation is not in a state that allows this.',
-  [InvitationErrorCode.INVALID_REQUEST]: 'The invitation request is incomplete or invalid.'
+  [InvitationErrorCode.INVALID_REQUEST]: 'The invitation request is incomplete or invalid.',
+  [InvitationErrorCode.UNAVAILABLE]: 'Invitations cannot be issued or approved right now. Try again later.'
 };
 
 /**
@@ -201,6 +204,8 @@ export interface OrganisationInvitationStore {
  */
 export interface RootAccountPolicy {
   isRootAccount(user: { id: string; email: string | null }): boolean;
+  /** False when this service cannot tell who the root account is: issuing and approving then refuse. */
+  isRootAccountKnown(): boolean;
 }
 
 /** P9 / S11: Platform Admins and Kind O / Kind A invitees must have confirmed their identity (ADR-001). */

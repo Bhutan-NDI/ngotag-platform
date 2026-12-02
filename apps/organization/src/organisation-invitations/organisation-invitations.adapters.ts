@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
-import { isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
+import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import {
   IdentityConfirmationCheck,
   InvitationAudit,
@@ -23,6 +23,10 @@ import {
 export class SeededRootAccountPolicy implements RootAccountPolicy {
   isRootAccount(user: { id: string; email: string | null }): boolean {
     return isNdiRootAccountEmail(user.email);
+  }
+
+  isRootAccountKnown(): boolean {
+    return isNdiRootAccountConfigured();
   }
 }
 

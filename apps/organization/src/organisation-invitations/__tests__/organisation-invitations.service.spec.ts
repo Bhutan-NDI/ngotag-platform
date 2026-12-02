@@ -160,6 +160,8 @@ interface Harness {
   confirmed: Set<string>;
   person: (name: string, opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string }) => Person;
   root: Person;
+  /** Whether the service can tell who the root account is (PLATFORM_ADMIN_EMAIL set). */
+  rootKnown: { value: boolean };
 }
 
 function setUp(): Harness {
@@ -176,9 +178,13 @@ function setUp(): Harness {
     inviterTold: jest.fn(async () => undefined),
     approverTold: jest.fn(async () => undefined)
   };
+  const rootKnown = { value: true };
   const service = new OrganisationInvitationsService(
     store,
-    { isRootAccount: (u): boolean => u.email?.toLowerCase() === ROOT_EMAIL },
+    {
+      isRootAccount: (u): boolean => rootKnown.value && u.email?.toLowerCase() === ROOT_EMAIL,
+      isRootAccountKnown: (): boolean => rootKnown.value
+    },
     { isConfirmed: async (id): Promise<boolean> => confirmed.has(id) },
     {
       record: async (s, event): Promise<void> => {
@@ -210,7 +216,7 @@ function setUp(): Harness {
   };
 
   const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL });
-  return { store, service, notifier, logs, confirmed, person, root };
+  return { store, service, notifier, logs, confirmed, person, root, rootKnown };
 }
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -405,6 +411,23 @@ describe('OrganisationInvitationsService', () => {
     });
   });
 
+  describe('when the service cannot tell who the root account is (PLATFORM_ADMIN_EMAIL unset)', () => {
+    it('refuses to issue and to approve (fail closed), changes nothing, and logs why', async () => {
+      const pending = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
+      ctx.rootKnown.value = false;
+
+      expect(await codeOf(ctx.service.create(dorji, kindA('other.admin@ndi.bt')))).toBe(InvitationErrorCode.UNAVAILABLE);
+      // Unrecognised, the root account would otherwise pass as an ordinary Platform Admin here.
+      expect(await codeOf(ctx.service.approve(ctx.root, pending.id))).toBe(InvitationErrorCode.UNAVAILABLE);
+      expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.UNAVAILABLE);
+
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.store.rows.size).toBe(1);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(ctx.logs.filter((l) => l.includes('[security] ROOT_ACCOUNT_UNKNOWN'))).toHaveLength(3);
+    });
+  });
+
   describe('second approval (step 2)', () => {
     let pending: OrganisationInvitation;
     beforeEach(async () => {
@@ -489,6 +512,33 @@ describe('OrganisationInvitationsService', () => {
       expect(answered).toMatchObject({ status: InvitationStatus.PENDING_APPROVAL, infoResponse: 'Digital services' });
       expect(answered.approvalDeadline).toEqual(pending.approvalDeadline);
       expect(ctx.store.audit.map((e) => e.action)).toEqual(['CREATED', 'INFO_REQUESTED', 'INFO_RESPONDED']);
+    });
+
+    it('E8: a failed email never undoes a saved change: reject, ask and reply still answer, and only the error name is logged', async () => {
+      const smtp = (): Error => Object.assign(new Error('SMTP refused dorji@ndi.bt'), { name: 'SmtpError' });
+      ctx.notifier.inviterTold.mockRejectedValue(smtp());
+      ctx.notifier.approverTold.mockRejectedValue(smtp());
+
+      expect((await ctx.service.requestInformation(pema, pending.id, 'Which division?')).infoRequest).toBe(
+        'Which division?'
+      );
+      expect((await ctx.service.respondToInformationRequest(dorji, pending.id, 'Digital services')).infoResponse).toBe(
+        'Digital services'
+      );
+      expect((await ctx.service.reject(pema, pending.id, 'Not NDI staff')).status).toBe(InvitationStatus.REJECTED);
+
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.REJECTED);
+      expect(ctx.store.audit.map((e) => e.action)).toEqual(['CREATED', 'INFO_REQUESTED', 'INFO_RESPONDED', 'REJECTED']);
+      expect(ctx.logs.filter((l) => l.includes('the email could not be sent: SmtpError'))).toHaveLength(3);
+      expect(ctx.logs.join('\n')).not.toContain('dorji@ndi.bt');
+    });
+
+    it('E8: an approval refused as overdue still answers E4 when the email to the inviter fails', async () => {
+      ctx.notifier.inviterTold.mockRejectedValue(new Error('SMTP down'));
+      ctx.store.rows.get(pending.id).approvalDeadline = new Date(Date.now() - 1000);
+
+      expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.E4_EXPIRED);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.EXPIRED);
     });
 
     it('AC-27: a question from the inviter, or a reply from anyone but the inviter, is refused', async () => {
@@ -587,6 +637,13 @@ describe('OrganisationInvitationsService', () => {
     it('A2: declines; DECLINED and the inviter told', async () => {
       expect((await ctx.service.decline(invitee, sent.id)).status).toBe(InvitationStatus.DECLINED);
       expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id }), 'DECLINED');
+    });
+
+    it('E8: a decline still answers DECLINED when the email to the inviter fails', async () => {
+      ctx.notifier.inviterTold.mockRejectedValueOnce(new Error('SMTP down'));
+
+      expect((await ctx.service.decline(invitee, sent.id)).status).toBe(InvitationStatus.DECLINED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.DECLINED);
     });
 
     it('AC-07: an expired invitation is refused (E4) and marked EXPIRED', async () => {
