@@ -173,6 +173,8 @@ export interface OrganisationInvitationStore {
     purpose: InvitationPurpose | null
   ): Promise<OrganisationInvitation | null>;
   listForEmail(email: string): Promise<OrganisationInvitation[]>;
+  /** Kind O and Kind A invitations for the Platform Admins' lists, newest first, one page at a time. */
+  listForPlatform(filter: PlatformInvitationFilter): Promise<{ items: OrganisationInvitation[]; total: number }>;
   /** PENDING past `expiresAt`, and PENDING_APPROVAL past `approvalDeadline` (E4, E10); at most `limit`, oldest first. */
   listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]>;
   /** Throws LiveInvitationExistsError when Annex C.3's one-live-invitation index refuses the row. */
@@ -193,6 +195,15 @@ export interface OrganisationInvitationStore {
   transaction<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T>;
   /** A transaction serialised on the platform administration organisation (step 8 for Kind A, S9). */
   serialisedOnPlatformAdmins<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T>;
+}
+
+export interface PlatformInvitationFilter {
+  /** Only the invitations this user issued (the root account's view). */
+  createdBy?: string;
+  status?: InvitationStatus;
+  kind?: InvitationKind;
+  skip: number;
+  take: number;
 }
 
 /**
@@ -218,7 +229,9 @@ export interface InvitationAuditEvent {
     | 'ACCEPTED'
     | 'DECLINED'
     | 'EXPIRED'
-    | 'VOIDED';
+    | 'VOIDED'
+    | 'RESENT'
+    | 'REVOKED';
   invitationId: string;
   kind: InvitationKind;
   actorId: string;
@@ -235,7 +248,7 @@ export interface InvitationNotifier {
   invitationSent(invitation: OrganisationInvitation): Promise<boolean>;
   inviterTold(
     invitation: OrganisationInvitation,
-    event: 'REJECTED' | 'INFO_REQUESTED' | 'DECLINED' | 'EXPIRED'
+    event: 'REJECTED' | 'INFO_REQUESTED' | 'DECLINED' | 'EXPIRED' | 'REVOKED'
   ): Promise<void>;
   approverTold(invitation: OrganisationInvitation, event: 'INFO_RESPONDED'): Promise<void>;
 }

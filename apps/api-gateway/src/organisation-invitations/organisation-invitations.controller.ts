@@ -6,6 +6,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Res,
   UseFilters,
   UseGuards
@@ -30,8 +31,10 @@ import {
   CreateOrganisationInvitationDto,
   InformationRequestDto,
   InformationResponseDto,
+  ListPlatformOrganisationInvitationsQueryDto,
   RejectOrganisationInvitationDto,
-  RespondToOrganisationInvitationDto
+  RespondToOrganisationInvitationDto,
+  RevokeOrganisationInvitationDto
 } from './dtos/organisation-invitation.dto';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
@@ -114,6 +117,50 @@ export class OrganisationInvitationsController {
   ): Promise<Response> {
     const data = await this.invitations.respondToInformationRequest(reqUser.id, id, body.answer);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Reply sent', data });
+  }
+
+  @Get('/platform/organisation-invitations')
+  @ApiOperation({
+    summary: 'List agency and admin invitations: the approvals queue and the pending list for Platform Admins',
+    description:
+      'Platform Admins see every invitation; the root account sees only those it issued (S9). Newest first. ' +
+      'Proposed addition to FLOW-ONB-02 §7.2.'
+  })
+  async listForPlatform(
+    @User() reqUser: user,
+    @Query() query: ListPlatformOrganisationInvitationsQueryDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.invitations.listForPlatform(reqUser.id, query);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitations fetched', data });
+  }
+
+  @Post('/platform/organisation-invitations/:id/resend')
+  @ApiOperation({
+    summary: 'Send the invitation email again (the inviter only, while PENDING)',
+    description:
+      'Same link and expiry. `delivered: false` if the email could not be sent (E8). Proposed addition to §7.2.'
+  })
+  async resend(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.invitations.resend(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitation sent again', data });
+  }
+
+  @Post('/platform/organisation-invitations/:id/revoke')
+  @ApiOperation({
+    summary: 'Revoke an invitation before it is accepted',
+    description:
+      'The inviter or any Platform Admin; the root account only its own (S9). ' +
+      'Idempotent. The link then shows E5. Proposed addition to §7.2.'
+  })
+  async revoke(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: RevokeOrganisationInvitationDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.invitations.revoke(reqUser.id, id, body?.reason);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitation revoked', data });
   }
 
   @Get('/users/organisation-invitations')
