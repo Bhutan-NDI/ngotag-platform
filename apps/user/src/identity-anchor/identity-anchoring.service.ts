@@ -24,6 +24,7 @@ export enum IdentityAnchorErrorCode {
   INVALID_PROOF = 'IDENTITY_INVALID_PROOF',
   IDENTITY_IN_USE = 'IDENTITY_IN_USE_BY_ANOTHER_ACCOUNT',
   ACCOUNT_ALREADY_CONFIRMED = 'ACCOUNT_ALREADY_CONFIRMED',
+  RECONFIRMATION_REQUIRED = 'IDENTITY_RECONFIRMATION_REQUIRED',
   ACCOUNT_NOT_FOUND = 'ACCOUNT_NOT_FOUND',
   KEY_UNAVAILABLE = 'IDENTITY_SERVICE_UNAVAILABLE'
 }
@@ -48,6 +49,8 @@ const MESSAGES: Record<IdentityAnchorErrorCode, string> = {
   [IdentityAnchorErrorCode.INVALID_PROOF]: 'The identity proof was incomplete or invalid',
   [IdentityAnchorErrorCode.IDENTITY_IN_USE]: 'This identity is already confirmed on another account',
   [IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED]: 'This account is already confirmed to a different identity',
+  [IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED]:
+    'This account was confirmed under a key that has been retired. Please contact support to confirm it again.',
   [IdentityAnchorErrorCode.ACCOUNT_NOT_FOUND]: 'Account not found',
   [IdentityAnchorErrorCode.KEY_UNAVAILABLE]: 'Identity confirmation is temporarily unavailable'
 };
@@ -117,19 +120,47 @@ export class IdentityAnchoringService {
       );
     }
     if ('NOT_UNANCHORED' === outcome) {
-      const account = await this.userRepository.getIdentityAnchorState(userId);
-      if (!account) {
-        throw this.error(NotFoundException, IdentityAnchorErrorCode.ACCOUNT_NOT_FOUND);
-      }
-      // Anchored to a different citizen (a matching anchor would have been found above).
-      this.logger.warn(
-        `Identity confirmation refused for user ${userId}: account already confirmed to another identity`
+      return this.explainAlreadyAnchored(
+        userId,
+        anchorValues,
+        anchors.all.map((a) => a.keyVersion)
       );
-      throw this.error(ConflictException, IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED);
     }
 
     this.logger.log(`Identity confirmed for user ${userId} (key version ${anchors.current.keyVersion})`);
     return { status: 'CONFIRMED', verifiedName };
+  }
+
+  /**
+   * The account was anchored between our check and our write, or before it under a key that is no longer
+   * active. Look again before answering, so the same citizen is never told "a different identity":
+   * - it now holds this citizen's anchor (two confirmations of the same scan raced): already confirmed;
+   * - its anchor was made under a retired key, so it can't be compared: it must be confirmed again
+   *   (ADR-001 *Locked in*; a key should only be retired once no account still holds its version);
+   * - otherwise it really is anchored to another citizen.
+   */
+  private async explainAlreadyAnchored(
+    userId: string,
+    anchorValues: string[],
+    activeKeyVersions: string[]
+  ): Promise<IdentityAnchorResult> {
+    const holders = await this.userRepository.findUsersByIdentityAnchors(anchorValues);
+    if (holders.some((holder) => holder.id === userId)) {
+      return { status: 'ALREADY_CONFIRMED' };
+    }
+    const account = await this.userRepository.getIdentityAnchorState(userId);
+    if (!account) {
+      throw this.error(NotFoundException, IdentityAnchorErrorCode.ACCOUNT_NOT_FOUND);
+    }
+    if (account.identityAnchor && !activeKeyVersions.includes(account.identityAnchorKeyVersion ?? '')) {
+      this.logger.warn(
+        `Identity confirmation refused for user ${userId}: anchored under retired key version ` +
+          `${account.identityAnchorKeyVersion ?? 'unknown'}, so it cannot be compared; reconfirmation needed`
+      );
+      throw this.error(ConflictException, IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED);
+    }
+    this.logger.warn(`Identity confirmation refused for user ${userId}: account already confirmed to another identity`);
+    throw this.error(ConflictException, IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED);
   }
 
   /**

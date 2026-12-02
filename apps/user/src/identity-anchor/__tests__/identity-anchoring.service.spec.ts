@@ -62,7 +62,9 @@ class FakeUserTable {
     }),
     getIdentityAnchorState: jest.fn(async (id: string) => {
       const row = this.rows.get(id);
-      return row ? { id: row.id, identityAnchor: row.identityAnchor } : null;
+      return row
+        ? { id: row.id, identityAnchor: row.identityAnchor, identityAnchorKeyVersion: row.identityAnchorKeyVersion }
+        : null;
     }),
     setIdentityAnchor: jest.fn(async (id: string, anchor: string, keyVersion: string, verifiedName: string) => {
       if (this.raceOnNextSet) {
@@ -279,6 +281,32 @@ describe('IdentityAnchoringService', () => {
     const outcome = await confirm('user-1', { cid: CID_B, name: NAME });
 
     expect(codeOf(outcome)).toBe(IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED);
+    expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
+  });
+
+  it('two confirmations of the same account and citizen at once both succeed (no "different identity")', async () => {
+    const { table, confirm } = setUp();
+    table.add('user-1');
+
+    const results = await Promise.all([
+      confirm('user-1', { cid: CID_A, name: NAME }),
+      confirm('user-1', { cid: CID_A, name: NAME })
+    ]);
+
+    expect(results).toEqual(
+      expect.arrayContaining([{ status: 'CONFIRMED', verifiedName: NAME }, { status: 'ALREADY_CONFIRMED' }])
+    );
+    expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
+  });
+
+  it('an account anchored under a retired key is asked to reconfirm, never told "a different identity"', async () => {
+    const { table, confirm } = setUp(new InMemoryIdentityAnchorKeyProvider({ v2: K2 }, 'v2'));
+    table.add('user-1', { anchor: anchorOf(K1, CID_A), keyVersion: 'v1' });
+
+    const outcome = await confirm('user-1', { cid: CID_A, name: NAME });
+
+    expect(codeOf(outcome)).toBe(IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED);
+    expect((outcome as HttpException).getStatus()).toBe(409);
     expect(table.rows.get('user-1')?.identityAnchor).toBe(anchorOf(K1, CID_A));
   });
 

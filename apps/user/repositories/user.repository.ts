@@ -1265,10 +1265,12 @@ export class UserRepository {
     return 1 === count;
   }
 
-  async getIdentityAnchorState(userId: string): Promise<{ id: string; identityAnchor: string | null } | null> {
+  async getIdentityAnchorState(
+    userId: string
+  ): Promise<{ id: string; identityAnchor: string | null; identityAnchorKeyVersion: string | null } | null> {
     return this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, identityAnchor: true }
+      select: { id: true, identityAnchor: true, identityAnchorKeyVersion: true }
     });
   }
 
