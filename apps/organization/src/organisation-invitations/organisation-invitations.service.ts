@@ -472,10 +472,13 @@ export class OrganisationInvitationsService {
   }
 
   /**
-   * Cancels an invitation before it is accepted. REVOKED is terminal and the link then shows E5. The
-   * inviter or any Platform Admin; the root account only an invitation it issued (S9). It grants
-   * nothing, so P9 does not apply. Idempotent: revoking a revoked invitation returns it unchanged. The
-   * inviter is told when someone else revokes it.
+   * Cancels an invitation before it is accepted. REVOKED is terminal and the link then shows E5.
+   * - Awaiting approval: only the inviter may withdraw it (SCR-INV-02). Another admin refuses it
+   *   instead, which needs a reason (E16), so revoke cannot be a refusal without one.
+   * - Sent (PENDING): the inviter or any Platform Admin.
+   * - The root account: only an invitation it issued (S9).
+   * It grants nothing, so P9 does not apply. Idempotent: revoking a revoked invitation returns it
+   * unchanged. The inviter is told when someone else revokes it.
    */
   async revoke(actor: InvitationActor, invitationId: string, reason: unknown): Promise<OrganisationInvitation> {
     const revokeReason = optionalText(reason, MAX_REASON);
@@ -493,6 +496,13 @@ export class OrganisationInvitationsService {
     }
     if (InvitationStatus.REVOKED === invitation.status) {
       return invitation;
+    }
+    if (InvitationStatus.PENDING_APPROVAL === invitation.status && invitation.createdBy !== actor.id) {
+      this.logger.warn(
+        `Invitation revoke refused for user ${actor.id}: ${invitation.id} awaits approval, so only its inviter ` +
+          'may withdraw it; refusing it needs a reason (E1)'
+      );
+      throw invitationError(InvitationErrorCode.E1_NOT_AUTHORISED);
     }
     if (InvitationStatus.PENDING_APPROVAL !== invitation.status) {
       await this.assertPending(invitation);

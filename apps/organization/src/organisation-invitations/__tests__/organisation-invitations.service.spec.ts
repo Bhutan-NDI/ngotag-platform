@@ -777,6 +777,22 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.notifier.inviterTold).not.toHaveBeenCalled();
     });
 
+    it('while awaiting approval only the inviter may withdraw it; the second admin must refuse, with a reason (E16)', async () => {
+      expect(await codeOf(ctx.service.revoke(pema, waiting.id, undefined))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+      expect(ctx.store.rows.get(waiting.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(await codeOf(ctx.service.reject(pema, waiting.id, ''))).toBe(InvitationErrorCode.E16_REASON_REQUIRED);
+
+      expect((await ctx.service.revoke(dorji, waiting.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    });
+
+    it('one withdrawn before approval was never sent, so the invitee never sees it', async () => {
+      const waitingInvitee = ctx.person('Waiting', { email: 'waiting@ndi.bt' });
+      await ctx.service.revoke(dorji, waiting.id, undefined);
+
+      expect(await ctx.service.listForInvitee(waitingInvitee)).toEqual([]);
+      expect(await codeOf(ctx.service.readForInvitee(waitingInvitee, waiting.id))).toBe(InvitationErrorCode.NOT_FOUND);
+    });
+
     it('another Platform Admin revokes a sent one: the inviter is told, and the link then shows E5', async () => {
       const revoked = await ctx.service.revoke(pema, sent.id, undefined);
 

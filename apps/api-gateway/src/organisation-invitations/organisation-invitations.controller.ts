@@ -150,7 +150,8 @@ export class OrganisationInvitationsController {
   @ApiOperation({
     summary: 'Revoke an invitation before it is accepted',
     description:
-      'The inviter or any Platform Admin; the root account only its own (S9). ' +
+      'Awaiting approval: the inviter only (the second admin refuses instead, with a reason). Once sent: the inviter or ' +
+      'any Platform Admin. The root account only its own (S9). ' +
       'Idempotent. The link then shows E5. Proposed addition to §7.2.'
   })
   async revoke(
