@@ -165,12 +165,12 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
   async getUserName(userId: string): Promise<string | null> {
     const user = await this.db.user.findUnique({
       where: { id: userId },
-      select: { firstName: true, lastName: true, verifiedName: true }
+      select: { firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
     });
     if (!user) {
       return null;
     }
-    return user.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null;
+    return user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null;
   }
 
   /**
