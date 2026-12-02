@@ -122,12 +122,18 @@ describe('Trust Registry client', () => {
       expect(await client.currentStatus([RGOB, OTHER, RGOB])).toEqual({ [RGOB]: true, [OTHER]: false });
       expect(http.getCalls).toEqual([
         {
-          url: 'https://qa.bhutanndi.com/trust-registry/validate',
+          url: 'https://qa.bhutanndi.com/trust-registry/organization/validate',
           params: `publicDID=${encodeURIComponent(RGOB)}&publicDID=${encodeURIComponent(OTHER)}&status=CURRENT`,
           auth: 'Bearer token-1',
           timeout: 10_000
         }
       ]);
+    });
+
+    it('removes surrounding spaces from DIDs, but otherwise sends and reads them exactly', async () => {
+      http.gets.push({ status: 200, data: ok({ [RGOB]: true }) });
+      expect(await client.currentStatus([` ${RGOB} `, RGOB, '  '])).toEqual({ [RGOB]: true });
+      expect(http.getCalls[0].params).toBe(`publicDID=${encodeURIComponent(RGOB)}&status=CURRENT`);
     });
 
     it('treats a DID the registry leaves out, or answers with anything but true, as not current', async () => {
@@ -171,10 +177,20 @@ describe('Trust Registry client', () => {
       });
     });
 
-    it('false on 404, and for an empty DID', async () => {
+    it('false when the registry answers 404 with no record, and for an empty DID', async () => {
       http.gets.push({ status: 404, data: { statusCode: 404, message: 'Organization not found' } });
-      expect(await client.hasRegistryRecord(RGOB)).toBe(false);
+      expect(await client.hasRegistryRecord(` ${RGOB} `)).toBe(false);
+      expect(http.getCalls[0].params).toBe(`publicDid=${encodeURIComponent(RGOB)}`);
       expect(await client.hasRegistryRecord('  ')).toBe(false);
+    });
+
+    it('fails closed on a 404 for the route itself: a wrong base URL is not "not listed"', async () => {
+      http.gets.push({ status: 404, data: { statusCode: 404, message: 'Cannot GET /organization', error: 'Not Found' } });
+      expect(await unavailable(client.hasRegistryRecord(RGOB))).toContain('check TRUST_REGISTRY_URL');
+      http.gets.push({ status: 404, data: '<html><body>404 Not Found</body></html>' });
+      await unavailable(client.hasRegistryRecord(RGOB));
+      http.gets.push({ status: 404 });
+      await unavailable(client.hasRegistryRecord(RGOB));
     });
 
     it('fails closed on a server error, or a 2xx without statusCode 200 (an empty body is not a record)', async () => {
@@ -248,5 +264,42 @@ describe('Trust Registry client', () => {
       expect(JSON.stringify(warn.mock.calls)).not.toContain(SETTINGS.clientSecret);
       expect(http.getCalls).toHaveLength(0);
     });
+  });
+});
+
+describe('Trust Registry routes, as the registry serves them', () => {
+  /**
+   * Serves only the registry's real routes under https://qa.bhutanndi.com/trust-registry/ (global prefix
+   * `trust-registry`, both handlers in `@Controller('organization')`); anything else is NestJS's 404.
+   */
+  class RegistryRoutes extends FakeHttp {
+    async get(url: string, config): Promise<{ status: number; data: unknown }> {
+      await super.get(url, config);
+      const path = new URL(url).pathname;
+      if ('/trust-registry/organization/validate' === path) {
+        return { status: 200, data: ok({ [RGOB]: true }) };
+      }
+      if ('/trust-registry/organization' === path) {
+        return { status: 200, data: ok({ total: 1, data: [{ name: 'Bhutan NDI Studio' }] }) };
+      }
+      return { status: 404, data: { statusCode: 404, message: `Cannot GET ${path}`, error: 'Not Found' } };
+    }
+  }
+
+  it('both calls reach a real route from the documented base URL', async () => {
+    const client = new HttpTrustRegistryClient(SETTINGS, new RegistryRoutes());
+
+    expect(await client.allCurrent([RGOB])).toBe(true);
+    expect(await client.hasRegistryRecord(RGOB)).toBe(true);
+  });
+
+  it('a wrong base URL fails closed on both calls instead of reading as untrusted or not listed', async () => {
+    const client = new HttpTrustRegistryClient(
+      { ...SETTINGS, baseUrl: 'https://qa.bhutanndi.com/trust-registry/organization/' },
+      new RegistryRoutes()
+    );
+
+    await unavailable(client.allCurrent([RGOB]));
+    await unavailable(client.hasRegistryRecord(RGOB));
   });
 });

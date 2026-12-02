@@ -4,14 +4,15 @@ import axios from 'axios';
 /**
  * NDI Trust Registry client (EW-FLOW4-SD §7.1).
  *
- * The registry is run by NDI core, one per environment (dev, qa, staging, and core for production). It is
- * read the way NDI's own verifier service reads it:
- *   - `GET validate?publicDID=<did>&publicDID=<did>&status=CURRENT` answers
- *     `{ statusCode: 200, message, data: { "<did>": true | false } }`. This is the trust decision.
+ * The registry is run by NDI core, one per environment (dev, qa, staging, and core for production). Both routes
+ * live under its `organization` controller, below the base URL the NDI wallet uses (`…/trust-registry/`):
+ *   - `GET organization/validate?publicDID=<did>&publicDID=<did>&status=CURRENT` answers
+ *     `{ statusCode: 200, message, data: { "<did>": true | false } }`. This is the trust decision, read the way
+ *     NDI's verifier service reads it (its TRUST_REGISTRY_SERVICE_URL is `…/trust-registry/organization`).
  *   - `GET organization?publicDid=<did>` answers 200 with `{ statusCode: 200, message, data: { total, data } }`
- *     when the registry holds a record for that DID, whatever its status, and HTTP 404 when it doesn't. The
- *     NDI wallet uses it before it talks to an organisation. It is not a trust decision: a revoked
- *     organisation still has a record.
+ *     when the registry holds a record for that DID, whatever its status, and 404 with its own
+ *     `{ statusCode: 404, message }` when it doesn't. The NDI wallet uses it before it talks to an
+ *     organisation. It is not a trust decision: a revoked organisation still has a record.
  * Both need a bearer token from NDI core's client-credentials login.
  *
  * Fails closed: if the registry cannot be reached, answers oddly, or is not configured, every call throws
@@ -99,6 +100,10 @@ interface Logger {
   warn(message: string): void;
 }
 
+/** The routes, relative to the base URL (see the top of this file). */
+export const VALIDATE_PATH = 'organization/validate';
+export const ORGANIZATION_PATH = 'organization';
+
 /** A token is renewed this long before it expires (NDI's verifier service uses 5 minutes). */
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 const MIN_TOKEN_LIFETIME_MS = 30 * 1000;
@@ -107,6 +112,16 @@ const isOk = (status: number): boolean => 200 <= status && 300 > status;
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && 'object' === typeof value && !Array.isArray(value);
+
+/**
+ * The registry's own "no record" answer, as opposed to a 404 for a route that isn't there (a wrong base URL):
+ * a proxy's HTML page, or NestJS's "Cannot GET …" for an unknown route. Those mean misconfiguration, not
+ * "not listed", so they fail closed.
+ */
+const isNoRecordAnswer = (data: unknown): boolean =>
+  isPlainObject(data) && 404 === Number(data.statusCode) && !/^Cannot [A-Z]+ /.test(String(data.message ?? ''));
+
+const trimmedDid = (did: unknown): string => ('string' === typeof did ? did.trim() : '');
 
 export class HttpTrustRegistryClient implements TrustRegistryClient {
   private token: { value: string; renewAt: number } | null = null;
@@ -120,7 +135,8 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
   ) {}
 
   async currentStatus(dids: string[]): Promise<Record<string, boolean>> {
-    const unique = [...new Set((dids ?? []).filter((did) => 'string' === typeof did && did.trim()))];
+    // DIDs are matched exactly (and case-sensitively) by the registry, so only surrounding spaces are removed.
+    const unique = [...new Set((dids ?? []).map(trimmedDid).filter(Boolean))];
     if (!unique.length) {
       return {};
     }
@@ -128,11 +144,11 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
     unique.forEach((did) => params.append('publicDID', did));
     params.append('status', 'CURRENT');
 
-    const { status, data: body } = await this.authorisedGet('validate', params);
+    const { status, data: body } = await this.authorisedGet(VALIDATE_PATH, params);
     // The answer is wrapped: { statusCode, message, data: { "<did>": true | false } }.
     const answer = (body as { data?: unknown })?.data;
     if (!isOk(status) || !isPlainObject(answer)) {
-      throw new TrustRegistryUnavailableError(`validate answered ${status} without a DID map`);
+      throw new TrustRegistryUnavailableError(`${VALIDATE_PATH} answered ${status} without a DID map`);
     }
     return Object.fromEntries(unique.map((did) => [did, true === answer[did]]));
   }
@@ -144,19 +160,25 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
   }
 
   async hasRegistryRecord(publicDid: string): Promise<boolean> {
-    if ('string' !== typeof publicDid || !publicDid.trim()) {
+    const did = trimmedDid(publicDid);
+    if (!did) {
       return false;
     }
-    const { status, data } = await this.authorisedGet('organization', new URLSearchParams({ publicDid }));
+    const { status, data } = await this.authorisedGet(ORGANIZATION_PATH, new URLSearchParams({ publicDid: did }));
     if (404 === status) {
-      return false;
+      if (isNoRecordAnswer(data)) {
+        return false;
+      }
+      throw new TrustRegistryUnavailableError(
+        `${ORGANIZATION_PATH} answered 404 for the route itself (check TRUST_REGISTRY_URL)`
+      );
     }
     if (!isOk(status)) {
-      throw new TrustRegistryUnavailableError(`organization answered ${status}`);
+      throw new TrustRegistryUnavailableError(`${ORGANIZATION_PATH} answered ${status}`);
     }
     // Found is { statusCode: 200, message, data: { total, data } }; anything else is an odd answer.
     if (200 !== Number((data as { statusCode?: unknown })?.statusCode)) {
-      throw new TrustRegistryUnavailableError(`organization answered ${status} without statusCode 200`);
+      throw new TrustRegistryUnavailableError(`${ORGANIZATION_PATH} answered ${status} without statusCode 200`);
     }
     return true;
   }
