@@ -50,6 +50,7 @@ import { OrgRoles } from 'libs/org-roles/enums';
 import { PaginationDto } from '@credebl/common/dtos/pagination.dto';
 import { UserAccessGuard } from '../authz/guards/user-access-guard';
 import { TrimStringParamPipe } from '@credebl/common/cast.helper';
+import { OrganisationInvitationsService } from '../organisation-invitations/organisation-invitations.service';
 
 @UseFilters(CustomExceptionFilter)
 @Controller('users')
@@ -59,7 +60,8 @@ import { TrimStringParamPipe } from '@credebl/common/cast.helper';
 export class UserController {
   constructor(
     private readonly userService: UserService,
-    private readonly commonService: CommonService
+    private readonly commonService: CommonService,
+    private readonly organisationInvitations: OrganisationInvitationsService
   ) {}
 
   /**
@@ -268,6 +270,22 @@ export class UserController {
     };
 
     return res.status(HttpStatus.OK).json(finalResponse);
+  }
+
+  /**
+   * The signed-in user's Kind O and Kind A invitations (FLOW-ONB-02 §7.2), sent to their verified email.
+   *
+   * Declared here, above `/:email`, which would otherwise answer it. NestJS keeps declaration order inside
+   * one controller; across modules the order follows the import graph (AuthzModule imports UserModule), so
+   * declaring it in OrganisationInvitationsController did not work. The organisation service decides.
+   */
+  @Get('/organisation-invitations')
+  @ApiOperation({ summary: 'List invitations sent to the verified email of the signed-in user' })
+  @UseGuards(AuthGuard('jwt'))
+  @ApiBearerAuth()
+  async listOrganisationInvitations(@User() reqUser: user, @Res() res: Response): Promise<Response> {
+    const data = await this.organisationInvitations.listForInvitee(reqUser.id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitations fetched', data });
   }
 
   /**

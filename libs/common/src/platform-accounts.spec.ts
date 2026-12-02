@@ -1,4 +1,9 @@
-import { holdsPlatformAdminRole, isNdiRootAccountEmail, platformAccountFlags } from './platform-accounts';
+import {
+  holdsPlatformAdminRole,
+  isNdiRootAccountConfigured,
+  isNdiRootAccountEmail,
+  platformAccountFlags
+} from './platform-accounts';
 
 const ROOT = 'ndi-root@example.bt';
 const ADMIN_ROLE = { orgRole: { name: 'platform_admin' }, organisation: { name: 'Platform-admin' } };
@@ -12,6 +17,13 @@ describe('platform accounts', () => {
   it('recognises no root account when none is configured', () => {
     expect(isNdiRootAccountEmail('', '')).toBe(false);
     expect(isNdiRootAccountEmail(null, undefined)).toBe(false);
+  });
+
+  it('knows the root account only when its address is set', () => {
+    expect(isNdiRootAccountConfigured(ROOT)).toBe(true);
+    for (const unset of [undefined, '', '   ']) {
+      expect(isNdiRootAccountConfigured(unset)).toBe(false);
+    }
   });
 
   it('counts only the platform_admin role in the platform admin organisation', () => {
