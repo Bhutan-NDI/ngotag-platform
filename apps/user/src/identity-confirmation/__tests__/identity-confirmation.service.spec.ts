@@ -336,21 +336,69 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       }
     });
 
-    it('back before answering: WAITING, and the code still works; after the lifetime: TIMED_OUT', async () => {
+    it('back before answering: WAITING, and the code still works; past the lifetime and its grace: TIMED_OUT', async () => {
       await service.start('karma', SESSION, T0);
       expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.WAITING);
       answered(1);
       expect((await service.complete('karma', SESSION, code(1), later(20))).status).toBe(ConfirmationStatus.CONFIRMED);
 
       await service.start('pema', SESSION, T0);
-      expect((await service.complete('pema', SESSION, code(2), later(301))).status).toBe(ConfirmationStatus.TIMED_OUT);
+      // Within the verification service's 30 s grace (UXD-20) it can still be answered.
+      expect((await service.complete('pema', SESSION, code(2), later(320))).status).toBe(ConfirmationStatus.WAITING);
+      expect((await service.complete('pema', SESSION, code(2), later(331))).status).toBe(ConfirmationStatus.TIMED_OUT);
     });
 
-    it('expired, declined and failed answers end the request without anchoring', async () => {
+    it('an answer sent near the deadline still completes within the grace', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
+      expect((await service.complete('karma', SESSION, code(1), later(325))).status).toBe(ConfirmationStatus.CONFIRMED);
+    });
+
+    it('two completes with the same code at once (a refreshed return page) confirm once, never TIMED_OUT', async () => {
+      const { id } = await service.start('karma', SESSION, T0);
+      answered(1);
+
+      const results = await Promise.all([
+        service.complete('karma', SESSION, code(1), later(10)),
+        service.complete('karma', SESSION, code(1), later(10))
+      ]);
+
+      for (const result of results) {
+        expect([ConfirmationStatus.CONFIRMED, ConfirmationStatus.CHECKING]).toContain(result.status);
+      }
+      expect(store.requests.find((r) => r.id === id)?.status).toBe(ConfirmationStatus.CONFIRMED);
+      expect(verification.exchangeResponseCode).toHaveBeenCalledTimes(2);
+      // Whichever call came second, completing again shows the outcome.
+      expect((await service.complete('karma', SESSION, code(1), later(12))).status).toBe(ConfirmationStatus.CONFIRMED);
+    });
+
+    it('an "expired" exchange after another call recorded its proof record follows that record', async () => {
+      const { id } = await service.start('karma', SESSION, T0);
+      answered(1);
+      // The other call exchanged the code and recorded the proof record, but hasn't finished yet.
+      exchanges.set(code(1), { status: 'expired' });
+      const stale = { ...store.requests.find((r) => r.id === id) };
+      await store.markChecking(id, 'record-1');
+      jest.spyOn(store, 'findByResponseCode').mockResolvedValueOnce(stale);
+
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.CONFIRMED);
+      expect(anchoring.anchorVerifiedIdentity).toHaveBeenCalledTimes(1);
+    });
+
+    it('an "expired" exchange with nothing recorded yet answers CHECKING inside the grace, TIMED_OUT after it', async () => {
+      await service.start('karma', SESSION, T0);
+      exchanges.set(code(1), { status: 'expired' });
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.CHECKING);
+
+      await service.start('pema', SESSION, T0);
+      exchanges.set(code(2), { status: 'expired' });
+      expect((await service.complete('pema', SESSION, code(2), later(331))).status).toBe(ConfirmationStatus.TIMED_OUT);
+    });
+
+    it('declined and failed answers end the request without anchoring', async () => {
       const outcomes: [ExchangedResponseCode, ConfirmationStatus][] = [
-        [{ status: 'expired' }, ConfirmationStatus.TIMED_OUT],
-        [{ status: 'failed', reason: 'declined', threadId: 'thread-2' }, ConfirmationStatus.DECLINED],
-        [{ status: 'failed', threadId: 'thread-3' }, ConfirmationStatus.FAILED],
+        [{ status: 'failed', reason: 'declined', threadId: 'thread-1' }, ConfirmationStatus.DECLINED],
+        [{ status: 'failed', threadId: 'thread-2' }, ConfirmationStatus.FAILED],
         [{ status: 'something-new' }, ConfirmationStatus.FAILED]
       ];
       for (const [n, [exchange, expected]] of outcomes.entries()) {
@@ -488,9 +536,10 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       expect(await codeOf(service.status('karma', undefined, T0))).toMatchObject({ status: 401 });
     });
 
-    it('status: an unanswered request past its lifetime reads as TIMED_OUT', async () => {
+    it('status: an unanswered request reads as TIMED_OUT only past its lifetime and the 30 s grace', async () => {
       await service.start('karma', SESSION, T0);
-      expect((await service.status('karma', SESSION, later(301))).latest?.status).toBe(ConfirmationStatus.TIMED_OUT);
+      expect((await service.status('karma', SESSION, later(320))).latest?.status).toBe(ConfirmationStatus.WAITING);
+      expect((await service.status('karma', SESSION, later(331))).latest?.status).toBe(ConfirmationStatus.TIMED_OUT);
     });
 
     it('cancel: a cancelled request can no longer confirm the account, even with its code', async () => {

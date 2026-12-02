@@ -40,6 +40,15 @@ import {
 export const MAX_STARTS_PER_HOUR = 10;
 const HOUR_MS = 60 * 60 * 1000;
 const LIFETIME_MS = PROOF_REQUEST_LIFETIME_SECONDS * 1000;
+/**
+ * The verification service keeps a response_code session this long past the request's deadline
+ * (REQUEST_DEADLINE_GRACE_SECONDS), so an answer sent near the end can still complete (UXD-20). A request is
+ * only treated as timed out after it.
+ */
+export const RESPONSE_CODE_GRACE_MS = 30 * 1000;
+
+const pastGrace = (request: ConfirmationRequest, now: Date): boolean =>
+  now.getTime() > request.expiresAt.getTime() + RESPONSE_CODE_GRACE_MS;
 
 /** Proof record states (Credo) that end the exchange. */
 const AGENT_DONE = 'done';
@@ -208,11 +217,11 @@ export class IdentityConfirmationService {
       switch (exchanged?.status) {
         case CODE_PENDING:
           // Not answered yet, and the code is not used up: the person came back early.
-          return now > request.expiresAt
+          return pastGrace(request, now)
             ? this.finish(request, ConfirmationStatus.TIMED_OUT, now)
             : this.view(request, request.status);
         case CODE_EXPIRED:
-          return this.finish(request, ConfirmationStatus.TIMED_OUT, now);
+          return this.afterUsedOrExpiredCode(request, settings, now);
         case CODE_FAILED:
           return this.finish(
             request,
@@ -254,7 +263,7 @@ export class IdentityConfirmationService {
     if (latest) {
       // An unexchanged request past its lifetime can no longer be answered.
       latestView =
-        ConfirmationStatus.WAITING === latest.status && now > latest.expiresAt
+        ConfirmationStatus.WAITING === latest.status && pastGrace(latest, now)
           ? await this.finish(latest, ConfirmationStatus.TIMED_OUT, now)
           : await this.view(latest, latest.status);
     }
@@ -276,6 +285,29 @@ export class IdentityConfirmationService {
     }
     this.logger.log(`Confirm your identity: request ${request.id} cancelled by user ${userId}`);
     return this.finish(request, ConfirmationStatus.CANCELLED, now);
+  }
+
+  /**
+   * The exchange answered `expired`. Before its deadline and grace that can only mean the code was just used
+   * by another `complete` of the same request (a refreshed return page, a double-run effect), so this call
+   * must not end the request: it follows that call's exchange if it is recorded, or answers CHECKING so the
+   * screen calls again. Only past the grace is it a real timeout.
+   */
+  private async afterUsedOrExpiredCode(
+    request: ConfirmationRequest,
+    settings: IdentityProofSettings,
+    now: Date
+  ): Promise<ConfirmationView> {
+    const current = (await this.store.find(request.id, request.userId)) ?? request;
+    if (FINAL.has(current.status)) {
+      return this.view(current, current.status);
+    }
+    if (current.proofRecordId) {
+      return this.settle(current, current.proofRecordId, settings, now);
+    }
+    return pastGrace(current, now)
+      ? this.finish(current, ConfirmationStatus.TIMED_OUT, now)
+      : this.view(current, ConfirmationStatus.CHECKING);
   }
 
   /**
