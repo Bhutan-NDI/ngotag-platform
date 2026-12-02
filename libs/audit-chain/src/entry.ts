@@ -16,7 +16,7 @@ const MAX_SUBJECT_ID = 64;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTION = /^[A-Z][A-Z0-9_]*$/;
-const LINK_START = '\\b[a-z][a-z0-9+.-]*:\\/\\/';
+const LINK_START = '(?<![a-z])[a-z][a-z0-9+.-]*:\\/\\/';
 const URL_SCHEME = new RegExp(LINK_START, 'i');
 const LINK = new RegExp(`${LINK_START}\\S*`, 'gi');
 const LINK_REMOVED = '[link removed]';
@@ -34,17 +34,27 @@ export interface NormalisedEntry {
   occurredAt: Date;
 }
 
-function words(key: string): string[] {
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function split(key: string): string[] {
   return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
 }
 
+function words(key: string): string[] {
+  const plain = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const acronyms = plain.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return [...split(plain), ...split(acronyms)];
+}
+
 function checkString(value: string, where: string): void {
   if (value.includes('\u0000')) {
     throw new AuditChainError(`${where} contains a NUL character`);
+  }
+  if (LONE_SURROGATE.test(value)) {
+    throw new AuditChainError(`${where} contains a lone surrogate`);
   }
   if (URL_SCHEME.test(value)) {
     throw new AuditChainError(`${where} looks like a link; links are never stored`);

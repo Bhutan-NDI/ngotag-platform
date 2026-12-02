@@ -45,7 +45,13 @@ describe('audit entry validation', () => {
     'identityAnchor',
     'password',
     'clientSecret',
-    'tokens'
+    'tokens',
+    'URLToken',
+    'APIToken',
+    'JWTSecret',
+    'CIDNumber',
+    'resetPWToken',
+    'URLs'
   ])('never stores a detail key named %s', (key) => {
     expect(() => normaliseEntry({ ...valid, detail: { [key]: 'x' } })).toThrow('never stored');
     expect(() => normaliseEntry({ ...valid, detail: { outer: { [key]: 'x' } } })).toThrow('never stored');
@@ -57,7 +63,17 @@ describe('audit entry validation', () => {
     ).not.toThrow();
   });
 
+  it('refuses a lone surrogate in text, keys and ids, and accepts a whole emoji', () => {
+    const lone = 'ab\u{1F600}'.slice(0, 3);
+    expect(() => normaliseEntry({ ...valid, subjectId: lone })).toThrow('lone surrogate');
+    expect(() => normaliseEntry({ ...valid, detail: { note: lone } })).toThrow('lone surrogate');
+    expect(() => normaliseEntry({ ...valid, detail: { [lone]: 1 } })).toThrow('lone surrogate');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'ab\u{1F600}' } })).not.toThrow();
+  });
+
   it('never stores a link, wherever it appears', () => {
+    expect(() => normaliseEntry({ ...valid, detail: { note: '1https://x.test/accept?t=1' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'ref_https://x.test' } })).toThrow('link');
     expect(() => normaliseEntry({ ...valid, detail: { note: 'see https://example.test/accept?x=1' } })).toThrow('link');
     expect(() => normaliseEntry({ ...valid, detail: { list: ['ok', 'ftp://host/file'] } })).toThrow('link');
     expect(() => normaliseEntry({ ...valid, subjectId: 'https://example.test' })).toThrow('link');
@@ -87,6 +103,10 @@ describe('redactLinks', () => {
   it('leaves a text without a link as it is', () => {
     const text = 'Sent to the wrong person: ID 12/34, mail a@b.bt';
     expect(redactLinks(text)).toBe(text);
+  });
+
+  it('removes a link that follows a digit or an underscore', () => {
+    expect(redactLinks('1https://x.test/a?t=1 and ref_https://y.test')).toBe('1[link removed] and ref_[link removed]');
   });
 
   it('removes a link that holds another link, and one that follows letters', () => {

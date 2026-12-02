@@ -36,4 +36,5 @@ CREATE TRIGGER "audit_event_no_update_delete" BEFORE UPDATE OR DELETE ON "audit_
 CREATE TRIGGER "audit_event_no_truncate" BEFORE TRUNCATE ON "audit_event"
     FOR EACH STATEMENT EXECUTE FUNCTION "audit_event_reject_change"();
 
-REVOKE UPDATE, DELETE, TRUNCATE ON "audit_event" FROM PUBLIC;
+-- The role the app connects as must not own this table, or it can disable the triggers: a separate migration
+-- role should own it and grant the app SELECT and INSERT only.
