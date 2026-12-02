@@ -16,7 +16,10 @@ const MAX_SUBJECT_ID = 64;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTION = /^[A-Z][A-Z0-9_]*$/;
-const URL_SCHEME = /\b[a-z][a-z0-9+.-]*:\/\//i;
+const LINK_START = '\\b[a-z][a-z0-9+.-]*:\\/\\/';
+const URL_SCHEME = new RegExp(LINK_START, 'i');
+const LINK = new RegExp(`${LINK_START}\\S*`, 'gi');
+const LINK_REMOVED = '[link removed]';
 const FORBIDDEN_WORDS = new Set(['token', 'password', 'secret', 'link', 'url', 'cid', 'anchor']);
 
 export interface NormalisedEntry {
@@ -93,6 +96,19 @@ function optionalText(value: string | null | undefined, max: number, name: strin
     throw new AuditChainError(`${name} must be 1 to ${max} characters`);
   }
   checkString(value, name);
+  return value;
+}
+
+export function redactLinks<T>(value: T): T {
+  if ('string' === typeof value) {
+    return value.replace(LINK, LINK_REMOVED) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactLinks(item)) as T;
+  }
+  if (null !== value && 'object' === typeof value && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, redactLinks(member)])) as T;
+  }
   return value;
 }
 

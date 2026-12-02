@@ -1,5 +1,5 @@
 import { AuditEntry } from '../audit-chain.types';
-import { MAX_DETAIL_BYTES, normaliseEntry } from '../entry';
+import { MAX_DETAIL_BYTES, normaliseEntry, redactLinks } from '../entry';
 
 const valid: AuditEntry = {
   principalType: 'ORGANISATION',
@@ -74,5 +74,57 @@ describe('audit entry validation', () => {
     expect(() => normaliseEntry({ ...valid, detail: { note: 'x'.repeat(MAX_DETAIL_BYTES) } })).toThrow('larger than');
     const deep = { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } };
     expect(() => normaliseEntry({ ...valid, detail: deep })).toThrow('too deeply');
+  });
+});
+
+describe('redactLinks', () => {
+  it('replaces each link in a text and keeps the rest', () => {
+    expect(redactLinks('Not listed, see https://registry.example.bt/agency/12 and ftp://host/file.')).toBe(
+      'Not listed, see [link removed] and [link removed]'
+    );
+  });
+
+  it('leaves a text without a link as it is', () => {
+    const text = 'Sent to the wrong person: ID 12/34, mail a@b.bt';
+    expect(redactLinks(text)).toBe(text);
+  });
+
+  it('removes a link that holds another link, and one that follows letters', () => {
+    expect(redactLinks('go to https://a.test/?u=http://b.test now')).toBe('go to [link removed] now');
+    expect(redactLinks('xhttps://a.test')).toBe('[link removed]');
+  });
+
+  it('reaches strings inside arrays and nested objects, and leaves keys and other values alone', () => {
+    const detail = {
+      reason: 'see http://a.test',
+      list: ['ok', 'ftp://b.test/x'],
+      nested: { n: 2, yes: true, none: null }
+    };
+    expect(redactLinks(detail)).toEqual({
+      reason: 'see [link removed]',
+      list: ['ok', '[link removed]'],
+      nested: { n: 2, yes: true, none: null }
+    });
+    expect(detail.reason).toBe('see http://a.test');
+  });
+
+  it('gives the same result when applied twice', () => {
+    const once = redactLinks({ q: 'is it https://moe.example.bt?' });
+    expect(redactLinks(once)).toEqual(once);
+  });
+
+  it('always produces detail that append() accepts', () => {
+    const texts = [
+      'see https://registry.example.bt/agency/12',
+      'http://a.test https://b.test ftp://c.test',
+      'mailto://x@y.bt, custom+scheme.v2://host/path?x=1',
+      'no link at all'
+    ];
+    for (const text of texts) {
+      if (text.includes('://')) {
+        expect(() => normaliseEntry({ ...valid, detail: { reason: text } })).toThrow('link');
+      }
+      expect(() => normaliseEntry({ ...valid, detail: redactLinks({ reason: text }) })).not.toThrow();
+    }
   });
 });

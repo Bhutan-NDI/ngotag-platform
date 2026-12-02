@@ -28,7 +28,9 @@ await verifyChain(prisma, 'ORGANISATION', adminOrgId); // { ok: true, rows, head
   PgBouncer; use the default Read Committed isolation.
 - `detail` is for identifiers and short facts only: JSON values, safe integers, 8 KB at most. Keys named like a token,
   password, secret, link, url, cid or anchor, and values that look like a link, are refused. It is a guard, not a
-  guarantee: never pass those values in.
+  guarantee: never pass those values in. Text that people write (a reason, a question) can contain a link, which
+  `append()` refuses and so rolls the whole transaction back: pass `detail` through `redactLinks()` first, which
+  replaces every link with `[link removed]` and leaves everything else alone.
 - The database refuses UPDATE, DELETE and TRUNCATE on `audit_event`. A table owner can still disable the triggers,
   which `verifyChain()` detects (edited, removed or relinked rows), except for rows deleted from the end of a chain:
   that needs checkpoints anchored outside the database, which are not part of this library yet.
