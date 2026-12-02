@@ -1,3 +1,5 @@
+import { frontEndBaseUrl } from './front-end-url';
+
 export class URLUserEmailTemplate {
   public getUserURLTemplate(
     email: string,
@@ -8,12 +10,7 @@ export class URLUserEmailTemplate {
     clientAlias?: string,
     invitationId?: string
   ): string {
-    const baseDomain =
-      process.env.MOBILE_VERIFIER_PLATFORM_NAME &&
-      process.env.MOBILE_VERIFIER_PLATFORM_NAME.toLowerCase() === platformName?.toLowerCase()
-        ? process.env.MOBILE_VERIFIER_FRONT_END_URL || process.env.FRONT_END_URL
-        : process.env.FRONT_END_URL;
-    const apiUrl = new URL('/verify-email-success', baseDomain);
+    const apiUrl = new URL('/verify-email-success', frontEndBaseUrl(platformName));
 
     apiUrl.searchParams.append('verificationCode', verificationCode);
     apiUrl.searchParams.append('email', email);

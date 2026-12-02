@@ -19,7 +19,6 @@ import {
   IUserDeletedActivity,
   IUserInformation,
   IUsersProfile,
-  IVerifyUserEmail,
   PlatformSettings,
   UpdateUserProfile,
   UserKeycloakId,
@@ -40,6 +39,12 @@ import {
 import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
 
 import { PrismaService } from '@credebl/prisma-service';
+import {
+  IIssuedSetPasswordToken,
+  ISetPasswordLinkContext,
+  ISetPasswordTokenRecord,
+  hashSetPasswordToken
+} from '../src/set-password-token/set-password-token';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { RpcException } from '@nestjs/microservices';
 
@@ -77,11 +82,7 @@ export class UserRepository {
    * @param userEmailVerification
    * @returns user's email
    */
-  async createUser(
-    userEmailVerification: ISendVerificationEmail,
-    verifyCode: string,
-    isEmailVerified = false
-  ): Promise<user> {
+  async createUser(userEmailVerification: ISendVerificationEmail, verifyCode: string): Promise<user> {
     try {
       const saveResponse = await this.prisma.user.upsert({
         where: {
@@ -93,10 +94,7 @@ export class UserRepository {
           verificationCode: verifyCode.toString(),
           clientId: userEmailVerification.clientId,
           clientSecret: userEmailVerification.clientSecret,
-          publicProfile: true,
-          // Invited users prove email ownership via their invitation link, so they are
-          // created already verified in a single write (no separate verifyUser call).
-          isEmailVerified
+          publicProfile: true
         },
         update: {
           verificationCode: verifyCode.toString()
@@ -106,6 +104,116 @@ export class UserRepository {
       return saveResponse;
     } catch (error) {
       this.logger.error(`In Create User Repository: ${JSON.stringify(error)}`);
+      throw error;
+    }
+  }
+
+  /** Left unverified: the emailed token, not the invitation link, is what proves the inbox. */
+  async createInvitedUserWithSetPasswordToken(
+    userEmailVerification: ISendVerificationEmail,
+    verifyCode: string,
+    issued: IIssuedSetPasswordToken,
+    linkContext: ISetPasswordLinkContext
+  ): Promise<user> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const createdUser = await tx.user.create({
+          data: {
+            username: userEmailVerification.username,
+            email: userEmailVerification.email,
+            verificationCode: verifyCode.toString(),
+            clientId: userEmailVerification.clientId,
+            clientSecret: userEmailVerification.clientSecret,
+            publicProfile: true
+          }
+        });
+        await tx.user_set_password_token.create({
+          data: {
+            userId: createdUser.id,
+            tokenHash: issued.tokenHash,
+            expiresAt: issued.expiresAt,
+            linkContext
+          }
+        });
+        return createdUser;
+      });
+    } catch (error) {
+      this.logger.error(`Error in createInvitedUserWithSetPasswordToken: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** One transaction, so a verified email never ends up without a token to finish sign-up with. */
+  async verifyUserAndIssueSetPasswordToken(email: string, issued: IIssuedSetPasswordToken): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const verifiedUser = await tx.user.update({ where: { email }, data: { isEmailVerified: true } });
+        await tx.user_set_password_token.upsert({
+          where: { userId: verifiedUser.id },
+          create: { userId: verifiedUser.id, tokenHash: issued.tokenHash, expiresAt: issued.expiresAt },
+          update: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, createDateTime: new Date() }
+        });
+      });
+    } catch (error) {
+      this.logger.error(`Error in verifyUserAndIssueSetPasswordToken: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** Overwriting the hash invalidates the previous link; the link context is kept. */
+  async replaceSetPasswordToken(userId: string, issued: IIssuedSetPasswordToken): Promise<void> {
+    try {
+      await this.prisma.user_set_password_token.update({
+        where: { userId },
+        data: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, createDateTime: new Date() }
+      });
+    } catch (error) {
+      this.logger.error(`Error in replaceSetPasswordToken: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** Takes the raw token and hashes it here, so no caller can query with an unhashed value. */
+  async findSetPasswordToken(rawToken: string): Promise<ISetPasswordTokenRecord | null> {
+    if (!rawToken) {
+      return null;
+    }
+    try {
+      const record = await this.prisma.user_set_password_token.findUnique({
+        where: { tokenHash: hashSetPasswordToken(rawToken) },
+        select: {
+          userId: true,
+          expiresAt: true,
+          linkContext: true,
+          user: { select: { email: true, keycloakUserId: true, supabaseUserId: true } }
+        }
+      });
+      return record ? { ...record, linkContext: (record.linkContext ?? {}) as ISetPasswordLinkContext } : null;
+    } catch (error) {
+      this.logger.error(`Error in findSetPasswordToken: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** Using the token proves the inbox, so the email is marked verified in the same write. */
+  async consumeSetPasswordToken(userId: string): Promise<void> {
+    try {
+      await this.prisma.$transaction([
+        this.prisma.user_set_password_token.deleteMany({ where: { userId } }),
+        this.prisma.user.update({ where: { id: userId }, data: { isEmailVerified: true } })
+      ]);
+    } catch (error) {
+      this.logger.error(`Error in consumeSetPasswordToken: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** Undoes an invited user created moments ago whose set-password email could not be sent. */
+  async deleteUnfinishedInvitedUser(userId: string): Promise<void> {
+    try {
+      await this.prisma.user.deleteMany({ where: { id: userId, keycloakUserId: null, isEmailVerified: false } });
+    } catch (error) {
+      this.logger.error(`Error in deleteUnfinishedInvitedUser: ${error.message}`);
       throw error;
     }
   }
@@ -767,23 +875,6 @@ export class UserRepository {
     } catch (error) {
       this.logger.error(`checkUserExist: ${JSON.stringify(error)}`);
       throw new InternalServerErrorException(error);
-    }
-  }
-
-  async verifyUser(email: string): Promise<IVerifyUserEmail> {
-    try {
-      const updateUserDetails = await this.prisma.user.update({
-        where: {
-          email
-        },
-        data: {
-          isEmailVerified: true
-        }
-      });
-      return updateUserDetails;
-    } catch (error) {
-      this.logger.error(`Error in update isEmailVerified: ${error.message} `);
-      throw error;
     }
   }
 
