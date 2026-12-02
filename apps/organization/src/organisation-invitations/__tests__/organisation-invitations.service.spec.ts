@@ -585,6 +585,19 @@ describe('OrganisationInvitationsService', () => {
       expect((await ctx.service.listForInvitee(invitee)).map((v) => v.id)).toEqual([sent.id]);
     });
 
+    it('never shows the invitee one that expired before approval: it was never sent (E10)', async () => {
+      const unsent = (await ctx.service.create(dorji, kindO('name@agency.gov.bt'))).invitation;
+      expect(unsent.status).toBe(InvitationStatus.PENDING_APPROVAL);
+
+      await ctx.service.expireOverdue(new Date(Date.now() + THIRTY_ONE_DAYS));
+      expect(ctx.store.rows.get(unsent.id)?.status).toBe(InvitationStatus.EXPIRED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.EXPIRED);
+
+      expect((await ctx.service.listForInvitee(invitee)).map((v) => v.id)).toEqual([sent.id]);
+      expect(await codeOf(ctx.service.readForInvitee(invitee, unsent.id))).toBe(InvitationErrorCode.NOT_FOUND);
+      expect(await codeOf(ctx.service.accept(invitee, unsent.id))).toBe(InvitationErrorCode.NOT_FOUND);
+    });
+
     it('A2: declines; DECLINED and the inviter told', async () => {
       expect((await ctx.service.decline(invitee, sent.id)).status).toBe(InvitationStatus.DECLINED);
       expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id }), 'DECLINED');
