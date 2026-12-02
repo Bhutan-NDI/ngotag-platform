@@ -22,6 +22,7 @@ import { OrgRolesService } from '@credebl/org-roles';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { UserOrgRolesService } from '@credebl/user-org-roles';
 import { ResponseMessages } from '@credebl/common/response-messages';
+import { CommonConstants } from '@credebl/common/common.constant';
 import { OrganizationInviteTemplate } from '../templates/organization-invitation.template';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { CreateOrganizationDto } from '../dtos/create-organization.dto';
@@ -559,6 +560,11 @@ export class OrganizationService {
   // eslint-disable-next-line camelcase
   async updateOrganization(updateOrgDto: IUpdateOrganization, userId: string, orgId: string): Promise<organisation> {
     try {
+      const currentOrg = await this.organizationRepository.getOrganizationDetails(orgId);
+      if (this.isPlatformAdminOrganisation(currentOrg) && updateOrgDto.name && updateOrgDto.name !== currentOrg.name) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.platformAdminOrgRename);
+      }
+
       const organizationExist = await this.organizationRepository.checkOrganizationNameExist(updateOrgDto.name);
 
       if (organizationExist && organizationExist.id !== orgId) {
@@ -603,6 +609,11 @@ export class OrganizationService {
       this.logger.error(`In update organization : ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
     }
+  }
+
+  // The platform finds its admin organisation by this name, so renaming or deleting it would orphan every platform admin.
+  private isPlatformAdminOrganisation(org: { name?: string | null } | null): boolean {
+    return CommonConstants.PLATFORM_ADMIN_ORG === org?.name;
   }
 
   async _createConnection(orgName: string, logoUrl: string, orgId: string): Promise<ICreateConnectionUrl> {
@@ -1733,6 +1744,11 @@ export class OrganizationService {
 
   async deleteOrganization(orgId: string, user: user): Promise<IDeleteOrganization> {
     try {
+      // Refused before any Keycloak role is removed or member emailed; the database refuses it too.
+      if (this.isPlatformAdminOrganisation(await this.organizationRepository.getOrganizationDetails(orgId))) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.platformAdminOrgDelete);
+      }
+
       const getUser = await this.organizationRepository.getUser(user?.id);
       // Fetch token and organization details in parallel
       const [token, organizationDetails] = await Promise.all([
