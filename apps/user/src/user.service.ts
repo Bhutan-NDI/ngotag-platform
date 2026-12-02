@@ -429,9 +429,11 @@ export class UserService {
         }
       }
 
-      await this.userRepository.updateUserDetails(userDetails.id, keycloakDetails.keycloakUserId.toString());
-      // Consumed only after the account exists, so a Keycloak failure can be retried with the same token.
-      await this.userRepository.consumeSetPasswordToken(userDetails.id);
+      // Spent only after the Keycloak user exists, so a Keycloak failure can be retried with the same token.
+      await this.userRepository.completeSignupWithSetPasswordToken(
+        userDetails.id,
+        keycloakDetails.keycloakUserId.toString()
+      );
 
       if (userInfo?.isHolder) {
         const getUserRole = await this.userRepository.getUserRole(UserRole.HOLDER);

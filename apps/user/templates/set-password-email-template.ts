@@ -1,4 +1,5 @@
 import { ISetPasswordLinkContext } from '../src/set-password-token/set-password-token';
+import { escapeHtml } from './escape-html';
 import { frontEndBaseUrl } from './front-end-url';
 
 export interface ISetPasswordLinkOptions extends ISetPasswordLinkContext {
@@ -27,11 +28,12 @@ export class SetPasswordEmailTemplate {
   }
 
   public getSetPasswordTemplate(options: ISetPasswordLinkOptions): string {
-    const validUrl = this.getSetPasswordUrl(options);
-    const { email, brandLogoUrl, platformName } = options;
-    const logoUrl = brandLogoUrl || process.env.BRAND_LOGO;
-    const platform = platformName || process.env.PLATFORM_NAME;
-    const poweredBy = platformName || process.env.POWERED_BY;
+    const { brandLogoUrl, platformName } = options;
+    const validUrl = escapeHtml(this.getSetPasswordUrl(options));
+    const email = escapeHtml(options.email);
+    const logoUrl = escapeHtml(brandLogoUrl || process.env.BRAND_LOGO);
+    const platform = escapeHtml(platformName || process.env.PLATFORM_NAME);
+    const poweredBy = escapeHtml(platformName || process.env.POWERED_BY);
 
     return `<!DOCTYPE html>
       <html lang="en">

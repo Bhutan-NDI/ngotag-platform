@@ -138,7 +138,11 @@ export class UserRepository {
         return createdUser;
       });
     } catch (error) {
-      this.logger.error(`Error in createInvitedUserWithSetPasswordToken: ${error.message}`);
+      this.logger.error(`Error in createInvitedUserWithSetPasswordToken: ${error.code ?? error.name}`);
+      // A simultaneous request for the same address got there first; answer as the pre-check would have.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
+        throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+      }
       throw error;
     }
   }
@@ -147,7 +151,15 @@ export class UserRepository {
   async verifyUserAndIssueSetPasswordToken(email: string, issued: IIssuedSetPasswordToken): Promise<void> {
     try {
       await this.prisma.$transaction(async (tx) => {
-        const verifiedUser = await tx.user.update({ where: { email }, data: { isEmailVerified: true } });
+        // Conditional so that of two simultaneous verifications only the first issues a token.
+        const { count } = await tx.user.updateMany({
+          where: { email, isEmailVerified: false },
+          data: { isEmailVerified: true }
+        });
+        if (0 === count) {
+          throw new ConflictException(ResponseMessages.user.error.verifiedEmail);
+        }
+        const verifiedUser = await tx.user.findUniqueOrThrow({ where: { email }, select: { id: true } });
         await tx.user_set_password_token.upsert({
           where: { userId: verifiedUser.id },
           create: { userId: verifiedUser.id, tokenHash: issued.tokenHash, expiresAt: issued.expiresAt },
@@ -155,7 +167,7 @@ export class UserRepository {
         });
       });
     } catch (error) {
-      this.logger.error(`Error in verifyUserAndIssueSetPasswordToken: ${error.message}`);
+      this.logger.error(`Error in verifyUserAndIssueSetPasswordToken: ${error.code ?? error.name}`);
       throw error;
     }
   }
@@ -168,7 +180,7 @@ export class UserRepository {
         data: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, createDateTime: new Date() }
       });
     } catch (error) {
-      this.logger.error(`Error in replaceSetPasswordToken: ${error.message}`);
+      this.logger.error(`Error in replaceSetPasswordToken: ${error.code ?? error.name}`);
       throw error;
     }
   }
@@ -190,20 +202,20 @@ export class UserRepository {
       });
       return record ? { ...record, linkContext: (record.linkContext ?? {}) as ISetPasswordLinkContext } : null;
     } catch (error) {
-      this.logger.error(`Error in findSetPasswordToken: ${error.message}`);
+      this.logger.error(`Error in findSetPasswordToken: ${error.code ?? error.name}`);
       throw error;
     }
   }
 
-  /** Using the token proves the inbox, so the email is marked verified in the same write. */
-  async consumeSetPasswordToken(userId: string): Promise<void> {
+  /** Links the Keycloak user, marks the email verified and spends the token in one write, so a failure leaves the token usable. */
+  async completeSignupWithSetPasswordToken(userId: string, keycloakUserId: string): Promise<void> {
     try {
       await this.prisma.$transaction([
-        this.prisma.user_set_password_token.deleteMany({ where: { userId } }),
-        this.prisma.user.update({ where: { id: userId }, data: { isEmailVerified: true } })
+        this.prisma.user.update({ where: { id: userId }, data: { keycloakUserId, isEmailVerified: true } }),
+        this.prisma.user_set_password_token.deleteMany({ where: { userId } })
       ]);
     } catch (error) {
-      this.logger.error(`Error in consumeSetPasswordToken: ${error.message}`);
+      this.logger.error(`Error in completeSignupWithSetPasswordToken: ${error.code ?? error.name}`);
       throw error;
     }
   }
@@ -213,7 +225,7 @@ export class UserRepository {
     try {
       await this.prisma.user.deleteMany({ where: { id: userId, keycloakUserId: null, isEmailVerified: false } });
     } catch (error) {
-      this.logger.error(`Error in deleteUnfinishedInvitedUser: ${error.message}`);
+      this.logger.error(`Error in deleteUnfinishedInvitedUser: ${error.code ?? error.name}`);
       throw error;
     }
   }

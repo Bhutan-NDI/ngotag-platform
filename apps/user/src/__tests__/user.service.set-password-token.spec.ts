@@ -74,9 +74,6 @@ class FakeUserRepository {
   checkUserExist = jest.fn(async (email: string) => this.users.get(email) ?? null);
   getUserDetails = jest.fn(async (email: string) => this.users.get(email) ?? null);
   updateUserInfo = jest.fn(async (email: string) => this.users.get(email));
-  updateUserDetails = jest.fn(async (userId: string, keycloakUserId: string) => {
-    this.byId(userId).keycloakUserId = keycloakUserId;
-  });
   storeUserRole = jest.fn();
   getUserRole = jest.fn();
   addAccountDetails = jest.fn();
@@ -114,9 +111,11 @@ class FakeUserRepository {
       user: { email: owner.email, keycloakUserId: owner.keycloakUserId, supabaseUserId: owner.supabaseUserId }
     };
   });
-  consumeSetPasswordToken = jest.fn(async (userId: string) => {
+  completeSignupWithSetPasswordToken = jest.fn(async (userId: string, keycloakUserId: string) => {
+    const owner = this.byId(userId);
+    owner.keycloakUserId = keycloakUserId;
+    owner.isEmailVerified = true;
     this.tokens.delete(userId);
-    this.byId(userId).isEmailVerified = true;
   });
   deleteUnfinishedInvitedUser = jest.fn(async (userId: string) => {
     const owner = this.byId(userId);
@@ -244,7 +243,7 @@ describe('POST /auth/signup needs a valid set-password token', () => {
       userId: owner.id
     });
     expect(createKeycloakUser).toHaveBeenCalledTimes(1);
-    expect(repo.consumeSetPasswordToken).toHaveBeenCalledWith(owner.id);
+    expect(repo.completeSignupWithSetPasswordToken).toHaveBeenCalledWith(owner.id, 'kc-1');
 
     await expectRefused(service.createUserForToken(signupPayload(INVITED, issued.token)), 400, INVALID);
     expect(createKeycloakUser).toHaveBeenCalledTimes(1);
@@ -335,6 +334,22 @@ describe('Invitation link: the token goes to the invited inbox only', () => {
 
     await expect(service.createUserForToken(signupPayload(INVITED, token))).resolves.toEqual({ userId: created.id });
     expect(repo.users.get(INVITED).isEmailVerified).toBe(true);
+  });
+
+  it('escapes request-supplied branding, so it cannot add markup around the real link', async () => {
+    const { service, sendEmail } = buildUserService();
+
+    await service.sendVerificationMail({
+      ...invitation,
+      platformName: '<a href="https://evil.test">NDI</a>',
+      brandLogoUrl: 'https://logo.test/x.png" onerror="alert(1)'
+    } as never);
+
+    const [[emailData]] = sendEmail.mock.calls;
+    expect(emailData.emailHtml).not.toContain('<a href="https://evil.test">');
+    expect(emailData.emailHtml).toContain('&lt;a href=&quot;https://evil.test&quot;&gt;NDI&lt;/a&gt;');
+    expect(emailData.emailHtml).not.toContain('" onerror="');
+    expect(linkInLastEmail(sendEmail).url.origin).toBe('https://studio.example.test');
   });
 
   it('removes the new account if the email cannot be sent, so the invitee can retry', async () => {
