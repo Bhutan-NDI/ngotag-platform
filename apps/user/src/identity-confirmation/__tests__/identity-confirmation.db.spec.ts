@@ -25,6 +25,8 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
   /** A response_code hash: 64 hex characters, unique per request. */
   const codeHash = (): string => randomUUID().replace(/-/g, '').repeat(2);
   const inFiveMinutes = (): Date => new Date(Date.now() + 300_000);
+  /** Requests are ordered by creation time to the millisecond, so tests that need an order wait for the next one. */
+  const nextMillisecond = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 2));
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
@@ -84,6 +86,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
+    await nextMillisecond();
     const fresh = await store.create({
       userId: ids.karma,
       sessionId: 'session-1',
@@ -106,6 +109,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
       responseCodeHash: codeHash(),
       expiresAt: inFiveMinutes()
     });
+    await nextMillisecond();
     const second = await store.create({
       userId: ids.pema,
       sessionId: 'session-1',
@@ -119,6 +123,28 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
     expect((await store.find(first.id, ids.pema))?.status).toBe(ConfirmationStatus.CANCELLED);
     expect((await store.find(second.id, ids.pema))?.status).toBe(ConfirmationStatus.WAITING);
     expect((await store.find(second.id, ids.pema))?.sessionId).toBe('session-1');
+  });
+
+  it('two scans in the same millisecond, microseconds apart: exactly one stays live', async () => {
+    // Before createDateTime was TIMESTAMPTZ(3), the database kept the microseconds a JavaScript Date drops,
+    // so neither scan was "earlier" than the other and both stayed live.
+    const insert = async (at: string): Promise<string> => {
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO "identity_confirmation_requests"
+          ("id", "createDateTime", "userId", "sessionId", "threadId", "responseCodeHash", "expiresAt")
+        VALUES (${id}::uuid, ${at}::timestamptz, ${ids.pema}::uuid, 'session-1', ${thread()}, ${codeHash()},
+          now() + interval '5 minutes')`;
+      return id;
+    };
+    const scans = [await insert('2026-01-01 00:00:00.123100+00'), await insert('2026-01-01 00:00:00.123200+00')];
+
+    for (const id of scans) {
+      await store.cancelEarlierLive(await store.find(id, ids.pema), LIVE_STATUSES, new Date());
+    }
+
+    const statuses = await Promise.all(scans.map(async (id) => (await store.find(id, ids.pema))?.status));
+    expect(statuses.sort()).toEqual([ConfirmationStatus.CANCELLED, ConfirmationStatus.WAITING]);
   });
 
   it('two polls finishing the same scan at once: exactly one wins, and a final scan never changes', async () => {

@@ -3,7 +3,8 @@
 -- No CID, name or proof is stored here; a confirmed identity is written to user_identity_anchor.
 CREATE TABLE "identity_confirmation_requests" (
     "id" UUID NOT NULL,
-    "createDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Milliseconds, as a JavaScript Date holds them, so "created earlier" compares exactly in both.
+    "createDateTime" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "userId" UUID NOT NULL,
     "sessionId" VARCHAR(255) NOT NULL,
     "threadId" VARCHAR(255) NOT NULL,

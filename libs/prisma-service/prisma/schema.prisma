@@ -1282,7 +1282,8 @@ model mobile_verifier_webhook_config {
 /// which account and sign-in session, and how it ended.
 model identity_confirmation_requests {
   id             String    @id @default(uuid()) @db.Uuid
-  createDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  /// Milliseconds, as a JavaScript Date holds them, so "created earlier" compares exactly in both.
+  createDateTime DateTime  @default(now()) @db.Timestamptz(3)
   userId         String    @db.Uuid
   /// The sign-in session (token `sid`) that started the scan; only that session can complete it.
   sessionId      String    @db.VarChar(255)
