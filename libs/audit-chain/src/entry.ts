@@ -1,0 +1,148 @@
+import {
+  AUDIT_ACTOR_TYPES,
+  AUDIT_PRINCIPAL_TYPES,
+  AuditActorType,
+  AuditChainError,
+  AuditDetail,
+  AuditEntry,
+  AuditPrincipalType
+} from './audit-chain.types';
+
+export const MAX_DETAIL_BYTES = 8192;
+const MAX_DETAIL_DEPTH = 6;
+const MAX_ACTION = 100;
+const MAX_SUBJECT_TYPE = 64;
+const MAX_SUBJECT_ID = 64;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ACTION = /^[A-Z][A-Z0-9_]*$/;
+const URL_SCHEME = /\b[a-z][a-z0-9+.-]*:\/\//i;
+const FORBIDDEN_WORDS = new Set(['token', 'password', 'secret', 'link', 'url', 'cid', 'anchor']);
+
+export interface NormalisedEntry {
+  principalType: AuditPrincipalType;
+  principalId: string;
+  actorType: AuditActorType;
+  actorId: string | null;
+  action: string;
+  subjectType: string | null;
+  subjectId: string | null;
+  detail: AuditDetail | null;
+  occurredAt: Date;
+}
+
+function words(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+}
+
+function checkString(value: string, where: string): void {
+  if (value.includes('\u0000')) {
+    throw new AuditChainError(`${where} contains a NUL character`);
+  }
+  if (URL_SCHEME.test(value)) {
+    throw new AuditChainError(`${where} looks like a link; links are never stored`);
+  }
+}
+
+function checkDetail(value: unknown, path: string, depth: number): void {
+  if (depth > MAX_DETAIL_DEPTH) {
+    throw new AuditChainError('detail is nested too deeply');
+  }
+  if (null === value || 'boolean' === typeof value) {
+    return;
+  }
+  if ('string' === typeof value) {
+    checkString(value, `detail${path}`);
+    return;
+  }
+  if ('number' === typeof value) {
+    if (!Number.isSafeInteger(value)) {
+      throw new AuditChainError(`detail${path} must be a safe integer`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => checkDetail(item, `${path}[${index}]`, depth + 1));
+    return;
+  }
+  if ('object' === typeof value && Object.getPrototypeOf(value) === Object.prototype) {
+    for (const [key, member] of Object.entries(value as Record<string, unknown>)) {
+      const forbidden = words(key).find(
+        (word) => FORBIDDEN_WORDS.has(word) || FORBIDDEN_WORDS.has(word.replace(/s$/, ''))
+      );
+      if (forbidden) {
+        throw new AuditChainError(`detail${path}.${key} is not allowed: "${forbidden}" is never stored`);
+      }
+      checkString(key, `detail key ${key}`);
+      checkDetail(member, `${path}.${key}`, depth + 1);
+    }
+    return;
+  }
+  throw new AuditChainError(`detail${path} is not a JSON value`);
+}
+
+function optionalText(value: string | null | undefined, max: number, name: string): string | null {
+  if (null === value || undefined === value) {
+    return null;
+  }
+  if ('string' !== typeof value || !value || value.length > max) {
+    throw new AuditChainError(`${name} must be 1 to ${max} characters`);
+  }
+  checkString(value, name);
+  return value;
+}
+
+export function normaliseEntry(entry: AuditEntry): NormalisedEntry {
+  if (!AUDIT_PRINCIPAL_TYPES.includes(entry?.principalType)) {
+    throw new AuditChainError('principalType is not allowed');
+  }
+  if ('string' !== typeof entry.principalId || !UUID.test(entry.principalId)) {
+    throw new AuditChainError('principalId must be a UUID');
+  }
+  if (!AUDIT_ACTOR_TYPES.includes(entry.actorType)) {
+    throw new AuditChainError('actorType is not allowed');
+  }
+  const actorId = entry.actorId ?? null;
+  if ('USER' === entry.actorType && (null === actorId || !UUID.test(actorId))) {
+    throw new AuditChainError('a USER actor needs an actorId that is a UUID');
+  }
+  if ('SYSTEM' === entry.actorType && null !== actorId) {
+    throw new AuditChainError('a SYSTEM actor has no actorId');
+  }
+  if (
+    'string' !== typeof entry.action ||
+    3 > entry.action.length ||
+    entry.action.length > MAX_ACTION ||
+    !ACTION.test(entry.action)
+  ) {
+    throw new AuditChainError('action must be UPPER_SNAKE_CASE, 3 to 100 characters');
+  }
+  const occurredAt = entry.occurredAt ?? new Date();
+  if (!(occurredAt instanceof Date) || Number.isNaN(occurredAt.getTime())) {
+    throw new AuditChainError('occurredAt must be a valid date');
+  }
+
+  const detail = entry.detail ?? null;
+  if (null !== detail) {
+    checkDetail(detail, '', 0);
+    if (Buffer.byteLength(JSON.stringify(detail), 'utf8') > MAX_DETAIL_BYTES) {
+      throw new AuditChainError(`detail is larger than ${MAX_DETAIL_BYTES} bytes`);
+    }
+  }
+
+  return {
+    principalType: entry.principalType,
+    principalId: entry.principalId.toLowerCase(),
+    actorType: entry.actorType,
+    actorId: null === actorId ? null : actorId.toLowerCase(),
+    action: entry.action,
+    subjectType: optionalText(entry.subjectType, MAX_SUBJECT_TYPE, 'subjectType'),
+    subjectId: optionalText(entry.subjectId, MAX_SUBJECT_ID, 'subjectId'),
+    detail,
+    occurredAt
+  };
+}
