@@ -1320,9 +1320,7 @@ export class UserRepository {
         return { outcome: 'ANCHORED' } as const;
       });
     } catch (error) {
-      // Log the code only: a driver error's message can include the statement's parameters.
-      this.logger.error(`Error in anchorIdentity: ${error?.code ?? 'unknown error'}`);
-      throw new InternalServerErrorException('Could not save the confirmed identity');
+      throw this.identityAnchorFailure('anchorIdentity', error);
     }
   }
 
@@ -1333,14 +1331,18 @@ export class UserRepository {
    * @returns true if the anchor was moved
    */
   async moveIdentityAnchorToKey(userId: string, from: IdentityAnchorValue, to: IdentityAnchorValue): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
-      const { count } = await tx.user_identity_anchor.updateMany({
-        where: { userId, keyVersion: from.keyVersion, anchor: anchorBytes(from.anchor) },
-        data: { keyVersion: to.keyVersion, anchor: anchorBytes(to.anchor) }
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
+        const { count } = await tx.user_identity_anchor.updateMany({
+          where: { userId, keyVersion: from.keyVersion, anchor: anchorBytes(from.anchor) },
+          data: { keyVersion: to.keyVersion, anchor: anchorBytes(to.anchor) }
+        });
+        return 1 === count;
       });
-      return 1 === count;
-    });
+    } catch (error) {
+      throw this.identityAnchorFailure('moveIdentityAnchorToKey', error);
+    }
   }
 
   /**
@@ -1348,16 +1350,33 @@ export class UserRepository {
    * anchor itself. This is the same record the P9 check reads.
    */
   async hasConfirmedIdentity(userId: string): Promise<boolean> {
-    return 0 < (await this.prisma.user_identity_anchor.count({ where: { userId } }));
+    try {
+      return 0 < (await this.prisma.user_identity_anchor.count({ where: { userId } }));
+    } catch (error) {
+      throw this.identityAnchorFailure('hasConfirmedIdentity', error);
+    }
   }
 
   /** The account's confirmed identity, without the anchor: when and under which key, and the verified name. */
   async findConfirmedIdentity(
     userId: string
   ): Promise<{ keyVersion: string; verifiedName: string; anchoredAt: Date } | null> {
-    return this.prisma.user_identity_anchor.findUnique({
-      where: { userId },
-      select: { keyVersion: true, verifiedName: true, anchoredAt: true }
-    });
+    try {
+      return await this.prisma.user_identity_anchor.findUnique({
+        where: { userId },
+        select: { keyVersion: true, verifiedName: true, anchoredAt: true }
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('findConfirmedIdentity', error);
+    }
+  }
+
+  /**
+   * Every anchor method fails the same way: the error code is logged, never the message (a driver error's
+   * message can include the statement's parameters, the anchor among them), and a generic error is thrown.
+   */
+  private identityAnchorFailure(method: string, error: { code?: string }): InternalServerErrorException {
+    this.logger.error(`Error in ${method}: ${error?.code ?? 'unknown error'}`);
+    return new InternalServerErrorException('Could not read or save the confirmed identity');
   }
 }
