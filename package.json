@@ -220,6 +220,7 @@
       "^@credebl/aws(|/.*)$": "<rootDir>/libs/aws/src/$1",
       "^@credebl/azure-storage(|/.*)$": "<rootDir>/libs/azure-storage/src/$1",
       "^@credebl/storage(|/.*)$": "<rootDir>/libs/storage/src/$1",
+      "^@credebl/trust-registry(|/.*)$": "<rootDir>/libs/trust-registry/src/$1",
       "^credebl/utility(|/.*)$": "<rootDir>/libs/utility/src/$1",
       "^@credebl/config(|/.*)$": "<rootDir>/libs/config/src/$1",
       "^@credebl/context(|/.*)$": "<rootDir>/libs/context/src/$1",

@@ -98,6 +98,12 @@
       "@credebl/supabase/*": [
         "libs/supabase/src/*"
       ],
+      "@credebl/trust-registry": [
+        "libs/trust-registry/src"
+      ],
+      "@credebl/trust-registry/*": [
+        "libs/trust-registry/src/*"
+      ],
       "@credebl/user-activity": [
         "libs/user-activity/src"
       ],
