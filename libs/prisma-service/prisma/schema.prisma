@@ -32,6 +32,7 @@ model user {
   identityAnchorKeyVersion String?                @db.VarChar(100)
   verifiedName           String?                  @db.VarChar(500)
   identityAnchoredAt     DateTime?                @db.Timestamptz(6)
+  identityConfirmations  identity_confirmation_requests[]
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
   userDevices            user_devices[]
@@ -1278,4 +1279,22 @@ model mobile_verifier_webhook_config {
 
   @@unique([orgId, webhookId])
   @@index([orgId])
+}
+
+/// One "Confirm your identity" scan (ADR-001 Decision 5, UX-EW-01 SCR-ONB-06). Holds no CID, name or proof:
+/// the result is written to the user's anchor columns, and this row only remembers which proof request
+/// belongs to which account and how it ended.
+model identity_confirmation_requests {
+  id             String    @id @default(uuid()) @db.Uuid
+  createDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  userId         String    @db.Uuid
+  /// The proof request's thread in the verification organisation's wallet.
+  threadId       String    @unique @db.VarChar(255)
+  /// WAITING, CHECKING, CONFIRMED, DECLINED, TIMED_OUT, ALREADY_USED, NOT_CITIZENSHIP_ID, FAILED or CANCELLED.
+  status         String    @default("WAITING") @db.VarChar(30)
+  expiresAt      DateTime  @db.Timestamptz(6)
+  completedAt    DateTime? @db.Timestamptz(6)
+  user           user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createDateTime])
 }

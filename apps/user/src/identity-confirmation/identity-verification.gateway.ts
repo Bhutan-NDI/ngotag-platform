@@ -1,0 +1,68 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
+import { NATSClient } from '@credebl/common/NATSClient';
+import { AgentProofRecord, IdentityVerificationGateway, SentProofRequest } from './identity-confirmation.types';
+
+/**
+ * The verification service's existing NATS commands, called as the NDI verification organisation.
+ * Calling over NATS skips the gateway's org-role and marketplace guards, which is intended: this is the
+ * platform asking, not a user of that organisation.
+ */
+@Injectable()
+export class NatsIdentityVerificationGateway implements IdentityVerificationGateway {
+  constructor(
+    @Inject('NATS_CLIENT') private readonly serviceProxy: ClientProxy,
+    private readonly natsClient: NATSClient
+  ) {}
+
+  async sendProofRequest(
+    verifierOrgId: string,
+    presentationDefinition: object,
+    expiresInSeconds: number
+  ): Promise<SentProofRequest> {
+    const invitation = await this.natsClient.send<{
+      proofRecordThId?: string;
+      invitationUrl?: string;
+      deepLinkURL?: string;
+    }>(
+      this.serviceProxy,
+      { cmd: 'send-out-of-band-proof-request' },
+      {
+        outOfBandRequestProof: {
+          type: 'presentationExchange',
+          presentationDefinition,
+          comment: 'Confirm your identity',
+          isShortenUrl: true,
+          expiresInSeconds
+        },
+        user: { orgId: verifierOrgId }
+      }
+    );
+    return {
+      threadId: invitation?.proofRecordThId,
+      invitationUrl: invitation?.invitationUrl,
+      deepLinkUrl: invitation?.deepLinkURL
+    };
+  }
+
+  async agentProofRecord(verifierOrgId: string, proofRecordId: string): Promise<AgentProofRecord> {
+    const record = await this.natsClient.send<AgentProofRecord>(
+      this.serviceProxy,
+      { cmd: 'get-proof-presentations-by-proofId' },
+      { proofId: proofRecordId, orgId: verifierOrgId, user: { orgId: verifierOrgId } }
+    );
+    return { threadId: record?.threadId, state: record?.state, isVerified: record?.isVerified };
+  }
+
+  async verifiedProof(
+    verifierOrgId: string,
+    threadId: string
+  ): Promise<{ presentationId: string; proofData: unknown }> {
+    const proof = await this.natsClient.send<{ presentationId: string; proofData: unknown }>(
+      this.serviceProxy,
+      { cmd: 'get-proof-presentation-by-thread' },
+      { orgId: verifierOrgId, threadId }
+    );
+    return { presentationId: proof?.presentationId, proofData: proof?.proofData };
+  }
+}

@@ -1,0 +1,112 @@
+import {
+  IdentityProofSettings,
+  identityPresentationDefinition,
+  identityProofSettings,
+  readIdentityFromProof
+} from '../identity-proof';
+
+const SCHEMA = 'https://dev-schema.ngotag.com/schemas/c7952a0a-e9b5-4a4b-a714-1e5d0a1ae076';
+const ISSUER = 'did:ethr:sepolia:0x0317fe0788da8ddbd5f167d43d6254c87591002ef16f7e80517178f14e5ae56288';
+const settings: IdentityProofSettings = { verifierOrgId: 'org-1', schemaUrl: SCHEMA, issuerDids: [ISSUER] };
+
+const credential = (overrides: Record<string, unknown> = {}, subject: Record<string, unknown> = {}): object => ({
+  '@context': ['https://www.w3.org/2018/credentials/v1', SCHEMA],
+  issuer: { id: ISSUER },
+  credentialSubject: { 'ID Number': '11512345678', 'Full Name': 'Karma Wangmo', 'ID Type': 'Citizenship', ...subject },
+  ...overrides
+});
+const proofOf = (...credentials: object[]): object => ({
+  presentation: { presentationExchange: { verifiableCredential: credentials } }
+});
+
+describe('Confirm your identity: settings', () => {
+  it('is off unless the verifier, the schema and at least one issuer are set', () => {
+    expect(identityProofSettings({})).toBeNull();
+    expect(identityProofSettings({ IDENTITY_VERIFIER_ORG_ID: 'o', IDENTITY_PROOF_SCHEMA_URL: SCHEMA })).toBeNull();
+    expect(
+      identityProofSettings({
+        IDENTITY_VERIFIER_ORG_ID: ' o ',
+        IDENTITY_PROOF_SCHEMA_URL: SCHEMA,
+        IDENTITY_PROOF_ISSUER_DIDS: ` ${ISSUER} , did:ethr:other ,`
+      })
+    ).toEqual({ verifierOrgId: 'o', schemaUrl: SCHEMA, issuerDids: [ISSUER, 'did:ethr:other'] });
+  });
+});
+
+describe('Confirm your identity: the proof request', () => {
+  it('asks for the CID and name only, from the configured schema and issuers', () => {
+    const definition = identityPresentationDefinition(
+      { ...settings, issuerDids: [ISSUER, 'did:ethr:a.b'] },
+      'request-1'
+    ) as { id: string; input_descriptors: { schema: { uri: string }[]; constraints: { fields: object[] } }[] };
+
+    expect(definition.id).toBe('request-1');
+    expect(definition.input_descriptors).toHaveLength(1);
+    expect(definition.input_descriptors[0].schema).toEqual([{ uri: SCHEMA }]);
+    const [attributes, issuer] = definition.input_descriptors[0].constraints.fields as {
+      path: string[];
+      filter?: { pattern: string };
+    }[];
+    const subject = (attribute: string): string => `$.credentialSubject['${attribute}']`;
+    expect(attributes.path).toEqual([subject('ID Number'), subject('Full Name')]);
+    const pattern = new RegExp(issuer.filter.pattern);
+    expect(pattern.test(ISSUER)).toBe(true);
+    expect(pattern.test('did:ethr:aXb')).toBe(false);
+    expect(pattern.test(`${ISSUER}:extra`)).toBe(false);
+  });
+});
+
+describe('Confirm your identity: reading the answer', () => {
+  it('returns the CID and name of a citizenship Foundational ID from the configured issuer', () => {
+    expect(readIdentityFromProof(proofOf(credential()), settings)).toEqual({
+      cid: '11512345678',
+      name: 'Karma Wangmo'
+    });
+    expect(readIdentityFromProof(proofOf(credential({ issuer: ISSUER })), settings)).toMatchObject({
+      cid: '11512345678'
+    });
+    expect(
+      readIdentityFromProof(
+        proofOf(
+          credential({ '@context': ['https://www.w3.org/2018/credentials/v1'], credentialSchema: { id: SCHEMA } })
+        ),
+        settings
+      )
+    ).toMatchObject({ cid: '11512345678' });
+  });
+
+  it('refuses a credential from another issuer, even with the same schema and attributes', () => {
+    expect(readIdentityFromProof(proofOf(credential({ issuer: { id: 'did:ethr:self-issued' } })), settings)).toEqual({
+      refused: 'NO_MATCHING_CREDENTIAL'
+    });
+  });
+
+  it('refuses a credential from the right issuer under another schema', () => {
+    expect(
+      readIdentityFromProof(proofOf(credential({ '@context': ['https://www.w3.org/2018/credentials/v1'] })), settings)
+    ).toEqual({ refused: 'NO_MATCHING_CREDENTIAL' });
+  });
+
+  it('refuses a passport or work permit: ADR-001 anchors citizens only', () => {
+    for (const idType of ['Passport', 'WorkPermit', undefined]) {
+      expect(readIdentityFromProof(proofOf(credential({}, { 'ID Type': idType })), settings)).toEqual({
+        refused: 'NOT_CITIZENSHIP_ID'
+      });
+    }
+  });
+
+  it('finds the Foundational ID among other credentials, and refuses an empty or malformed answer', () => {
+    const other = credential({ issuer: 'did:ethr:someone-else' });
+    expect(readIdentityFromProof(proofOf(other, credential()), settings)).toMatchObject({ cid: '11512345678' });
+    for (const proof of [
+      undefined,
+      null,
+      {},
+      { presentation: {} },
+      proofOf(),
+      proofOf(credential({ credentialSubject: null }))
+    ]) {
+      expect(readIdentityFromProof(proof, settings)).toEqual({ refused: 'NO_MATCHING_CREDENTIAL' });
+    }
+  });
+});
