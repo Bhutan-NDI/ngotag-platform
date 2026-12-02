@@ -14,7 +14,10 @@ import {
   MaxLength,
   Min
 } from 'class-validator';
-import { toNumber } from '@credebl/common/cast.helper';
+
+/** A query number: absent stays absent; anything else must be a whole number, or the request is refused. */
+const strictNumber = ({ value }: { value: unknown }): number | undefined =>
+  undefined === value || null === value || '' === value ? undefined : Number(value);
 
 const INVITATION_STATUSES = [
   'PENDING_APPROVAL',
@@ -124,16 +127,17 @@ export class ListPlatformOrganisationInvitationsQueryDto {
   @IsIn(['ORGANISATION', 'PLATFORM_ADMIN'])
   kind?: 'ORGANISATION' | 'PLATFORM_ADMIN';
 
-  @ApiPropertyOptional({ default: 1 })
+  @ApiPropertyOptional({ default: 1, maximum: 10000 })
   @IsOptional()
-  @Transform(({ value }) => toNumber(value))
+  @Transform(strictNumber)
   @IsInt()
   @Min(1)
+  @Max(10000)
   pageNumber?: number;
 
   @ApiPropertyOptional({ default: 20, maximum: 100 })
   @IsOptional()
-  @Transform(({ value }) => toNumber(value))
+  @Transform(strictNumber)
   @IsInt()
   @Min(1)
   @Max(100)

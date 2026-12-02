@@ -56,6 +56,8 @@ export const EXPIRY_BATCH = 200;
 /** The Platform Admins' list (proposed addition to §7.2): default and largest page. */
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
+/** Far beyond any real list; keeps `skip` within what the database query accepts. */
+const MAX_PAGE_NUMBER = 10_000;
 const MAX_REASON = 2000;
 
 const MAX_ORG_NAME = 500;
@@ -132,12 +134,12 @@ function optionalOneOf<T extends string>(raw: unknown, allowed: readonly T[]): T
   return raw as T;
 }
 
-function positiveWholeNumber(raw: unknown, fallback: number): number {
+function positiveWholeNumber(raw: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
   if (null === raw || raw === undefined || '' === raw) {
     return fallback;
   }
   const value = Number(raw);
-  if (!Number.isInteger(value) || 1 > value) {
+  if (!Number.isInteger(value) || 1 > value || value > max) {
     throw invitationError(InvitationErrorCode.INVALID_REQUEST);
   }
   return value;
@@ -415,7 +417,7 @@ export class OrganisationInvitationsService {
   async listForPlatform(actor: InvitationActor, query: PlatformInvitationQuery): Promise<PlatformInvitationPage> {
     const status = optionalOneOf(query?.status, Object.values(InvitationStatus));
     const kind = optionalOneOf(query?.kind, Object.values(InvitationKind));
-    const pageNumber = positiveWholeNumber(query?.pageNumber, 1);
+    const pageNumber = positiveWholeNumber(query?.pageNumber, 1, MAX_PAGE_NUMBER);
     const pageSize = Math.min(positiveWholeNumber(query?.pageSize, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
 
     const isRoot = this.rootPolicy.isRootAccount(actor);
@@ -438,6 +440,7 @@ export class OrganisationInvitationsService {
   /**
    * Sends the same invitation email again: same link, same expiry (E8 "resend the same link"). Only the
    * inviter, while the invitation is PENDING. The root account may resend its own (FLOW-ONB-02 v0.6).
+   * `lastSentAt` records the attempt, as create and approve do; whether the email went is `delivered`.
    * It grants nothing, so P9 does not apply (ADR-001: anchoring only where authority is granted).
    */
   async resend(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {

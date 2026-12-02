@@ -139,7 +139,8 @@ export class OrganisationInvitationsController {
   @ApiOperation({
     summary: 'Send the invitation email again (the inviter only, while PENDING)',
     description:
-      'Same link and expiry. `delivered: false` if the email could not be sent (E8). Proposed addition to §7.2.'
+      'Same link and expiry. `delivered: false` if the email could not be sent (E8); `lastSentAt` records the attempt, ' +
+      'so show `delivered`. Proposed addition to §7.2.'
   })
   async resend(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
     const data = await this.invitations.resend(reqUser.id, id);

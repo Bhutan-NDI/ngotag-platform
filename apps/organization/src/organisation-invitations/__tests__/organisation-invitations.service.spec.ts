@@ -670,6 +670,13 @@ describe('OrganisationInvitationsService', () => {
       expect(page2.items.map((i) => i.id)).toEqual([a1.id]);
     });
 
+    it('accepts page 10,000, the highest, and returns an empty page past the end', async () => {
+      expect(await ctx.service.listForPlatform(pema, { pageNumber: 10_000 })).toMatchObject({
+        pageNumber: 10_000,
+        items: []
+      });
+    });
+
     it('caps the page size at 100', async () => {
       expect((await ctx.service.listForPlatform(pema, { pageSize: 500 })).pageSize).toBe(100);
     });
@@ -691,12 +698,15 @@ describe('OrganisationInvitationsService', () => {
       expect(await codeOf(ctx.service.listForPlatform(someone, {}))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
     });
 
-    it.each([[{ status: 'LIVE' }], [{ kind: 'MEMBER' }], [{ pageNumber: 0 }], [{ pageSize: 'ten' }]])(
-      'refuses an invalid filter %p (INVALID_REQUEST)',
-      async (query) => {
-        expect(await codeOf(ctx.service.listForPlatform(pema, query))).toBe(InvitationErrorCode.INVALID_REQUEST);
-      }
-    );
+    it.each([
+      [{ status: 'LIVE' }],
+      [{ kind: 'MEMBER' }],
+      [{ pageNumber: 0 }],
+      [{ pageSize: 'ten' }],
+      [{ pageNumber: 10_001 }]
+    ])('refuses an invalid filter %p (INVALID_REQUEST)', async (query) => {
+      expect(await codeOf(ctx.service.listForPlatform(pema, query))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
   });
 
   describe('resend (proposed §7.2 addition)', () => {
