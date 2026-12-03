@@ -269,6 +269,15 @@
         "tsConfigPath": "apps/user/tsconfig.app.json"
       }
     },
+    "audit-chain": {
+      "type": "library",
+      "root": "libs/audit-chain",
+      "entryFile": "index",
+      "sourceRoot": "libs/audit-chain/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/audit-chain/tsconfig.lib.json"
+      }
+    },
     "user-activity": {
       "type": "library",
       "root": "libs/user-activity",
