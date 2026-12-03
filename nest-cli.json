@@ -143,6 +143,15 @@
         "tsConfigPath": "apps/ledger/tsconfig.app.json"
       }
     },
+    "identity-anchor": {
+      "type": "library",
+      "root": "libs/identity-anchor",
+      "entryFile": "index",
+      "sourceRoot": "libs/identity-anchor/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/identity-anchor/tsconfig.lib.json"
+      }
+    },
     "logger": {
       "type": "library",
       "root": "libs/logger",
