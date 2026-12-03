@@ -857,6 +857,27 @@ describe('OrganisationInvitationsService', () => {
       ctx.notifier.inviterTold.mockClear();
     });
 
+    it('while the root account is unknown, list, resend and revoke refuse, even for root, and nothing changes', async () => {
+      ctx.notifier.invitationSent.mockClear();
+      ctx.rootKnown.value = false;
+
+      // Unrecognised, root would act as an ordinary admin: revoke a sent invitation it didn't issue (against
+      // S9), see every invitation, and never be logged as a root-account use (Dev's review of #159).
+      for (const act of [
+        (): Promise<unknown> => ctx.service.revoke(ctx.root, sent.id, 'Not needed'),
+        (): Promise<unknown> => ctx.service.listForPlatform(ctx.root, {}),
+        (): Promise<unknown> => ctx.service.resend(dorji, sent.id),
+        (): Promise<unknown> => ctx.service.revoke(dorji, waiting.id, undefined)
+      ]) {
+        expect(await codeOf(act())).toBe(InvitationErrorCode.UNAVAILABLE);
+      }
+
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
+      expect(ctx.store.rows.get(waiting.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(ctx.logs.filter((l) => l.includes('[security] ROOT_ACCOUNT_UNKNOWN'))).toHaveLength(4);
+    });
+
     it('the inviter revokes one awaiting approval: REVOKED with the reason, recorded, nobody emailed', async () => {
       const revoked = await ctx.service.revoke(dorji, waiting.id, '  Wrong address  ');
 

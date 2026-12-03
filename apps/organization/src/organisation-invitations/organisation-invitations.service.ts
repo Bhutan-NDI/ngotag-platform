@@ -421,6 +421,8 @@ export class OrganisationInvitationsService {
     const kind = optionalOneOf(query?.kind, Object.values(InvitationKind));
     const pageNumber = positiveWholeNumber(query?.pageNumber, 1, MAX_PAGE_NUMBER);
     const pageSize = Math.min(positiveWholeNumber(query?.pageSize, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
+    // The root account sees only what it issued (S9), so this needs root recognised.
+    this.assertRootAccountKnown(actor, 'list');
 
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (isRoot) {
@@ -446,6 +448,7 @@ export class OrganisationInvitationsService {
    * It grants nothing, so P9 does not apply (ADR-001: anchoring only where authority is granted).
    */
   async resend(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
+    this.assertRootAccountKnown(actor, 'resend');
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (!isRoot) {
       await this.assertPlatformAdmin(actor, 'resend');
@@ -487,6 +490,8 @@ export class OrganisationInvitationsService {
    */
   async revoke(actor: InvitationActor, invitationId: string, reason: unknown): Promise<OrganisationInvitation> {
     const revokeReason = optionalText(reason, MAX_REASON);
+    // Unrecognised, root would revoke as an ordinary admin: any sent invitation, unlogged (against S9).
+    this.assertRootAccountKnown(actor, 'revoke');
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (!isRoot) {
       await this.assertPlatformAdmin(actor, 'revoke');
