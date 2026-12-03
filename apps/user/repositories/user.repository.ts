@@ -19,7 +19,6 @@ import {
   IUserDeletedActivity,
   IUserInformation,
   IUsersProfile,
-  IVerifyUserEmail,
   PlatformSettings,
   UpdateUserProfile,
   UserKeycloakId,
@@ -40,6 +39,12 @@ import {
 import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
 
 import { PrismaService } from '@credebl/prisma-service';
+import {
+  IIssuedSetPasswordToken,
+  ISetPasswordLinkContext,
+  ISetPasswordTokenRecord,
+  hashSetPasswordToken
+} from '../src/set-password-token/set-password-token';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { RpcException } from '@nestjs/microservices';
 
@@ -49,6 +54,27 @@ interface UserQueryOptions {
   username?: string;
   // Add more properties if needed for other unique identifier fields
 }
+
+/** One citizen's anchor under one key version, hex-encoded as the key provider returns it. */
+export interface IdentityAnchorValue {
+  anchor: string;
+  keyVersion: string;
+}
+
+export type AnchorIdentityOutcome =
+  | { outcome: 'ANCHORED' }
+  /** This account already holds this citizen's anchor, under `keyVersion`. */
+  | { outcome: 'ALREADY_ANCHORED'; keyVersion: string }
+  /** Other accounts hold this citizen's anchor. */
+  | { outcome: 'IN_USE'; holderIds: string[] }
+  /** This account holds an anchor that isn't this citizen's under any active key (`keyVersion` is the stored one). */
+  | { outcome: 'ANCHORED_TO_ANOTHER'; keyVersion: string }
+  | { outcome: 'ACCOUNT_NOT_FOUND' };
+
+/** Serialises every anchor write, so a check and its insert never interleave with another. */
+const IDENTITY_ANCHOR_LOCK_KEY = 'user_identity_anchor:write';
+
+const anchorBytes = (hex: string): Buffer => Buffer.from(hex, 'hex');
 
 @Injectable()
 export class UserRepository {
@@ -77,11 +103,7 @@ export class UserRepository {
    * @param userEmailVerification
    * @returns user's email
    */
-  async createUser(
-    userEmailVerification: ISendVerificationEmail,
-    verifyCode: string,
-    isEmailVerified = false
-  ): Promise<user> {
+  async createUser(userEmailVerification: ISendVerificationEmail, verifyCode: string): Promise<user> {
     try {
       const saveResponse = await this.prisma.user.upsert({
         where: {
@@ -93,10 +115,7 @@ export class UserRepository {
           verificationCode: verifyCode.toString(),
           clientId: userEmailVerification.clientId,
           clientSecret: userEmailVerification.clientSecret,
-          publicProfile: true,
-          // Invited users prove email ownership via their invitation link, so they are
-          // created already verified in a single write (no separate verifyUser call).
-          isEmailVerified
+          publicProfile: true
         },
         update: {
           verificationCode: verifyCode.toString()
@@ -106,6 +125,128 @@ export class UserRepository {
       return saveResponse;
     } catch (error) {
       this.logger.error(`In Create User Repository: ${JSON.stringify(error)}`);
+      throw error;
+    }
+  }
+
+  /** Left unverified: the emailed token, not the invitation link, is what proves the inbox. */
+  async createInvitedUserWithSetPasswordToken(
+    userEmailVerification: ISendVerificationEmail,
+    verifyCode: string,
+    issued: IIssuedSetPasswordToken,
+    linkContext: ISetPasswordLinkContext
+  ): Promise<user> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const createdUser = await tx.user.create({
+          data: {
+            username: userEmailVerification.username,
+            email: userEmailVerification.email,
+            verificationCode: verifyCode.toString(),
+            clientId: userEmailVerification.clientId,
+            clientSecret: userEmailVerification.clientSecret,
+            publicProfile: true
+          }
+        });
+        await tx.user_set_password_token.create({
+          data: {
+            userId: createdUser.id,
+            tokenHash: issued.tokenHash,
+            expiresAt: issued.expiresAt,
+            linkContext
+          }
+        });
+        return createdUser;
+      });
+    } catch (error) {
+      this.logger.error(`Error in createInvitedUserWithSetPasswordToken: ${error.code ?? error.name}`);
+      // A simultaneous request for the same address got there first; answer as the pre-check would have.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
+        throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+      }
+      throw error;
+    }
+  }
+
+  /** One transaction, so a verified email never ends up without a token to finish sign-up with. */
+  async verifyUserAndIssueSetPasswordToken(email: string, issued: IIssuedSetPasswordToken): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        // Conditional so that of two simultaneous verifications only the first issues a token.
+        const { count } = await tx.user.updateMany({
+          where: { email, isEmailVerified: false },
+          data: { isEmailVerified: true }
+        });
+        if (0 === count) {
+          throw new ConflictException(ResponseMessages.user.error.verifiedEmail);
+        }
+        const verifiedUser = await tx.user.findUniqueOrThrow({ where: { email }, select: { id: true } });
+        await tx.user_set_password_token.upsert({
+          where: { userId: verifiedUser.id },
+          create: { userId: verifiedUser.id, tokenHash: issued.tokenHash, expiresAt: issued.expiresAt },
+          update: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, createDateTime: new Date() }
+        });
+      });
+    } catch (error) {
+      this.logger.error(`Error in verifyUserAndIssueSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** Overwriting the hash invalidates the previous link; the link context is kept. */
+  async replaceSetPasswordToken(userId: string, issued: IIssuedSetPasswordToken): Promise<void> {
+    try {
+      await this.prisma.user_set_password_token.update({
+        where: { userId },
+        data: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, createDateTime: new Date() }
+      });
+    } catch (error) {
+      this.logger.error(`Error in replaceSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** Takes the raw token and hashes it here, so no caller can query with an unhashed value. */
+  async findSetPasswordToken(rawToken: string): Promise<ISetPasswordTokenRecord | null> {
+    if (!rawToken) {
+      return null;
+    }
+    try {
+      const record = await this.prisma.user_set_password_token.findUnique({
+        where: { tokenHash: hashSetPasswordToken(rawToken) },
+        select: {
+          userId: true,
+          expiresAt: true,
+          linkContext: true,
+          user: { select: { email: true, keycloakUserId: true, supabaseUserId: true } }
+        }
+      });
+      return record ? { ...record, linkContext: (record.linkContext ?? {}) as ISetPasswordLinkContext } : null;
+    } catch (error) {
+      this.logger.error(`Error in findSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** Links the Keycloak user, marks the email verified and spends the token in one write, so a failure leaves the token usable. */
+  async completeSignupWithSetPasswordToken(userId: string, keycloakUserId: string): Promise<void> {
+    try {
+      await this.prisma.$transaction([
+        this.prisma.user.update({ where: { id: userId }, data: { keycloakUserId, isEmailVerified: true } }),
+        this.prisma.user_set_password_token.deleteMany({ where: { userId } })
+      ]);
+    } catch (error) {
+      this.logger.error(`Error in completeSignupWithSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** Undoes an invited user created moments ago whose set-password email could not be sent. */
+  async deleteUnfinishedInvitedUser(userId: string): Promise<void> {
+    try {
+      await this.prisma.user.deleteMany({ where: { id: userId, keycloakUserId: null, isEmailVerified: false } });
+    } catch (error) {
+      this.logger.error(`Error in deleteUnfinishedInvitedUser: ${error.code ?? error.name}`);
       throw error;
     }
   }
@@ -770,23 +911,6 @@ export class UserRepository {
     }
   }
 
-  async verifyUser(email: string): Promise<IVerifyUserEmail> {
-    try {
-      const updateUserDetails = await this.prisma.user.update({
-        where: {
-          email
-        },
-        data: {
-          isEmailVerified: true
-        }
-      });
-      return updateUserDetails;
-    } catch (error) {
-      this.logger.error(`Error in update isEmailVerified: ${error.message} `);
-      throw error;
-    }
-  }
-
   /**
    *
    * @param userInfo
@@ -1229,5 +1353,97 @@ export class UserRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * Anchors an account to one citizen (ADR-001 Decisions 2, 3), in one transaction behind an advisory lock,
+   * so the uniqueness check across every active key version and the insert can't interleave with another
+   * anchoring (Tech Lead, 2 Dec). `candidates` is this citizen's anchor under each active key version, the
+   * current one included; `current` is what is stored.
+   *
+   * Never logs the anchors: they are linkable identifiers (ADR-001 Decision 6).
+   */
+  async anchorIdentity(
+    userId: string,
+    candidates: IdentityAnchorValue[],
+    current: IdentityAnchorValue,
+    verifiedName: string
+  ): Promise<AnchorIdentityOutcome> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
+
+        const account = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!account) {
+          return { outcome: 'ACCOUNT_NOT_FOUND' } as const;
+        }
+        const holders = await tx.user_identity_anchor.findMany({
+          where: { OR: candidates.map((c) => ({ keyVersion: c.keyVersion, anchor: anchorBytes(c.anchor) })) },
+          select: { userId: true, keyVersion: true }
+        });
+        const others = holders.filter((holder) => holder.userId !== userId).map((holder) => holder.userId);
+        if (others.length) {
+          return { outcome: 'IN_USE', holderIds: others } as const;
+        }
+        const own = holders.find((holder) => holder.userId === userId);
+        if (own) {
+          return { outcome: 'ALREADY_ANCHORED', keyVersion: own.keyVersion } as const;
+        }
+        const existing = await tx.user_identity_anchor.findUnique({ where: { userId }, select: { keyVersion: true } });
+        if (existing) {
+          return { outcome: 'ANCHORED_TO_ANOTHER', keyVersion: existing.keyVersion } as const;
+        }
+        await tx.user_identity_anchor.create({
+          data: { userId, anchor: anchorBytes(current.anchor), keyVersion: current.keyVersion, verifiedName }
+        });
+        return { outcome: 'ANCHORED' } as const;
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('anchorIdentity', error);
+    }
+  }
+
+  /**
+   * Moves an account's anchor to the current key when it was computed under a previous one
+   * (ADR-001 *Locked in*): only while the account still holds `from`, so a concurrent change is never
+   * overwritten. Without this no account leaves an old key, and that key can never be retired.
+   * @returns true if the anchor was moved
+   */
+  async moveIdentityAnchorToKey(userId: string, from: IdentityAnchorValue, to: IdentityAnchorValue): Promise<boolean> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
+        const { count } = await tx.user_identity_anchor.updateMany({
+          where: { userId, keyVersion: from.keyVersion, anchor: anchorBytes(from.anchor) },
+          data: { keyVersion: to.keyVersion, anchor: anchorBytes(to.anchor) }
+        });
+        return 1 === count;
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('moveIdentityAnchorToKey', error);
+    }
+  }
+
+  /** The account's confirmed identity, without the anchor: when and under which key, and the verified name. */
+  async findConfirmedIdentity(
+    userId: string
+  ): Promise<{ keyVersion: string; verifiedName: string; anchoredAt: Date } | null> {
+    try {
+      return await this.prisma.user_identity_anchor.findUnique({
+        where: { userId },
+        select: { keyVersion: true, verifiedName: true, anchoredAt: true }
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('findConfirmedIdentity', error);
+    }
+  }
+
+  /**
+   * Every anchor method fails the same way: the error code is logged, never the message (a driver error's
+   * message can include the statement's parameters, the anchor among them), and a generic error is thrown.
+   */
+  private identityAnchorFailure(method: string, error: { code?: string }): InternalServerErrorException {
+    this.logger.error(`Error in ${method}: ${error?.code ?? 'unknown error'}`);
+    return new InternalServerErrorException('Could not read or save the confirmed identity');
   }
 }
