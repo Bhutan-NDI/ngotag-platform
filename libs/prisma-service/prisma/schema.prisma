@@ -33,6 +33,7 @@ model user {
   userDevices            user_devices[]
   userOrgRoles           user_org_roles[]
   token                  token[]
+  setPasswordToken       user_set_password_token?
   user_role_mapping      user_role_mapping[]
   cloud_wallet_user_info cloud_wallet_user_info[]
   accounts               account[]
@@ -81,6 +82,17 @@ model token {
   user      user     @relation(fields: [userId], references: [id])
   createdAt DateTime @default(now())
   expiresAt DateTime
+}
+
+// Required by /auth/signup so a verified email alone can't be used to set someone's password; hash only.
+model user_set_password_token {
+  id             String   @id @default(uuid()) @db.Uuid
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+  userId         String   @unique @db.Uuid
+  tokenHash      String   @unique @db.VarChar(64)
+  expiresAt      DateTime @db.Timestamptz(6)
+  linkContext    Json?
+  user           user     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model user_activity {
