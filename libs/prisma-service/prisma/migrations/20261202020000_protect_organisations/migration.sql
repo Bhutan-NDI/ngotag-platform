@@ -6,11 +6,24 @@ UPDATE "organisation" SET "isProtected" = true WHERE "name" = 'Platform-admin';
 -- The platform finds its admin organisation by this exact name (CommonConstants.PLATFORM_ADMIN_ORG), so only one may exist.
 CREATE UNIQUE INDEX "organisation_one_platform_admin_unique" ON "organisation" ("name") WHERE "name" = 'Platform-admin';
 
--- Folds case, spacing, punctuation and the look-alikes 0/o and 1/i/l, so near-copies of a reserved name compare equal.
+-- Folds case, accents, spacing, punctuation, Cyrillic/Greek look-alike letters, look-alike digits and rn/vv/cl, so near-copies of a reserved name compare equal.
+-- Both letter cases are mapped explicitly because lower() leaves non-ASCII letters alone under a C collation.
 CREATE OR REPLACE FUNCTION organisation_name_key(name text)
 RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-    SELECT translate(regexp_replace(lower(name), '[^[:alnum:]]', '', 'g'), '01i', 'oll')
+    SELECT replace(replace(replace(
+        translate(
+            regexp_replace(
+                lower(translate(
+                    normalize(name, NFKD),
+                    'АаВвЕеЗзІіЈјКкМмНнОоРрСсТтУуХхЅѕЬьҮүҺһӀӏԀԁԚԛԜԝпгΑαΒβΕεΖΗΙιΚκΜΝνΟοΡρΤτΥυΧχγωØøĐđŁłıĦħŦŧ',
+                    'aabbee33iijjkkmmhhooppccttyyxxssbbyyhhllddqqwwnraabbeezhiikkmnvooppttyuxxywooddllihhtt'
+                )),
+                '[^[:alnum:]]', '', 'g'
+            ),
+            '0123456789i', 'olzeasbtbgl'
+        ),
+        'rn', 'm'), 'vv', 'w'), 'cl', 'd')
 $$;
 
 CREATE INDEX "organisation_protected_name_key" ON "organisation" (organisation_name_key("name")) WHERE "isProtected";
