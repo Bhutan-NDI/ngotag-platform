@@ -1,10 +1,12 @@
 #!/bin/sh
 # Marks the NDI root account in one environment, since the seed never runs on deployed databases.
-# Usage: mark_ndi_root_account.sh <DATABASE_URL> <ROOT_USER_ID>
+# Usage: mark_ndi_root_account.sh <LIBPQ_URL> <ROOT_USER_ID>
+# psql rejects Prisma-only parameters such as ?schema= or connection_limit, so pass a plain libpq URL.
 set -eu
 
 if [ "$#" -ne 2 ]; then
-  echo "Usage: $0 <DATABASE_URL> <ROOT_USER_ID>" >&2
+  echo "Usage: $0 <LIBPQ_URL> <ROOT_USER_ID>" >&2
+  echo "LIBPQ_URL is a plain postgresql:// URL without Prisma parameters such as ?schema=." >&2
   exit 1
 fi
 

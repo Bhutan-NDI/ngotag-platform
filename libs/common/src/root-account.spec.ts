@@ -1,4 +1,9 @@
-import { NdiRootAccountNotSetError, getNdiRootAccountId, isNdiRootAccount } from './root-account';
+import {
+  NdiRootAccountFlagNotLoadedError,
+  NdiRootAccountNotSetError,
+  getNdiRootAccountId,
+  isNdiRootAccount
+} from './root-account';
 
 function dbWithRoot(root: { id: string } | null): never {
   return { user: { findFirst: jest.fn(async () => root) } } as never;
@@ -10,10 +15,11 @@ describe('isNdiRootAccount', () => {
     expect(isNdiRootAccount({ isRootAccount: false })).toBe(false);
   });
 
-  it('is false when the flag was not loaded', () => {
-    expect(isNdiRootAccount({})).toBe(false);
-    expect(isNdiRootAccount(null)).toBe(false);
-    expect(isNdiRootAccount(undefined)).toBe(false);
+  it('throws when the flag was not loaded', () => {
+    expect(() => isNdiRootAccount({})).toThrow(NdiRootAccountFlagNotLoadedError);
+    expect(() => isNdiRootAccount({ isRootAccount: null })).toThrow(NdiRootAccountFlagNotLoadedError);
+    expect(() => isNdiRootAccount(null as never)).toThrow(NdiRootAccountFlagNotLoadedError);
+    expect(() => isNdiRootAccount(undefined as never)).toThrow(NdiRootAccountFlagNotLoadedError);
   });
 });
 

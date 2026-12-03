@@ -7,9 +7,20 @@ export class NdiRootAccountNotSetError extends Error {
   }
 }
 
-// Reads the database flag, never an email, so every service agrees on which account is root.
-export function isNdiRootAccount(user: { isRootAccount?: boolean | null } | null | undefined): boolean {
-  return true === user?.isRootAccount;
+export class NdiRootAccountFlagNotLoadedError extends Error {
+  constructor() {
+    super('isRootAccount was not selected for this user.');
+    this.name = 'NdiRootAccountFlagNotLoadedError';
+  }
+}
+
+// Throws if the flag wasn't selected; it is false for everyone until root is marked, so root-only rules also need getNdiRootAccountId().
+export function isNdiRootAccount(user: { isRootAccount?: boolean | null }): boolean {
+  const flag = user?.isRootAccount;
+  if ('boolean' !== typeof flag) {
+    throw new NdiRootAccountFlagNotLoadedError();
+  }
+  return flag;
 }
 
 // Throws until an operator marks the root account, so root-only rules refuse instead of treating root as an ordinary admin.

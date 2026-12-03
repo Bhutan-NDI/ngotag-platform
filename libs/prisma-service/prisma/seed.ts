@@ -219,6 +219,12 @@ const createPlatformUser = async (): Promise<void> => {
       platformAdminData.isEmailVerified = true;
     }
 
+    // The one-root index would refuse the seed if a different user is already marked.
+    await prisma.user.updateMany({
+      where: { isRootAccount: true, NOT: { email: platformAdminData.email } },
+      data: { isRootAccount: false }
+    });
+
     const existPlatformAdminUser = await prisma.user.findMany({
       where: {
         email: platformAdminData.email
