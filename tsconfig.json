@@ -104,6 +104,12 @@
       "@credebl/supabase/*": [
         "libs/supabase/src/*"
       ],
+      "@credebl/audit-chain": [
+        "libs/audit-chain/src"
+      ],
+      "@credebl/audit-chain/*": [
+        "libs/audit-chain/src/*"
+      ],
       "@credebl/user-activity": [
         "libs/user-activity/src"
       ],
