@@ -42,6 +42,7 @@ import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler
 import { ResetPasswordDto } from './dtos/reset-password.dto';
 import { ForgotPasswordDto } from './dtos/forgot-password.dto';
 import { ResetTokenPasswordDto } from './dtos/reset-token-password';
+import { SetPasswordLinkDto } from './dtos/set-password-link.dto';
 import { RefreshTokenDto } from './dtos/refresh-token.dto';
 import { getDefaultClient } from '../user/utils';
 import { ClientAliasValidationPipe } from './decorators/user-auth-client';
@@ -102,13 +103,15 @@ export class AuthzController {
   @ApiResponse({ status: HttpStatus.OK, description: 'Success', type: ApiResponseDto })
   @ApiOperation({
     summary: 'Verify user’s email',
-    description: 'Checks if the provided verification code is valid for the given email.'
+    description:
+      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires.'
   })
   async verifyEmail(@Query() query: EmailVerificationDto, @Res() res: Response): Promise<Response> {
-    await this.authzService.verifyEmail(query);
+    const verified = await this.authzService.verifyEmail(query);
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.OK,
-      message: ResponseMessages.user.success.emaiVerified
+      message: ResponseMessages.user.success.emaiVerified,
+      data: verified
     };
 
     return res.status(HttpStatus.OK).json(finalResponse);
@@ -156,15 +159,33 @@ export class AuthzController {
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.CREATED,
       message: ResponseMessages.user.success.sendVerificationCode,
-      // Tell the client whether the account was already verified (invited users are verified
-      // via their invitation link) so the sign-up UI can skip the "check your inbox" step.
-      data: { isEmailVerified: Boolean(createdUser?.isEmailVerified) }
+      // A valid invitation gets a set-password link instead of a verification link; both mean "check your inbox".
+      data: {
+        isEmailVerified: Boolean(createdUser?.isEmailVerified),
+        setPasswordLinkSent: Boolean(userEmailVerification.invitationId)
+      }
+    };
+    return res.status(HttpStatus.CREATED).json(finalResponse);
+  }
+
+  /** Emails a fresh set-password link for an expired token and invalidates the old one. */
+  @Post('/set-password-link')
+  @ApiResponse({ status: HttpStatus.CREATED, description: 'Created', type: ApiResponseDto })
+  @ApiOperation({
+    summary: 'Request a new set-password link',
+    description: 'Emails a fresh set-password link to the address behind an expired or used set-password token.'
+  })
+  async requestSetPasswordLink(@Body() body: SetPasswordLinkDto, @Res() res: Response): Promise<Response> {
+    await this.authzService.requestSetPasswordLink(body.setPasswordToken);
+    const finalResponse: IResponseType = {
+      statusCode: HttpStatus.CREATED,
+      message: ResponseMessages.user.success.setPasswordLinkSent
     };
     return res.status(HttpStatus.CREATED).json(finalResponse);
   }
 
   /**
-   * Registers a new user on the platform.
+   * Registers a new user on the platform. Requires the set-password token.
    *
    * @body AddUserDetailsDto
    * @returns User's registration status and user details
