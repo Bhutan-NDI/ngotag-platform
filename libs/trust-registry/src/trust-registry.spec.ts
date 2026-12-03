@@ -185,7 +185,10 @@ describe('Trust Registry client', () => {
     });
 
     it('fails closed on a 404 for the route itself: a wrong base URL is not "not listed"', async () => {
-      http.gets.push({ status: 404, data: { statusCode: 404, message: 'Cannot GET /organization', error: 'Not Found' } });
+      http.gets.push({
+        status: 404,
+        data: { statusCode: 404, message: 'Cannot GET /organization', error: 'Not Found' }
+      });
       expect(await unavailable(client.hasRegistryRecord(RGOB))).toContain('check TRUST_REGISTRY_URL');
       http.gets.push({ status: 404, data: '<html><body>404 Not Found</body></html>' });
       await unavailable(client.hasRegistryRecord(RGOB));
