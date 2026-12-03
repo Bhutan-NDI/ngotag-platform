@@ -12,7 +12,7 @@ import {
   UnauthorizedException
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
-import { isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
+import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import { IdentityAnchorErrorCode, IdentityAnchoringService } from '../identity-anchor/identity-anchoring.service';
 import {
   IdentityProofSettings,
@@ -131,7 +131,16 @@ export class IdentityConfirmationService {
     if (!account) {
       throw this.error(NotFoundException, IdentityConfirmationErrorCode.ACCOUNT_NOT_FOUND);
     }
-    // ADR-001 Decision 6: never offered to role accounts such as the NDI root account.
+    // ADR-001 Decision 6: never offered to role accounts such as the NDI root account. Without
+    // PLATFORM_ADMIN_EMAIL this service can't recognise root, which could then be anchored and pass P9 on the
+    // invitation actions (Dev's review). Fail closed until the root-account flag replaces the email.
+    if (!isNdiRootAccountConfigured()) {
+      this.logger.error(
+        `[security] ROOT_ACCOUNT_UNKNOWN: PLATFORM_ADMIN_EMAIL is not set in the user service; ` +
+          `Confirm your identity refused for user ${userId}`
+      );
+      throw this.error(ServiceUnavailableException, IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE);
+    }
     if (isNdiRootAccountEmail(account.email)) {
       throw this.error(ForbiddenException, IdentityConfirmationErrorCode.ROLE_ACCOUNT);
     }

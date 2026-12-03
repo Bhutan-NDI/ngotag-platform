@@ -146,9 +146,9 @@ describe('Confirm your identity: reading the answer', () => {
 describe('Confirm your identity: the presenter must be the person the ID was issued to', () => {
   it('accepts the holder presenting their own Foundational ID, also with holder as an object', () => {
     expect(readIdentityFromProof(proofOf(credential()), settings)).toMatchObject({ cid: '11512345678' });
-    expect(
-      readIdentityFromProof(presentedBy({ id: KARMA }, [signedBy(KARMA)], credential()), settings)
-    ).toMatchObject({ cid: '11512345678' });
+    expect(readIdentityFromProof(presentedBy({ id: KARMA }, [signedBy(KARMA)], credential()), settings)).toMatchObject({
+      cid: '11512345678'
+    });
   });
 
   it('refuses a Foundational ID replayed from another wallet', () => {

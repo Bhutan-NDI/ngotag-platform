@@ -276,6 +276,21 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       expect(verification.sendProofRequest).not.toHaveBeenCalled();
     });
 
+    it('refuses everyone with 503 while the root account is unknown, so root can never be anchored', async () => {
+      store.addAccount('root', { email: 'Root@NDI.bt' });
+      process.env.PLATFORM_ADMIN_EMAIL = ' ';
+
+      for (const userId of ['root', 'karma']) {
+        expect(await codeOf(service.start(userId, SESSION, T0))).toEqual({
+          status: 503,
+          code: IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE
+        });
+      }
+      expect(verification.sendProofRequest).not.toHaveBeenCalled();
+      expect(store.requests).toHaveLength(0);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[security] ROOT_ACCOUNT_UNKNOWN'));
+    });
+
     it(`allows ${MAX_STARTS_PER_HOUR} requests an hour per account`, async () => {
       for (let n = 0; MAX_STARTS_PER_HOUR > n; n++) {
         await service.start('karma', SESSION, T0);
