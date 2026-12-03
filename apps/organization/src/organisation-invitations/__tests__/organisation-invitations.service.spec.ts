@@ -426,19 +426,44 @@ describe('OrganisationInvitationsService', () => {
   });
 
   describe('when the service cannot tell who the root account is (PLATFORM_ADMIN_EMAIL unset)', () => {
-    it('refuses to issue and to approve (fail closed), changes nothing, and logs why', async () => {
+    it('refuses to issue, approve, reject or ask (fail closed), changes nothing, and logs why', async () => {
       const pending = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
       ctx.rootKnown.value = false;
 
-      expect(await codeOf(ctx.service.create(dorji, kindA('other.admin@ndi.bt')))).toBe(InvitationErrorCode.UNAVAILABLE);
-      // Unrecognised, the root account would otherwise pass as an ordinary Platform Admin here.
-      expect(await codeOf(ctx.service.approve(ctx.root, pending.id))).toBe(InvitationErrorCode.UNAVAILABLE);
-      expect(await codeOf(ctx.service.approve(pema, pending.id))).toBe(InvitationErrorCode.UNAVAILABLE);
+      expect(await codeOf(ctx.service.create(dorji, kindA('other.admin@ndi.bt')))).toBe(
+        InvitationErrorCode.UNAVAILABLE
+      );
+      // Unrecognised, the root account would otherwise pass as an ordinary Platform Admin here (Dev's probe:
+      // root, given an anchor, rejected a Kind A invitation).
+      ctx.confirmed.add(ctx.root.id);
+      for (const decide of [
+        (): Promise<unknown> => ctx.service.approve(ctx.root, pending.id),
+        (): Promise<unknown> => ctx.service.reject(ctx.root, pending.id, 'Not needed'),
+        (): Promise<unknown> => ctx.service.requestInformation(ctx.root, pending.id, 'Who is this?'),
+        (): Promise<unknown> => ctx.service.approve(pema, pending.id)
+      ]) {
+        expect(await codeOf(decide())).toBe(InvitationErrorCode.UNAVAILABLE);
+      }
 
-      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.store.rows.get(pending.id)).toMatchObject({
+        status: InvitationStatus.PENDING_APPROVAL,
+        infoRequest: null
+      });
       expect(ctx.store.rows.size).toBe(1);
       expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
-      expect(ctx.logs.filter((l) => l.includes('[security] ROOT_ACCOUNT_UNKNOWN'))).toHaveLength(3);
+      expect(ctx.notifier.inviterTold).not.toHaveBeenCalled();
+      expect(ctx.logs.filter((l) => l.includes('[security] ROOT_ACCOUNT_UNKNOWN'))).toHaveLength(5);
+    });
+
+    it('refuses an acceptance too, since the S9 re-check counts named admins', async () => {
+      const pending = (await ctx.service.create(dorji, kindA('invitee@ndi.bt'))).invitation;
+      await ctx.service.approve(pema, pending.id);
+      const invitee = ctx.person('Invitee', { email: 'invitee@ndi.bt' });
+      ctx.rootKnown.value = false;
+
+      expect(await codeOf(ctx.service.accept(invitee, pending.id))).toBe(InvitationErrorCode.UNAVAILABLE);
+      expect(ctx.store.rows.get(pending.id)?.status).toBe(InvitationStatus.PENDING);
+      expect(ctx.store.admins.has(invitee.id)).toBe(false);
     });
   });
 
