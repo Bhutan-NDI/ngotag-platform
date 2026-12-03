@@ -143,6 +143,15 @@
         "tsConfigPath": "apps/ledger/tsconfig.app.json"
       }
     },
+    "identity-anchor": {
+      "type": "library",
+      "root": "libs/identity-anchor",
+      "entryFile": "index",
+      "sourceRoot": "libs/identity-anchor/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/identity-anchor/tsconfig.lib.json"
+      }
+    },
     "logger": {
       "type": "library",
       "root": "libs/logger",
@@ -258,6 +267,15 @@
       "sourceRoot": "apps/user/src",
       "compilerOptions": {
         "tsConfigPath": "apps/user/tsconfig.app.json"
+      }
+    },
+    "audit-chain": {
+      "type": "library",
+      "root": "libs/audit-chain",
+      "entryFile": "index",
+      "sourceRoot": "libs/audit-chain/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/audit-chain/tsconfig.lib.json"
       }
     },
     "user-activity": {
