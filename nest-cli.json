@@ -143,6 +143,15 @@
         "tsConfigPath": "apps/ledger/tsconfig.app.json"
       }
     },
+    "identity-anchor": {
+      "type": "library",
+      "root": "libs/identity-anchor",
+      "entryFile": "index",
+      "sourceRoot": "libs/identity-anchor/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/identity-anchor/tsconfig.lib.json"
+      }
+    },
     "logger": {
       "type": "library",
       "root": "libs/logger",
@@ -357,6 +366,15 @@
       "sourceRoot": "libs/storage/src",
       "compilerOptions": {
         "tsConfigPath": "libs/storage/tsconfig.lib.json"
+      }
+    },
+    "trust-registry": {
+      "type": "library",
+      "root": "libs/trust-registry",
+      "entryFile": "index",
+      "sourceRoot": "libs/trust-registry/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/trust-registry/tsconfig.lib.json"
       }
     },
     "marketplace": {

@@ -3,6 +3,7 @@ import { ClientsModule, Transport } from '@nestjs/microservices';
 import { ConfigModule } from '@nestjs/config';
 import { HttpModule } from '@nestjs/axios';
 import { Module } from '@nestjs/common';
+import { IdentityConfirmationController } from './identity-confirmation.controller';
 import { UserController } from './user.controller';
 import { UserService } from './user.service';
 import { getNatsOptions } from '@credebl/common/nats.config';
@@ -25,7 +26,7 @@ import { NATSClient } from '@credebl/common/NATSClient';
       }
     ])
   ],
-  controllers: [UserController],
+  controllers: [UserController, IdentityConfirmationController],
   providers: [UserService, CommonService, NATSClient]
 })
 export class UserModule {}
