@@ -2,12 +2,20 @@
  * The audit chain against a real, migrated PostgreSQL database.
  *
  * Skipped unless AUDIT_CHAIN_TEST_DB_URL is set. Every test uses its own principal, because the table is add-only and
- * cannot be cleaned. Point it only at a throwaway database, e.g.:
+ * cannot be cleaned. Point it only at a throwaway database.
+ *
+ * The tamper tests need a connection that can disable the triggers, so they are skipped unless
+ * AUDIT_CHAIN_TEST_OWNER_DB_URL is also set. With one role that owns the table, set both to the same URL:
  *   docker run -d --rm --name audit-db -e POSTGRES_PASSWORD=check -e POSTGRES_DB=platform \
  *     -p 127.0.0.1:55432:5432 postgres:16-alpine
  *   DATABASE_URL=postgresql://postgres:check@127.0.0.1:55432/platform \
  *     POOL_DATABASE_URL=$DATABASE_URL npx prisma migrate deploy --schema libs/prisma-service/prisma/schema.prisma
- *   AUDIT_CHAIN_TEST_DB_URL=$DATABASE_URL npx jest --runInBand libs/audit-chain
+ *   AUDIT_CHAIN_TEST_DB_URL=$DATABASE_URL AUDIT_CHAIN_TEST_OWNER_DB_URL=$DATABASE_URL npx jest --runInBand libs/audit-chain
+ *
+ * With the locked-down setup (a NOLOGIN role owns audit_event and the app has SELECT and INSERT only), point
+ * AUDIT_CHAIN_TEST_DB_URL at the app role and AUDIT_CHAIN_TEST_OWNER_DB_URL at a role that can disable the triggers,
+ * such as a superuser. The UPDATE, DELETE and TRUNCATE refusals then fail with "permission denied" before the trigger
+ * runs, and the tests accept either error.
  */
 import { AuditEntry } from '../audit-chain.types';
 import { GENESIS_HASH } from '../canonical';
@@ -16,9 +24,12 @@ import { append, verifyChain } from '../audit-chain';
 import { randomUUID } from 'crypto';
 
 const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
+const ownerUrl = process.env.AUDIT_CHAIN_TEST_OWNER_DB_URL;
+const tamperIt = ownerUrl ? it : it.skip;
 
 (url ? describe : describe.skip)('audit chain — PostgreSQL', () => {
   let prisma: PrismaClient;
+  let owner: PrismaClient;
   const actorId = randomUUID();
 
   const entry = (principalId: string, extra: Partial<AuditEntry> = {}): AuditEntry => ({
@@ -43,11 +54,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
   };
 
   const withoutTrigger = async (work: () => Promise<void>): Promise<void> => {
-    await prisma.$executeRawUnsafe('ALTER TABLE "audit_event" DISABLE TRIGGER "audit_event_no_update_delete"');
+    await owner.$executeRawUnsafe('ALTER TABLE "audit_event" DISABLE TRIGGER "audit_event_no_update_delete"');
     try {
       await work();
     } finally {
-      await prisma.$executeRawUnsafe('ALTER TABLE "audit_event" ENABLE TRIGGER "audit_event_no_update_delete"');
+      await owner.$executeRawUnsafe('ALTER TABLE "audit_event" ENABLE TRIGGER "audit_event_no_update_delete"');
     }
   };
 
@@ -59,10 +70,14 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
     prisma = new PrismaClient({
       datasources: { db: { url: `${url}${url.includes('?') ? '&' : '?'}connection_limit=30` } }
     });
+    owner = ownerUrl ? new PrismaClient({ datasources: { db: { url: ownerUrl } } }) : prisma;
   });
 
   afterAll(async () => {
     await prisma.$disconnect();
+    if (owner !== prisma) {
+      await owner.$disconnect();
+    }
   });
 
   it('chains rows from a fixed genesis, and the chain verifies', async () => {
@@ -150,7 +165,7 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
       const principal = randomUUID();
       await seed(principal, 2);
 
-      await expect(prisma.$executeRawUnsafe(sql, principal)).rejects.toThrow('add-only');
+      await expect(prisma.$executeRawUnsafe(sql, principal)).rejects.toThrow(/add-only|permission denied/);
       expect(await rows(principal)).toHaveLength(2);
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toMatchObject({ ok: true, rows: 2 });
     });
@@ -166,11 +181,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
   });
 
   describe('tampering is detected', () => {
-    it('an edited row', async () => {
+    tamperIt('an edited row', async () => {
       const principal = randomUUID();
       await seed(principal, 5);
       await withoutTrigger(async () => {
-        await prisma.$executeRaw`UPDATE "audit_event" SET "action" = 'FORGED_ACTION' WHERE "principalId" = ${principal}::uuid AND "seq" = 3`;
+        await owner.$executeRaw`UPDATE "audit_event" SET "action" = 'FORGED_ACTION' WHERE "principalId" = ${principal}::uuid AND "seq" = 3`;
       });
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toEqual({
         ok: false,
@@ -179,11 +194,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
       });
     });
 
-    it('an edited detail, even when only a nested value changes', async () => {
+    tamperIt('an edited detail, even when only a nested value changes', async () => {
       const principal = randomUUID();
       await seed(principal, 3);
       await withoutTrigger(async () => {
-        await prisma.$executeRaw`UPDATE "audit_event" SET "detail" = jsonb_set("detail", '{nested,b}', '3') WHERE "principalId" = ${principal}::uuid AND "seq" = 2`;
+        await owner.$executeRaw`UPDATE "audit_event" SET "detail" = jsonb_set("detail", '{nested,b}', '3') WHERE "principalId" = ${principal}::uuid AND "seq" = 2`;
       });
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toEqual({
         ok: false,
@@ -192,11 +207,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
       });
     });
 
-    it('a deleted row in the middle', async () => {
+    tamperIt('a deleted row in the middle', async () => {
       const principal = randomUUID();
       await seed(principal, 5);
       await withoutTrigger(async () => {
-        await prisma.$executeRaw`DELETE FROM "audit_event" WHERE "principalId" = ${principal}::uuid AND "seq" = 2`;
+        await owner.$executeRaw`DELETE FROM "audit_event" WHERE "principalId" = ${principal}::uuid AND "seq" = 2`;
       });
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toEqual({
         ok: false,
@@ -205,11 +220,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
       });
     });
 
-    it('a relinked row', async () => {
+    tamperIt('a relinked row', async () => {
       const principal = randomUUID();
       await seed(principal, 5);
       await withoutTrigger(async () => {
-        await prisma.$executeRaw`UPDATE "audit_event" SET "prevHash" = ${'f'.repeat(64)} WHERE "principalId" = ${principal}::uuid AND "seq" = 4`;
+        await owner.$executeRaw`UPDATE "audit_event" SET "prevHash" = ${'f'.repeat(64)} WHERE "principalId" = ${principal}::uuid AND "seq" = 4`;
       });
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toEqual({
         ok: false,
@@ -218,11 +233,11 @@ const url = process.env.AUDIT_CHAIN_TEST_DB_URL;
       });
     });
 
-    it('a deleted last row is not detected without an external checkpoint', async () => {
+    tamperIt('a deleted last row is not detected without an external checkpoint', async () => {
       const principal = randomUUID();
       await seed(principal, 3);
       await withoutTrigger(async () => {
-        await prisma.$executeRaw`DELETE FROM "audit_event" WHERE "principalId" = ${principal}::uuid AND "seq" = 3`;
+        await owner.$executeRaw`DELETE FROM "audit_event" WHERE "principalId" = ${principal}::uuid AND "seq" = 3`;
       });
       expect(await verifyChain(prisma, 'ORGANISATION', principal)).toMatchObject({ ok: true, rows: 2 });
     });
