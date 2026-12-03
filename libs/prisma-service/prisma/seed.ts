@@ -279,11 +279,14 @@ const createPlatformOrganization = async (): Promise<void> => {
 
     if (0 === existPlatformAdminUser.length) {
       const platformOrganization = await prisma.organisation.create({
-        data: platformAdminOrganizationData
+        data: { ...platformAdminOrganizationData, isProtected: true }
       });
 
       logger.log(platformOrganization);
     } else {
+      if (!existPlatformAdminUser[0].isProtected) {
+        await prisma.organisation.update({ where: { id: existPlatformAdminUser[0].id }, data: { isProtected: true } });
+      }
       logger.log('Already seeding in organization');
     }
   } catch (error) {

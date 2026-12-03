@@ -152,6 +152,8 @@ model organisation {
   clientSecret          String?                 @db.VarChar(500)
   registrationNumber    String?                 @db.VarChar(100)
   appLaunchDetails      Json?
+  // Set by migration or bootstrap only; database triggers refuse renaming, deleting or unprotecting, and reserve the name.
+  isProtected           Boolean                 @default(false)
   countryId             Int?
   countries             countries?              @relation(fields: [countryId], references: [id])
   stateId               Int?

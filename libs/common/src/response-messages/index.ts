@@ -108,6 +108,9 @@ export const ResponseMessages = {
     },
     error: {
       exists: 'An organization name is already exist',
+      protectedOrgRename: 'This organization is protected and cannot be renamed',
+      protectedOrgDelete: 'This organization is protected and cannot be deleted',
+      reservedOrgName: 'This organization name is reserved',
       orgProfileNotFound: 'Organization public profile not found',
       orgSlugIsRequired: 'orgSlug is required',
       invitationIdIsRequired: 'Invitation Id is required',
