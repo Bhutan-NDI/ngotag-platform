@@ -210,12 +210,20 @@ const createPlatformUser = async (): Promise<void> => {
 
     platformAdminData.email = process.env.PLATFORM_ADMIN_EMAIL;
     platformAdminData.username = process.env.PLATFORM_ADMIN_EMAIL;
+    // The seed runs only on local databases; deployed environments mark the root account by user ID.
+    platformAdminData.isRootAccount = true;
     const encryptedPlatformAdminPassword = getEncryptedPlatformAdminPassword();
 
     if (encryptedPlatformAdminPassword) {
       platformAdminData.password = encryptedPlatformAdminPassword;
       platformAdminData.isEmailVerified = true;
     }
+
+    // The one-root index would refuse the seed if a different user is already marked.
+    await prisma.user.updateMany({
+      where: { isRootAccount: true, NOT: { email: platformAdminData.email } },
+      data: { isRootAccount: false }
+    });
 
     const existPlatformAdminUser = await prisma.user.findMany({
       where: {
@@ -233,6 +241,10 @@ const createPlatformUser = async (): Promise<void> => {
       logger.log(platformUser);
     } else {
       platformUserId = existPlatformAdminUser[0].id;
+
+      if (!existPlatformAdminUser[0].isRootAccount) {
+        await prisma.user.update({ where: { id: platformUserId }, data: { isRootAccount: true } });
+      }
 
       if (encryptedPlatformAdminPassword) {
         await prisma.user.update({
@@ -267,11 +279,14 @@ const createPlatformOrganization = async (): Promise<void> => {
 
     if (0 === existPlatformAdminUser.length) {
       const platformOrganization = await prisma.organisation.create({
-        data: platformAdminOrganizationData
+        data: { ...platformAdminOrganizationData, isProtected: true }
       });
 
       logger.log(platformOrganization);
     } else {
+      if (!existPlatformAdminUser[0].isProtected) {
+        await prisma.organisation.update({ where: { id: existPlatformAdminUser[0].id }, data: { isProtected: true } });
+      }
       logger.log('Already seeding in organization');
     }
   } catch (error) {

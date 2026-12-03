@@ -79,6 +79,17 @@ export class OrganizationRepository {
     }
   }
 
+  // Uses the database's own name key, so the API refuses exactly the names the reserved-name trigger refuses.
+  async isReservedOrganisationName(name: string, excludeOrgId?: string): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "organisation"
+      WHERE "isProtected"
+        AND organisation_name_key("name") = organisation_name_key(${name})
+        AND "id"::text <> ${excludeOrgId ?? ''}
+      LIMIT 1`;
+    return 0 < rows.length;
+  }
+
   async checkOrganizationSlugExist(orgSlug: string): Promise<organisation> {
     try {
       return this.prisma.organisation.findUnique({

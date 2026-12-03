@@ -21,7 +21,7 @@ import {
   ISignInUser,
   ISignUpUserResponse,
   IUserInvitations,
-  IVerifyUserEmail
+  IEmailVerifiedResponse
 } from '@credebl/common/interfaces/user.interface';
 // eslint-disable-next-line camelcase
 import { client_aliases, user, user_org_roles } from '@prisma/client';
@@ -66,8 +66,14 @@ export class UserController {
    * @returns User's email verification status
    */
   @MessagePattern({ cmd: 'user-email-verification' })
-  async verifyEmail(payload: { param: VerifyEmailTokenDto }): Promise<IVerifyUserEmail> {
+  async verifyEmail(payload: { param: VerifyEmailTokenDto }): Promise<IEmailVerifiedResponse> {
     return this.userService.verifyEmail(payload.param);
+  }
+
+  /** Emails a fresh set-password link for an expired token. */
+  @MessagePattern({ cmd: 'request-set-password-link' })
+  async requestSetPasswordLink(payload: { setPasswordToken: string }): Promise<void> {
+    return this.userService.requestSetPasswordLink(payload.setPasswordToken);
   }
   /**
    * @body loginUserDto

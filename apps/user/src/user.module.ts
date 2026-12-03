@@ -8,6 +8,21 @@ import { CommonModule } from '@credebl/common';
 import { ContextInterceptorModule } from '@credebl/context/contextInterceptorModule';
 import { FidoModule } from './fido/fido.module';
 import { GlobalConfigModule } from '@credebl/config/global-config.module';
+import {
+  IDENTITY_ANCHOR_KEY_PROVIDER,
+  IdentityAnchorKeyProvider,
+  createIdentityAnchorKeyProvider
+} from '@credebl/identity-anchor';
+import { IdentityAnchoringService } from './identity-anchor/identity-anchoring.service';
+import { IdentityConfirmationController } from './identity-confirmation/identity-confirmation.controller';
+import { IdentityConfirmationService } from './identity-confirmation/identity-confirmation.service';
+import { PrismaIdentityConfirmationStore } from './identity-confirmation/identity-confirmation.repository';
+import { NatsIdentityVerificationGateway } from './identity-confirmation/identity-verification.gateway';
+import {
+  IDENTITY_CONFIRMATION_STORE,
+  IDENTITY_VERIFICATION_GATEWAY
+} from './identity-confirmation/identity-confirmation.types';
+import { IDENTITY_PROOF_SETTINGS, identityProofSettings } from './identity-confirmation/identity-proof';
 import { KeycloakUrlService } from '@credebl/keycloak-url';
 import { LoggerModule } from '@credebl/logger/logger.module';
 import { NATSClient } from '@credebl/common/NATSClient';
@@ -43,7 +58,7 @@ import { getNatsOptions } from '@credebl/common/nats.config';
     FidoModule,
     OrgRolesModule
   ],
-  controllers: [UserController],
+  controllers: [UserController, IdentityConfirmationController],
   providers: [
     UserService,
     UserRepository,
@@ -59,7 +74,21 @@ import { getNatsOptions } from '@credebl/common/nats.config';
     UserActivityService,
     UserActivityRepository,
     UserDevicesRepository,
-    NATSClient
+    NATSClient,
+    {
+      // AWS KMS when ANCHOR_KMS_KEY_ID is set; otherwise identity confirmation fails closed (503)
+      // and the rest of the user service is unaffected.
+      provide: IDENTITY_ANCHOR_KEY_PROVIDER,
+      useFactory: (logger: Logger): IdentityAnchorKeyProvider => createIdentityAnchorKeyProvider(process.env, logger),
+      inject: [Logger]
+    },
+    IdentityAnchoringService,
+    // "Confirm your identity": off (503) until IDENTITY_VERIFIER_ORG_ID, IDENTITY_PROOF_SCHEMA_URL and
+    // IDENTITY_PROOF_ISSUER_DIDS are set; the rest of the user service is unaffected.
+    { provide: IDENTITY_PROOF_SETTINGS, useValue: identityProofSettings },
+    { provide: IDENTITY_CONFIRMATION_STORE, useClass: PrismaIdentityConfirmationStore },
+    { provide: IDENTITY_VERIFICATION_GATEWAY, useClass: NatsIdentityVerificationGateway },
+    IdentityConfirmationService
   ],
   exports: [UserRepository]
 })

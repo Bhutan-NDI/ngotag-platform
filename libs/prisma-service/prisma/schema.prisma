@@ -18,6 +18,8 @@ model user {
   username               String?                  @unique(map: "UQ_username") @db.VarChar(255)
   verificationCode       String?                  @db.VarChar(500)
   isEmailVerified        Boolean                  @default(false)
+  // Marked once per environment by an operator; a partial unique index (raw SQL migration) allows only one.
+  isRootAccount          Boolean                  @default(false)
   supabaseUserId         String?                  @db.VarChar(500)
   keycloakUserId         String?                  @db.VarChar(500)
   clientId               String?                  @db.VarChar(500)
@@ -27,11 +29,14 @@ model user {
   isFidoVerified         Boolean                  @default(false)
   publicProfile          Boolean                  @default(false)
   password               String?                  @db.VarChar
+  identityAnchor         user_identity_anchor?
+  identityConfirmations  identity_confirmation_requests[]
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
   userDevices            user_devices[]
   userOrgRoles           user_org_roles[]
   token                  token[]
+  setPasswordToken       user_set_password_token?
   user_role_mapping      user_role_mapping[]
   cloud_wallet_user_info cloud_wallet_user_info[]
   accounts               account[]
@@ -80,6 +85,17 @@ model token {
   user      user     @relation(fields: [userId], references: [id])
   createdAt DateTime @default(now())
   expiresAt DateTime
+}
+
+// Required by /auth/signup so a verified email alone can't be used to set someone's password; hash only.
+model user_set_password_token {
+  id             String   @id @default(uuid()) @db.Uuid
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+  userId         String   @unique @db.Uuid
+  tokenHash      String   @unique @db.VarChar(64)
+  expiresAt      DateTime @db.Timestamptz(6)
+  linkContext    Json?
+  user           user     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model user_activity {
@@ -137,6 +153,8 @@ model organisation {
   clientSecret          String?                 @db.VarChar(500)
   registrationNumber    String?                 @db.VarChar(100)
   appLaunchDetails      Json?
+  // Set by migration or bootstrap only; database triggers refuse renaming, deleting or unprotecting, and reserve the name.
+  isProtected           Boolean                 @default(false)
   countryId             Int?
   countries             countries?              @relation(fields: [countryId], references: [id])
   stateId               Int?
@@ -1273,6 +1291,44 @@ model mobile_verifier_webhook_config {
 
   @@unique([orgId, webhookId])
   @@index([orgId])
+}
+
+/// One "Confirm your identity" scan (ADR-001 Decision 5, UX-EW-01 SCR-ONB-06). Holds no CID, name or proof:
+/// the result is written to user_identity_anchor, and this row only remembers which proof request belongs to
+/// which account and sign-in session, and how it ended.
+model identity_confirmation_requests {
+  id             String    @id @default(uuid()) @db.Uuid
+  /// Milliseconds, as a JavaScript Date holds them, so "created earlier" compares exactly in both.
+  createDateTime DateTime  @default(now()) @db.Timestamptz(3)
+  userId         String    @db.Uuid
+  /// The sign-in session (token `sid`) that started the scan; only that session can complete it.
+  sessionId      String    @db.VarChar(255)
+  /// The proof request's thread in the verification organisation's wallet.
+  threadId       String    @unique @db.VarChar(255)
+  /// SHA-256 (hex) of the single-use response_code from the NDI Hosted Verification page; never the code.
+  responseCodeHash String  @unique @db.Char(64)
+  /// The agent's proof record, once the response_code has been exchanged.
+  proofRecordId  String?   @db.VarChar(255)
+  /// WAITING, CHECKING, CONFIRMED, DECLINED, TIMED_OUT, ALREADY_USED, NOT_CITIZENSHIP_ID, FAILED or CANCELLED.
+  status         String    @default("WAITING") @db.VarChar(30)
+  expiresAt      DateTime  @db.Timestamptz(6)
+  completedAt    DateTime? @db.Timestamptz(6)
+  user           user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createDateTime])
+}
+
+/// One account per citizen, one citizen per account (ADR-001 Decisions 2, 3). The anchor is HMAC-SHA256(K, CID)
+/// under key version keyVersion, never the CID. An unanchored account has no row.
+model user_identity_anchor {
+  userId       String   @id @db.Uuid
+  anchor       Bytes
+  keyVersion   String   @db.VarChar(100)
+  verifiedName String   @db.VarChar(500)
+  anchoredAt   DateTime @default(now()) @db.Timestamptz(6)
+  user         user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([keyVersion, anchor], map: "UQ_user_identity_anchor_key_anchor")
 }
 
 model audit_event {
