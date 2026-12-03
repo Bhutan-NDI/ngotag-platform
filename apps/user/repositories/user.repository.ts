@@ -55,6 +55,27 @@ interface UserQueryOptions {
   // Add more properties if needed for other unique identifier fields
 }
 
+/** One citizen's anchor under one key version, hex-encoded as the key provider returns it. */
+export interface IdentityAnchorValue {
+  anchor: string;
+  keyVersion: string;
+}
+
+export type AnchorIdentityOutcome =
+  | { outcome: 'ANCHORED' }
+  /** This account already holds this citizen's anchor, under `keyVersion`. */
+  | { outcome: 'ALREADY_ANCHORED'; keyVersion: string }
+  /** Other accounts hold this citizen's anchor. */
+  | { outcome: 'IN_USE'; holderIds: string[] }
+  /** This account holds an anchor that isn't this citizen's under any active key (`keyVersion` is the stored one). */
+  | { outcome: 'ANCHORED_TO_ANOTHER'; keyVersion: string }
+  | { outcome: 'ACCOUNT_NOT_FOUND' };
+
+/** Serialises every anchor write, so a check and its insert never interleave with another. */
+const IDENTITY_ANCHOR_LOCK_KEY = 'user_identity_anchor:write';
+
+const anchorBytes = (hex: string): Buffer => Buffer.from(hex, 'hex');
+
 @Injectable()
 export class UserRepository {
   constructor(
@@ -1332,5 +1353,97 @@ export class UserRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * Anchors an account to one citizen (ADR-001 Decisions 2, 3), in one transaction behind an advisory lock,
+   * so the uniqueness check across every active key version and the insert can't interleave with another
+   * anchoring (Tech Lead, 2 Dec). `candidates` is this citizen's anchor under each active key version, the
+   * current one included; `current` is what is stored.
+   *
+   * Never logs the anchors: they are linkable identifiers (ADR-001 Decision 6).
+   */
+  async anchorIdentity(
+    userId: string,
+    candidates: IdentityAnchorValue[],
+    current: IdentityAnchorValue,
+    verifiedName: string
+  ): Promise<AnchorIdentityOutcome> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
+
+        const account = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!account) {
+          return { outcome: 'ACCOUNT_NOT_FOUND' } as const;
+        }
+        const holders = await tx.user_identity_anchor.findMany({
+          where: { OR: candidates.map((c) => ({ keyVersion: c.keyVersion, anchor: anchorBytes(c.anchor) })) },
+          select: { userId: true, keyVersion: true }
+        });
+        const others = holders.filter((holder) => holder.userId !== userId).map((holder) => holder.userId);
+        if (others.length) {
+          return { outcome: 'IN_USE', holderIds: others } as const;
+        }
+        const own = holders.find((holder) => holder.userId === userId);
+        if (own) {
+          return { outcome: 'ALREADY_ANCHORED', keyVersion: own.keyVersion } as const;
+        }
+        const existing = await tx.user_identity_anchor.findUnique({ where: { userId }, select: { keyVersion: true } });
+        if (existing) {
+          return { outcome: 'ANCHORED_TO_ANOTHER', keyVersion: existing.keyVersion } as const;
+        }
+        await tx.user_identity_anchor.create({
+          data: { userId, anchor: anchorBytes(current.anchor), keyVersion: current.keyVersion, verifiedName }
+        });
+        return { outcome: 'ANCHORED' } as const;
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('anchorIdentity', error);
+    }
+  }
+
+  /**
+   * Moves an account's anchor to the current key when it was computed under a previous one
+   * (ADR-001 *Locked in*): only while the account still holds `from`, so a concurrent change is never
+   * overwritten. Without this no account leaves an old key, and that key can never be retired.
+   * @returns true if the anchor was moved
+   */
+  async moveIdentityAnchorToKey(userId: string, from: IdentityAnchorValue, to: IdentityAnchorValue): Promise<boolean> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${IDENTITY_ANCHOR_LOCK_KEY}))`;
+        const { count } = await tx.user_identity_anchor.updateMany({
+          where: { userId, keyVersion: from.keyVersion, anchor: anchorBytes(from.anchor) },
+          data: { keyVersion: to.keyVersion, anchor: anchorBytes(to.anchor) }
+        });
+        return 1 === count;
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('moveIdentityAnchorToKey', error);
+    }
+  }
+
+  /** The account's confirmed identity, without the anchor: when and under which key, and the verified name. */
+  async findConfirmedIdentity(
+    userId: string
+  ): Promise<{ keyVersion: string; verifiedName: string; anchoredAt: Date } | null> {
+    try {
+      return await this.prisma.user_identity_anchor.findUnique({
+        where: { userId },
+        select: { keyVersion: true, verifiedName: true, anchoredAt: true }
+      });
+    } catch (error) {
+      throw this.identityAnchorFailure('findConfirmedIdentity', error);
+    }
+  }
+
+  /**
+   * Every anchor method fails the same way: the error code is logged, never the message (a driver error's
+   * message can include the statement's parameters, the anchor among them), and a generic error is thrown.
+   */
+  private identityAnchorFailure(method: string, error: { code?: string }): InternalServerErrorException {
+    this.logger.error(`Error in ${method}: ${error?.code ?? 'unknown error'}`);
+    return new InternalServerErrorException('Could not read or save the confirmed identity');
   }
 }

@@ -27,6 +27,7 @@ model user {
   isFidoVerified         Boolean                  @default(false)
   publicProfile          Boolean                  @default(false)
   password               String?                  @db.VarChar
+  identityAnchor         user_identity_anchor?
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
   userDevices            user_devices[]
@@ -1285,4 +1286,38 @@ model mobile_verifier_webhook_config {
 
   @@unique([orgId, webhookId])
   @@index([orgId])
+}
+
+/// One account per citizen, one citizen per account (ADR-001 Decisions 2, 3). The anchor is HMAC-SHA256(K, CID)
+/// under key version keyVersion, never the CID. An unanchored account has no row.
+model user_identity_anchor {
+  userId       String   @id @db.Uuid
+  anchor       Bytes
+  keyVersion   String   @db.VarChar(100)
+  verifiedName String   @db.VarChar(500)
+  anchoredAt   DateTime @default(now()) @db.Timestamptz(6)
+  user         user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([keyVersion, anchor], map: "UQ_user_identity_anchor_key_anchor")
+}
+
+model audit_event {
+  id             String   @id @default(uuid()) @db.Uuid
+  principalType  String   @db.VarChar(32)
+  principalId    String   @db.Uuid
+  seq            BigInt
+  prevHash       String   @db.Char(64)
+  rowHash        String   @db.Char(64)
+  hashVersion    Int      @default(1) @db.SmallInt
+  actorType      String   @db.VarChar(32)
+  actorId        String?  @db.Uuid
+  action         String   @db.VarChar(100)
+  subjectType    String?  @db.VarChar(64)
+  subjectId      String?  @db.VarChar(64)
+  detail         Json?
+  occurredAt     DateTime @db.Timestamptz(3)
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([principalType, principalId, seq])
+  @@index([principalType, principalId, occurredAt])
 }
