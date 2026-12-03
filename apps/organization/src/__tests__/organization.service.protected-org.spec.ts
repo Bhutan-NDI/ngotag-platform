@@ -25,7 +25,8 @@ function buildService(
     getMarketplaceMaxOrganizationsByUser: jest.fn(async () => null),
     getAgentInvitationDetails: jest.fn(async () => null),
     updateOrganization: jest.fn(async (dto: { name?: string }) => ({ ...org, name: dto.name ?? org.name })),
-    getUser: jest.fn(async () => ({ clientId: 'client-1', clientSecret: 'secret' }))
+    getUser: jest.fn(async () => ({ clientId: 'client-1', clientSecret: 'secret' })),
+    countInvitationsNamingOrg: jest.fn(async () => 0)
   };
   const getManagementToken = jest.fn(async () => 'mgmt-token');
   const logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };

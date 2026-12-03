@@ -83,6 +83,25 @@ const ROLLBACK = new Error('rollback');
     });
   });
 
+  it.each([
+    ['a Cyrillic letter', 'Bhutаn NDI Studio'],
+    ['a Ukrainian letter', 'Bhutan NDІ Studio'],
+    ['a Greek letter', 'Bhutan ΝDI Studio'],
+    ['an accent', 'Bhutan NDI Stúdio'],
+    ['a look-alike digit', '8hutan NDI 5tudio'],
+    ['full-width letters', 'Ｂｈｕｔａｎ ＮＤＩ Ｓｔｕｄｉｏ'],
+    ['cl for d', 'Bhutan NDI Stuclio']
+  ])('refuses a near-copy of a protected name that uses %s', async (_, nearCopy) => {
+    await inRolledBackTransaction(async (tx) => {
+      const protectedName = 'Bhutan NDI Studio';
+      const existing = await tx.organisation.findFirst({ where: { name: protectedName, isProtected: true } });
+      if (!existing) {
+        await createOrg(tx, protectedName, true);
+      }
+      await expect(createOrg(tx, nearCopy)).rejects.toThrow(/reserved/);
+    });
+  });
+
   it('refuses renaming another organisation to a near-copy of a protected name', async () => {
     await inRolledBackTransaction(async (tx) => {
       const org = await createOrg(tx, uniqueName(), true);
