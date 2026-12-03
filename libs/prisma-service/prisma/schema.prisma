@@ -1276,3 +1276,24 @@ model mobile_verifier_webhook_config {
   @@unique([orgId, webhookId])
   @@index([orgId])
 }
+
+model audit_event {
+  id             String   @id @default(uuid()) @db.Uuid
+  principalType  String   @db.VarChar(32)
+  principalId    String   @db.Uuid
+  seq            BigInt
+  prevHash       String   @db.Char(64)
+  rowHash        String   @db.Char(64)
+  hashVersion    Int      @default(1) @db.SmallInt
+  actorType      String   @db.VarChar(32)
+  actorId        String?  @db.Uuid
+  action         String   @db.VarChar(100)
+  subjectType    String?  @db.VarChar(64)
+  subjectId      String?  @db.VarChar(64)
+  detail         Json?
+  occurredAt     DateTime @db.Timestamptz(3)
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([principalType, principalId, seq])
+  @@index([principalType, principalId, occurredAt])
+}
