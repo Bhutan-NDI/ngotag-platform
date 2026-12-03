@@ -62,6 +62,12 @@
       "@credebl/keycloak-url/*": [
         "libs/keycloak-url/src/*"
       ],
+      "@credebl/identity-anchor": [
+        "libs/identity-anchor/src"
+      ],
+      "@credebl/identity-anchor/*": [
+        "libs/identity-anchor/src/*"
+      ],
       "@credebl/logger": [
         "libs/logger/src"
       ],

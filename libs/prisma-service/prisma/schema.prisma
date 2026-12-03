@@ -27,11 +27,13 @@ model user {
   isFidoVerified         Boolean                  @default(false)
   publicProfile          Boolean                  @default(false)
   password               String?                  @db.VarChar
+  identityAnchor         user_identity_anchor?
   orgInvitations         org_invitations[]
   user_activities        user_activity[]
   userDevices            user_devices[]
   userOrgRoles           user_org_roles[]
   token                  token[]
+  setPasswordToken       user_set_password_token?
   user_role_mapping      user_role_mapping[]
   cloud_wallet_user_info cloud_wallet_user_info[]
   accounts               account[]
@@ -80,6 +82,17 @@ model token {
   user      user     @relation(fields: [userId], references: [id])
   createdAt DateTime @default(now())
   expiresAt DateTime
+}
+
+// Required by /auth/signup so a verified email alone can't be used to set someone's password; hash only.
+model user_set_password_token {
+  id             String   @id @default(uuid()) @db.Uuid
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+  userId         String   @unique @db.Uuid
+  tokenHash      String   @unique @db.VarChar(64)
+  expiresAt      DateTime @db.Timestamptz(6)
+  linkContext    Json?
+  user           user     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model user_activity {
@@ -1275,6 +1288,19 @@ model mobile_verifier_webhook_config {
 
   @@unique([orgId, webhookId])
   @@index([orgId])
+}
+
+/// One account per citizen, one citizen per account (ADR-001 Decisions 2, 3). The anchor is HMAC-SHA256(K, CID)
+/// under key version keyVersion, never the CID. An unanchored account has no row.
+model user_identity_anchor {
+  userId       String   @id @db.Uuid
+  anchor       Bytes
+  keyVersion   String   @db.VarChar(100)
+  verifiedName String   @db.VarChar(500)
+  anchoredAt   DateTime @default(now()) @db.Timestamptz(6)
+  user         user     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([keyVersion, anchor], map: "UQ_user_identity_anchor_key_anchor")
 }
 
 model audit_event {
