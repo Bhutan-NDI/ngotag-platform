@@ -1,4 +1,5 @@
 import * as CryptoJS from 'crypto-js';
+import * as jwt from 'jsonwebtoken';
 import {
   AgentApi,
   BootstrapConfig,
@@ -20,11 +21,13 @@ const RETURN_URI = 'https://studio.qa.example.bt/profile/confirm-identity/return
 const DID = 'did:ethr:sepolia:0x1234abcd';
 const LEDGER_ID = 'ledger-ethr-sepolia';
 const DEDICATED_ID = 'org-agent-type-dedicated';
+const agentToken = (role: string): string => jwt.sign({ role }, 'agent-signing-secret');
+const AGENT_TOKEN = agentToken('RestRootAgent');
 
 const config = (overrides: Partial<BootstrapConfig> = {}): BootstrapConfig => ({
   ledgerNamespace: 'ethr:sepolia',
   agentEndpoint: 'https://studio-agent.qa.example.bt',
-  agentApiKey: 'agent-api-key',
+  agentApiKey: AGENT_TOKEN,
   agentDid: DID,
   walletName: 'bhutan-ndi-studio',
   returnUri: RETURN_URI,
@@ -51,7 +54,7 @@ const freshState = (): FakeState => ({
   writes: 0
 });
 
-// Same folding as the database's organisation_name_key().
+// A simplified stand-in for the database's organisation_name_key().
 const nameKey = (name: string): string =>
   name
     .toLowerCase()
@@ -92,8 +95,12 @@ const fakeStore = (state: FakeState): StudioVerifierStore => ({
   }
 });
 
-const fakeAgentApi = (initialized = true): AgentApi & { isInitialized: jest.Mock } => ({
+const fakeAgentApi = (
+  initialized = true,
+  holdsDid = true
+): AgentApi & { isInitialized: jest.Mock; holdsDid: jest.Mock } => ({
   isInitialized: jest.fn(async () => initialized),
+  holdsDid: jest.fn(async () => holdsDid),
   encryptApiKey: (apiKey: string) => `encrypted(${apiKey})`
 });
 
@@ -122,7 +129,7 @@ describe('bootstrapStudioVerifier', () => {
       orgId: 'studio-org-id',
       steps: ['ORGANISATION_CREATED', 'AGENT_LINKED', 'REDIRECT_URI_REGISTERED']
     });
-    expect(agentApi.isInitialized).toHaveBeenCalledWith('https://studio-agent.qa.example.bt', 'agent-api-key');
+    expect(agentApi.isInitialized).toHaveBeenCalledWith('https://studio-agent.qa.example.bt', AGENT_TOKEN);
     expect(state.agents).toEqual([
       expect.objectContaining({
         orgId: 'studio-org-id',
@@ -130,7 +137,7 @@ describe('bootstrapStudioVerifier', () => {
         ledgerId: LEDGER_ID,
         orgAgentTypeId: DEDICATED_ID,
         redirectUriAllowlist: RETURN_URI,
-        apiKey: 'encrypted(agent-api-key)'
+        apiKey: `encrypted(${AGENT_TOKEN})`
       })
     ]);
     expect(state.audits).toEqual([
@@ -256,13 +263,24 @@ describe('bootstrapStudioVerifier', () => {
     );
     expect(state.writes).toBe(0);
   });
+
+  it('refuses an agent that does not hold the DID, before writing anything', async () => {
+    const state = freshState();
+    const agentApi = fakeAgentApi(true, false);
+
+    await expect(bootstrapStudioVerifier(fakeStore(state), agentApi, config())).rejects.toThrow(
+      /does not hold STUDIO_VERIFIER_AGENT_DID/
+    );
+    expect(agentApi.holdsDid).toHaveBeenCalledWith('https://studio-agent.qa.example.bt', AGENT_TOKEN, DID);
+    expect(state.writes).toBe(0);
+  });
 });
 
 describe('readConfig', () => {
   const env = {
     STUDIO_VERIFIER_LEDGER: 'ethr:sepolia',
     STUDIO_VERIFIER_AGENT_ENDPOINT: 'https://studio-agent.qa.example.bt/',
-    STUDIO_VERIFIER_AGENT_API_KEY: 'agent-api-key',
+    STUDIO_VERIFIER_AGENT_API_KEY: AGENT_TOKEN,
     STUDIO_VERIFIER_AGENT_DID: DID,
     IDENTITY_RETURN_URI: RETURN_URI
   };
@@ -293,6 +311,23 @@ describe('readConfig', () => {
     ['not a url', /not a valid URL/]
   ])('refuses the return route %s', (uri, error) => {
     expect(() => readConfig({ ...env, IDENTITY_RETURN_URI: uri }, people)).toThrow(error);
+  });
+
+  it.each([
+    ['http://studio-agent.qa.example.bt', /must use https/],
+    ['http://127.0.0.1:8001', /must use https/],
+    ['studio-agent.qa.example.bt', /not a valid URL/]
+  ])('refuses the agent endpoint %s', (endpoint, error) => {
+    expect(() => readConfig({ ...env, STUDIO_VERIFIER_AGENT_ENDPOINT: endpoint }, people)).toThrow(error);
+  });
+
+  it.each([
+    ['a key that is not a token', 'agent-api-key', /not an agent token with a role/],
+    ['a token without a role', jwt.sign({ sub: 'x' }, 's'), /not an agent token with a role/],
+    ['a tenant token', agentToken('RestTenantAgent'), /must be a RestRootAgent token/],
+    ['a base wallet token', agentToken('RestRootAgentWithTenants'), /must be a RestRootAgent token/]
+  ])('refuses %s as the agent key', (_, key, error) => {
+    expect(() => readConfig({ ...env, STUDIO_VERIFIER_AGENT_API_KEY: key }, people)).toThrow(error);
   });
 
   it('refuses an agent DID that is not on the configured ledger', () => {
@@ -338,7 +373,33 @@ describe('createAgentApi', () => {
     const fetchFn = respond(true, { isInitialized: true });
 
     await expect(createAgentApi('crypto-key', fetchFn).isInitialized('https://agent', 'key')).resolves.toBe(true);
-    expect(fetchFn).toHaveBeenCalledWith('https://agent/agent', { headers: { authorization: 'key' } });
+    expect(fetchFn).toHaveBeenCalledWith('https://agent/agent', {
+      headers: { authorization: 'key' },
+      signal: expect.any(AbortSignal)
+    });
+  });
+
+  it('finds the DID among the DIDs the agent created', async () => {
+    const fetchFn = respond(true, [{ did: 'did:ethr:sepolia:0xother' }, { did: DID }]);
+
+    await expect(createAgentApi('k', fetchFn).holdsDid('https://agent', 'key', DID)).resolves.toBe(true);
+    expect(fetchFn).toHaveBeenCalledWith('https://agent/dids', {
+      headers: { authorization: 'key' },
+      signal: expect.any(AbortSignal)
+    });
+  });
+
+  it('treats a missing DID, a failed list or an error as not held', async () => {
+    const failing = jest.fn(async () => {
+      throw new Error('TimeoutError');
+    }) as unknown as typeof fetch;
+
+    await expect(
+      createAgentApi('k', respond(true, [{ did: 'did:ethr:sepolia:0xother' }])).holdsDid('u', 'k', DID)
+    ).resolves.toBe(false);
+    await expect(createAgentApi('k', respond(true, {})).holdsDid('u', 'k', DID)).resolves.toBe(false);
+    await expect(createAgentApi('k', respond(false, [{ did: DID }])).holdsDid('u', 'k', DID)).resolves.toBe(false);
+    await expect(createAgentApi('k', failing).holdsDid('u', 'k', DID)).resolves.toBe(false);
   });
 
   it('treats an error or an uninitialised agent as not ready', async () => {

@@ -9,8 +9,10 @@
 // Prints the organisation ID to set as the user service's IDENTITY_VERIFIER_ORG_ID.
 
 import * as CryptoJS from 'crypto-js';
-import { AgentSpinUpStatus, AgentType, OrgAgentType } from '../libs/enum/src/enum';
+import * as jwt from 'jsonwebtoken';
+import { AgentRole, AgentSpinUpStatus, AgentType, OrgAgentType } from '../libs/enum/src/enum';
 import { AuditDetail, append } from '../libs/audit-chain/src';
+import { CommonConstants } from '../libs/common/src/common.constant';
 import { Prisma, PrismaClient } from '@prisma/client';
 
 const log = (msg: string): void => console.log(`[STUDIO-VERIFIER] ${msg}`);
@@ -76,6 +78,35 @@ export const checkReturnUri = (uri: string): void => {
   }
 };
 
+// Same rule as agent-service's assertEndpointTrusted: the agent's API key is sent there.
+export const checkAgentEndpoint = (endpoint: string): void => {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new BootstrapRefusal('STUDIO_VERIFIER_AGENT_ENDPOINT is not a valid URL');
+  }
+  if ('https:' !== url.protocol) {
+    throw new BootstrapRefusal('STUDIO_VERIFIER_AGENT_ENDPOINT must use https');
+  }
+};
+
+// Same rule as agent-service's assertTokenRole: GET /agent also accepts tenant tokens, which then fail at proof time.
+export const checkAgentToken = (token: string): void => {
+  let payload: jwt.JwtPayload | null;
+  try {
+    payload = jwt.decode(token) as jwt.JwtPayload | null;
+  } catch {
+    payload = null;
+  }
+  if (!payload?.role) {
+    throw new BootstrapRefusal('STUDIO_VERIFIER_AGENT_API_KEY is not an agent token with a role');
+  }
+  if (AgentRole.RestRootAgent !== payload.role) {
+    throw new BootstrapRefusal(`STUDIO_VERIFIER_AGENT_API_KEY must be a ${AgentRole.RestRootAgent} token`);
+  }
+};
+
 // ethr and polygon DIDs name their network unless it is mainnet (did:ethr:sepolia:0x..., did:ethr:0x...).
 export const didMatchesLedger = (did: string, ledgerNamespace: string): boolean => {
   const [method, network] = ledgerNamespace.split(':');
@@ -111,6 +142,8 @@ export const readConfig = (env: NodeJS.ProcessEnv, argv: string[]): BootstrapCon
   };
 
   checkReturnUri(config.returnUri);
+  checkAgentEndpoint(config.agentEndpoint);
+  checkAgentToken(config.agentApiKey);
   if (!didMatchesLedger(config.agentDid, config.ledgerNamespace)) {
     throw new BootstrapRefusal(
       `STUDIO_VERIFIER_AGENT_DID is not a DID on the ${config.ledgerNamespace} ledger (STUDIO_VERIFIER_LEDGER)`
@@ -181,6 +214,7 @@ export interface StudioVerifierStore {
 
 export interface AgentApi {
   isInitialized: (endpoint: string, apiKey: string) => Promise<boolean>;
+  holdsDid: (endpoint: string, apiKey: string, did: string) => Promise<boolean>;
   encryptApiKey: (apiKey: string) => string;
 }
 
@@ -244,8 +278,16 @@ export const bootstrapStudioVerifier = async (
   const agent = org ? await store.findAgent(org.id) : null;
   if (agent) {
     checkExistingAgent(agent, config, ledgerId, orgAgentTypeId);
-  } else if (!(await agentApi.isInitialized(config.agentEndpoint, config.agentApiKey))) {
-    throw new BootstrapRefusal('The agent at STUDIO_VERIFIER_AGENT_ENDPOINT is not reachable or not initialised');
+  } else {
+    if (!(await agentApi.isInitialized(config.agentEndpoint, config.agentApiKey))) {
+      throw new BootstrapRefusal('The agent at STUDIO_VERIFIER_AGENT_ENDPOINT is not reachable or not initialised');
+    }
+    // Catches a wrong or not-yet-created DID before it is linked and registered on the Trust Registry.
+    if (!(await agentApi.holdsDid(config.agentEndpoint, config.agentApiKey, config.agentDid))) {
+      throw new BootstrapRefusal(
+        'The agent does not hold STUDIO_VERIFIER_AGENT_DID; create the DID on the agent first'
+      );
+    }
   }
   const allowlist = mergeAllowlist(agent?.redirectUriAllowlist, config.returnUri);
 
@@ -389,12 +431,28 @@ export const createPrismaStore = (tx: Prisma.TransactionClient): StudioVerifierS
   }
 });
 
+// A hung agent would otherwise hold the transaction until its 30 s timeout.
+const agentRequest = (apiKey: string): RequestInit => ({
+  headers: { authorization: apiKey },
+  signal: AbortSignal.timeout(Number(CommonConstants.AGENT_TOKEN_PROBE_TIMEOUT_MS))
+});
+
 export const createAgentApi = (cryptoKey: string, fetchFn: typeof fetch = fetch): AgentApi => ({
   // Same health check and key encryption as the agent-configure path in agent-service.
   isInitialized: async (endpoint, apiKey): Promise<boolean> => {
     try {
-      const response = await fetchFn(`${endpoint}/agent`, { headers: { authorization: apiKey } });
+      const response = await fetchFn(`${endpoint}${CommonConstants.URL_AGENT_STATUS}`, agentRequest(apiKey));
       return response.ok && true === ((await response.json()) as { isInitialized?: boolean }).isInitialized;
+    } catch {
+      return false;
+    }
+  },
+  // GET /dids lists the DIDs the agent's wallet created; GET /dids/:did would import the DID instead of checking it.
+  holdsDid: async (endpoint, apiKey, did): Promise<boolean> => {
+    try {
+      const response = await fetchFn(`${endpoint}${CommonConstants.URL_AGENT_GET_DID}`, agentRequest(apiKey));
+      const records = response.ok ? ((await response.json()) as { did?: string }[]) : [];
+      return Array.isArray(records) && records.some((record) => record?.did === did);
     } catch {
       return false;
     }
@@ -405,11 +463,14 @@ export const createAgentApi = (cryptoKey: string, fetchFn: typeof fetch = fetch)
 const main = async (): Promise<void> => {
   const config = readConfig(process.env, process.argv);
   const cryptoKey = process.env.CRYPTO_PRIVATE_KEY;
-  if (!cryptoKey) {
-    throw new BootstrapRefusal('Missing configuration: CRYPTO_PRIVATE_KEY');
+  const databaseUrl = process.env.DATABASE_URL;
+  const missing = [!cryptoKey && 'CRYPTO_PRIVATE_KEY', !databaseUrl && 'DATABASE_URL'].filter(Boolean);
+  if (0 < missing.length) {
+    throw new BootstrapRefusal(`Missing configuration: ${missing.join(', ')}`);
   }
 
-  const prisma = new PrismaClient();
+  // Direct connection, not the schema's POOL_DATABASE_URL: the advisory lock and 30 s transaction need one session.
+  const prisma = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   try {
     log(`${config.dryRun ? 'DRY RUN — ' : ''}ledger ${config.ledgerNamespace}, agent DID ${config.agentDid}`);
     const result = await prisma.$transaction(
