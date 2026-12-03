@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
+import { AuditDetail, AuditEntry, append, redactLinks } from '@credebl/audit-chain';
 import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import {
   IdentityConfirmationCheck,
@@ -40,20 +41,33 @@ export class AnchoredIdentityCheck implements IdentityConfirmationCheck {
   }
 }
 
-/**
- * STAND-IN until `libs/audit-chain` (Part 1 — Build the add-only audit store) provides append(). The
- * Flow 1 audit decision (1 Dec 2026): Kind O and Kind A events go on the platform admin organisation's
- * chain, written through append() inside the same transaction as the change. `store` is that
- * transaction; replace the log line with `append(tx, …)` and nothing else changes.
- */
-@Injectable()
-export class LoggedInvitationAudit implements InvitationAudit {
-  constructor(private readonly logger: Logger) {}
+/** Maps an invitation event to its audit record; EXPIRED is the clock's doing, so its actor is SYSTEM. */
+export function invitationAuditEntry(event: InvitationAuditEvent, platformAdminOrgId: string): AuditEntry {
+  const bySystem = 'EXPIRED' === event.action;
+  // Reasons and questions are typed by people and may hold a link, which append() would refuse.
+  const detail = redactLinks({
+    kind: event.kind,
+    ...(event.detail ?? {}),
+    ...(bySystem ? { inviterId: event.actorId } : {})
+  }) as AuditDetail;
+  return {
+    principalType: 'ORGANISATION',
+    principalId: platformAdminOrgId,
+    actorType: bySystem ? 'SYSTEM' : 'USER',
+    actorId: bySystem ? null : event.actorId,
+    action: `ORGANISATION_INVITATION_${event.action}`,
+    subjectType: 'organisation_invitation',
+    subjectId: event.invitationId,
+    detail
+  };
+}
 
-  async record(_store: OrganisationInvitationStore, event: InvitationAuditEvent): Promise<void> {
-    this.logger.log(
-      `[audit] organisation_invitation ${event.action} invitation=${event.invitationId} kind=${event.kind} actor=${event.actorId}`
-    );
+/** Kind O and Kind A events go on the platform administration organisation's chain, in the change's transaction. */
+@Injectable()
+export class ChainedInvitationAudit implements InvitationAudit {
+  async record(store: OrganisationInvitationStore, event: InvitationAuditEvent): Promise<void> {
+    const tx = store.transactionClient();
+    await append(tx, invitationAuditEntry(event, await store.platformAdminOrganisationId()));
   }
 }
 
