@@ -267,8 +267,12 @@ export class OrganizationController {
   }
 
   @MessagePattern({ cmd: 'delete-organization-invitation' })
-  async deleteOrganizationInvitation(payload: { orgId: string; invitationId: string }): Promise<boolean> {
-    return this.organizationService.deleteOrganizationInvitation(payload.orgId, payload.invitationId);
+  async deleteOrganizationInvitation(payload: {
+    orgId: string;
+    invitationId: string;
+    userId: string;
+  }): Promise<boolean> {
+    return this.organizationService.deleteOrganizationInvitation(payload.orgId, payload.invitationId, payload.userId);
   }
 
   @MessagePattern({ cmd: 'authenticate-client-credentials' })

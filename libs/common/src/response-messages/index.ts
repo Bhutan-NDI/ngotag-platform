@@ -128,6 +128,8 @@ export const ResponseMessages = {
       orgDataNotFoundInkeycloak: 'Organization not found in keycloak',
       orgNotMatch: 'Organization does not have access',
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',
+      invitationAlreadyAnswered: 'This invitation has already been answered or withdrawn',
+      invitationActorRequired: 'The user revoking the invitation is required',
       credentialsNotUpdate: 'Unable to update organization credentials',
       invalidOrgId: 'Invalid format for orgId',
       orgIdIsRequired: 'OrgId is required',

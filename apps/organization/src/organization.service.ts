@@ -70,6 +70,9 @@ import { ClientTokenDto } from '../dtos/client-token.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { uuidRegex } from '@credebl/common/common.constant';
 
+// Only the error's name is recorded: messages from Keycloak can carry URLs or user details.
+const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+
 @Injectable()
 export class OrganizationService {
   constructor(
@@ -1252,9 +1255,7 @@ export class OrganizationService {
     invitation: org_invitations,
     idpId: string,
     userId: string,
-    keycloakUserId: string,
-    orgId: string,
-    status: string
+    keycloakUserId: string
   ): Promise<void> {
     const userDetails = await this.organizationRepository.getUser(userId);
     const token = await this.clientRegistrationService.getManagementToken(
@@ -1282,20 +1283,23 @@ export class OrganizationService {
       return roleObj;
     });
 
-    const data = {
-      status
-    };
-
-    await Promise.all([
-      this.organizationRepository.updateOrgInvitation(invitation.id, data),
-      this.clientRegistrationService.createUserClientRole(
+    // Keycloak first: the invitation, roles and audit record are saved only once it has the roles.
+    try {
+      await this.clientRegistrationService.createUserClientRole(
         idpId,
         token,
         keycloakUserId,
         rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name }))
-      ),
-      this.userOrgRoleService.updateUserOrgRole(userId, orgId, rolesPayload)
-    ]);
+      );
+    } catch (error) {
+      await this.organizationRepository.recordOrgInvitationAcceptFailed(invitation, userId, errorName(error));
+      throw error;
+    }
+    await this.organizationRepository.acceptOrgInvitation(
+      invitation,
+      userId,
+      rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId }))
+    );
   }
 
   /**
@@ -1421,23 +1425,19 @@ export class OrganizationService {
         );
       }
 
-      const data = {
-        status
-      };
-
       if (status === Invitation.REJECTED) {
-        await this.organizationRepository.updateOrgInvitation(invitationId, data);
+        await this.organizationRepository.rejectOrgInvitation(invitation, userId);
         return ResponseMessages.user.success.invitationReject;
       }
 
       if (organizationDetails.idpId) {
-        await this.updateClientInvitation(invitation, organizationDetails.idpId, userId, keycloakUserId, orgId, status);
+        await this.updateClientInvitation(invitation, organizationDetails.idpId, userId, keycloakUserId);
       } else {
-        await this.organizationRepository.updateOrgInvitation(invitationId, data);
-
-        for (const roleId of invitation.orgRoles) {
-          await this.userOrgRoleService.createUserOrgRole(userId, roleId, orgId);
-        }
+        await this.organizationRepository.acceptOrgInvitation(
+          invitation,
+          userId,
+          invitation.orgRoles.map((roleId) => ({ roleId }))
+        );
       }
 
       return ResponseMessages.user.success.invitationAccept;
@@ -2047,8 +2047,13 @@ export class OrganizationService {
     }
   }
 
-  async deleteOrganizationInvitation(orgId: string, invitationId: string): Promise<boolean> {
+  async deleteOrganizationInvitation(orgId: string, invitationId: string, userId: string): Promise<boolean> {
     try {
+      // The audit record names who revoked it, so an unattributed request is refused.
+      if (!userId) {
+        throw new BadRequestException(ResponseMessages.organisation.error.invitationActorRequired);
+      }
+
       const invitationDetails = await this.organizationRepository.getInvitationById(invitationId);
 
       // Check invitation is present
@@ -2066,7 +2071,7 @@ export class OrganizationService {
         throw new BadRequestException(ResponseMessages.organisation.error.invitationStatusInvalid);
       }
 
-      await this.organizationRepository.deleteOrganizationInvitation(invitationId);
+      await this.organizationRepository.revokeOrgInvitation(invitationDetails, userId);
 
       return true;
     } catch (error) {
