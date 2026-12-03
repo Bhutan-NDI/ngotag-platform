@@ -257,7 +257,6 @@ export class OrganisationInvitationsService {
   // ── Step 2: second approval ──────────────────────────────────────────────────────────────────────
 
   async approve(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
-    this.assertRootAccountKnown(actor, 'approve');
     const invitation = await this.loadForDecision(actor, invitationId, 'approve');
     const now = new Date();
     const approved = await this.store.transaction(async (tx) => {
@@ -400,6 +399,8 @@ export class OrganisationInvitationsService {
   }
 
   async accept(actor: InvitationActor, invitationId: string): Promise<InviteeView> {
+    // The S9 re-check counts named admins, which needs root recognised.
+    this.assertRootAccountKnown(actor, 'accept');
     const invitation = await this.loadPendingForInvitee(actor, invitationId);
     // P9: Kind O and Kind A invitees confirm their identity first; the invitation stays PENDING (E15).
     await this.assertIdentityConfirmed(actor.id);
@@ -569,6 +570,8 @@ export class OrganisationInvitationsService {
     invitationId: string,
     action: string
   ): Promise<OrganisationInvitation> {
+    // Approve, reject and ask all depend on recognising root (E13), so all refuse while it's unknown.
+    this.assertRootAccountKnown(actor, action);
     const invitation = await this.loadOrNotFound(invitationId);
     if (this.rootPolicy.isRootAccount(actor)) {
       this.logger.warn(
@@ -694,11 +697,12 @@ export class OrganisationInvitationsService {
   }
 
   /**
-   * Fails closed when this service can't tell who the root account is (Tashi's review of #157): the root
-   * account would otherwise pass as an ordinary Platform Admin, approving (E13) and counting as a named
-   * admin under S9. Replaced by the root-account flag from "Set up and protect the NDI root account".
+   * Fails closed when this service can't tell who the root account is (Tashi's and Dev's reviews of #157):
+   * the root account would otherwise pass as an ordinary Platform Admin, approving, rejecting or asking (E13)
+   * and counting as a named admin under S9. Every action that asks "is this root?" calls this first.
+   * Replaced by the root-account flag from "Set up and protect the NDI root account".
    */
-  private assertRootAccountKnown(actor: InvitationActor, action: 'issue' | 'approve'): void {
+  private assertRootAccountKnown(actor: InvitationActor, action: string): void {
     if (!this.rootPolicy.isRootAccountKnown()) {
       this.logger.error(
         `[security] ROOT_ACCOUNT_UNKNOWN: PLATFORM_ADMIN_EMAIL is not set in the organisation service; ` +

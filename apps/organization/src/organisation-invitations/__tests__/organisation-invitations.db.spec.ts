@@ -218,7 +218,10 @@ const ROOT_EMAIL = 'root@ndi.bt';
     expect(refusal.message).toMatch(/brought on by an invitation/);
     expect(await prisma.organisation.count({ where: { id: agency } })).toBe(1);
     expect(
-      await prisma.organisation_invitations.findUnique({ where: { id: invitation.id }, select: { registeredOrgId: true } })
+      await prisma.organisation_invitations.findUnique({
+        where: { id: invitation.id },
+        select: { registeredOrgId: true }
+      })
     ).toEqual({ registeredOrgId: agency });
   });
 });
