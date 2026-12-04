@@ -20,7 +20,8 @@ async function bootstrap(): Promise<void> {
   });
   app.useLogger(app.get(NestjsLoggerServiceAdapter));
   app.useGlobalFilters(new HttpExceptionFilter());
-  // On SIGTERM (an ECS task stopping), close the queue and then its Redis connections.
+  // On SIGTERM (an ECS task stopping), close the queue and then its Redis connections. On a cluster, Bull's reconnect
+  // while closing can still end the process before a running job finishes.
   app.enableShutdownHooks();
 
   await app.listen();
