@@ -12,6 +12,7 @@ import {
   InvitationNotifier,
   OrganisationInvitation,
   OrganisationInvitationStore,
+  ROOT_INVITER_NAME,
   RootAccountPolicy
 } from './organisation-invitations.types';
 
@@ -143,7 +144,7 @@ export class EmailInvitationNotifier implements InvitationNotifier {
 
   async invitationSent(invitation: OrganisationInvitation): Promise<boolean> {
     const platform = process.env.PLATFORM_NAME ?? 'Bhutan NDI';
-    const inviter = invitation.issuedByRoot ? 'The NDI platform team' : await this.nameOf(invitation.createdBy);
+    const inviter = invitation.issuedByRoot ? ROOT_INVITER_NAME : await this.nameOf(invitation.createdBy);
     // TODO(Studio): the SCR-INV-04 route; agree the path with the screens task.
     const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}`;
     const what =
