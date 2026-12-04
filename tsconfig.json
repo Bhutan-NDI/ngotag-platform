@@ -104,6 +104,12 @@
       "@credebl/supabase/*": [
         "libs/supabase/src/*"
       ],
+      "@credebl/trust-registry": [
+        "libs/trust-registry/src"
+      ],
+      "@credebl/trust-registry/*": [
+        "libs/trust-registry/src/*"
+      ],
       "@credebl/audit-chain": [
         "libs/audit-chain/src"
       ],
