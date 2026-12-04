@@ -22,7 +22,8 @@ import {
   ISignInUser,
   ISignUpUserResponse,
   IUserInvitations,
-  IEmailVerifiedResponse
+  IEmailVerifiedResponse,
+  ISetPasswordTokenCheck
 } from '@credebl/common/interfaces/user.interface';
 // eslint-disable-next-line camelcase
 import { client_aliases, user, user_org_roles } from '@prisma/client';
@@ -75,6 +76,11 @@ export class UserController {
   @MessagePattern({ cmd: 'request-set-password-link' })
   async requestSetPasswordLink(payload: { setPasswordToken: string }): Promise<void> {
     return this.userService.requestSetPasswordLink(payload.setPasswordToken);
+  }
+
+  @MessagePattern({ cmd: 'check-set-password-token' })
+  async checkSetPasswordToken(payload: { setPasswordToken: string }): Promise<ISetPasswordTokenCheck> {
+    return this.userService.checkSetPasswordToken(payload.setPasswordToken);
   }
   /**
    * @body loginUserDto

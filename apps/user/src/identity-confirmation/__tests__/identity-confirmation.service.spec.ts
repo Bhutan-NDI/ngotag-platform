@@ -38,6 +38,8 @@ const SETTINGS: IdentityProofSettings = {
   issuerDids: [ISSUER],
   returnUri: RETURN
 };
+/** Bhutan NDI Studio's public DID, on its agent record. */
+const STUDIO_DID = 'did:ethr:sepolia:0xstudio';
 const SECOND = 1000;
 const T0 = new Date('2026-12-02T08:00:00Z');
 const later = (seconds: number): Date => {
@@ -69,6 +71,7 @@ const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER, prese
 class FakeStore implements IdentityConfirmationStore {
   accounts = new Map<string, ConfirmationAccount>();
   requests: (ConfirmationRequest & { responseCodeHash: string })[] = [];
+  verifierDids = new Map<string, string>([['studio-verifier', STUDIO_DID]]);
   /** The account marked isRootAccount; null while no account is marked. */
   rootId: string | null = 'root';
   private next = 1;
@@ -79,6 +82,9 @@ class FakeStore implements IdentityConfirmationStore {
 
   async loadAccount(userId: string): Promise<ConfirmationAccount | null> {
     return this.accounts.get(userId) ?? null;
+  }
+  async verifierPublicDid(verifierOrgId: string): Promise<string | null> {
+    return this.verifierDids.get(verifierOrgId) ?? null;
   }
   async rootAccountId(): Promise<string | null> {
     return this.rootId;
@@ -223,8 +229,10 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
         expiresAt: later(300),
         hostedPageUrl: 'https://id.bhutanndi.example/v/hosted-1'
       });
-      const [[orgId, definition, lifetime, redirectUri]] = verification.sendProofRequest.mock.calls;
+      const [[orgId, definition, lifetime, redirectUri, goalCode]] = verification.sendProofRequest.mock.calls;
       expect([orgId, lifetime, redirectUri]).toEqual(['studio-verifier', 300, RETURN]);
+      // The NDI app checks goal_code against the Trust Registry, so it must be Studio's public DID.
+      expect(goalCode).toBe(STUDIO_DID);
       expect(JSON.stringify(definition)).toContain(SCHEMA);
       // The code is kept only as its hash, and never handed to Studio from here.
       expect(store.requests[0]).toMatchObject({
@@ -294,6 +302,18 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       }
       expect(await codeOf(service.start('karma', SESSION, T0))).toMatchObject({ status: 429 });
       expect(await service.start('karma', SESSION, later(3601))).toMatchObject({ status: ConfirmationStatus.WAITING });
+    });
+
+    it('refuses with 503, sending nothing, while the verifier organisation has no public DID', async () => {
+      store.verifierDids.clear();
+
+      expect(await codeOf(service.start('karma', SESSION, T0))).toEqual({
+        status: 503,
+        code: IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE
+      });
+      expect(verification.sendProofRequest).not.toHaveBeenCalled();
+      expect(store.requests).toHaveLength(0);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('has no public DID'));
     });
 
     it('records nothing without a thread, a hosted page and a response_code (e.g. return route not allowlisted)', async () => {

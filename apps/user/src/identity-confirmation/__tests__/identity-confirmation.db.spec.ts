@@ -49,6 +49,7 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
 
   afterAll(async () => {
     await prisma.presentations.deleteMany({ where: { orgId: { in: [ids.verifierOrg, ids.otherOrg] } } });
+    await prisma.org_agents.deleteMany({ where: { orgId: { in: [ids.verifierOrg, ids.otherOrg] } } });
     await prisma.organisation.deleteMany({ where: { id: { in: [ids.verifierOrg, ids.otherOrg] } } });
     await prisma.user.deleteMany({ where: { id: { in: [ids.karma, ids.pema] } } });
     await prisma?.$disconnect();
@@ -69,6 +70,20 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
     expect(await store.find(scan.id, ids.pema)).toBeNull();
     expect(await store.countStartedSince(ids.karma, since)).toBeGreaterThanOrEqual(1);
     expect(await store.countStartedSince(ids.pema, since)).toBe(0);
+  });
+
+  it("reads the verifier's public DID from its agent record, and null for an organisation without one", async () => {
+    await prisma.org_agents.create({
+      data: {
+        orgId: ids.verifierOrg,
+        orgDid: ' did:ethr:sepolia:0xstudio ',
+        createdBy: ids.karma,
+        lastChangedBy: ids.karma
+      }
+    });
+
+    expect(await store.verifierPublicDid(ids.verifierOrg)).toBe('did:ethr:sepolia:0xstudio');
+    expect(await store.verifierPublicDid(ids.otherOrg)).toBeNull();
   });
 
   it('a new scan cancels only the same account’s live ones', async () => {

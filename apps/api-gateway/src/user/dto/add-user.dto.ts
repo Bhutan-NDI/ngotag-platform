@@ -5,12 +5,15 @@ import { Transform } from 'class-transformer';
 import { IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class AddUserDetailsDto {
-  @ApiProperty({ example: 'awqx@yopmail.com' })
+  @ApiPropertyOptional({
+    example: 'awqx@yopmail.com',
+    description: 'Optional: the address comes from setPasswordToken. If sent, it must match.'
+  })
+  @IsOptional()
   @IsEmail({}, { message: 'Please provide a valid email' })
-  @IsNotEmpty({ message: 'Email is required' })
   @IsString({ message: 'Email should be a string' })
   @Transform(({ value }) => trim(value))
-  email: string;
+  email?: string;
 
   @ApiProperty({ example: 'Alen' })
   @IsNotEmpty({ message: 'First name is required' })

@@ -63,6 +63,133 @@ describe('UserRepository — identity anchor failures', () => {
   });
 });
 
+/**
+ * A transaction client with just what anchorIdentity and append() use. append() runs for real, so its entry
+ * checks (no link, no forbidden detail key) apply; the audit_event INSERT is captured instead of executed.
+ */
+const fakeAnchorTransaction = (
+  holders: { userId: string; keyVersion: string }[] = [],
+  existing: { keyVersion: string } | null = null
+): {
+  prisma: never;
+  auditInserts: unknown[][];
+  calls: string[];
+} => {
+  const auditInserts: unknown[][] = [];
+  const calls: string[] = [];
+  const tx = {
+    // Both are advisory locks; the lock's key is a parameter, so tell them apart by it.
+    $executeRaw: jest.fn(async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+      calls.push(values.some((v) => 'string' === typeof v && v.startsWith('audit:')) ? 'audit lock' : 'anchor lock');
+      return 1;
+    }),
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (strings.join('?').includes('INSERT INTO "audit_event"')) {
+        calls.push('audit insert');
+        auditInserts.push(values);
+        return [{}];
+      }
+      return [];
+    }),
+    user: { findUnique: jest.fn(async ({ where }) => ('missing' === where.id ? null : { id: where.id })) },
+    // eslint-disable-next-line camelcase -- the Prisma model name
+    user_identity_anchor: {
+      findMany: jest.fn(async () => holders),
+      findUnique: jest.fn(async () => existing),
+      create: jest.fn(async () => {
+        calls.push('anchor insert');
+        return {};
+      })
+    }
+  };
+  const prisma = { $transaction: jest.fn(async (work: (t: typeof tx) => unknown) => work(tx)) } as never;
+  return { prisma, auditInserts, calls };
+};
+
+describe('UserRepository — "identity confirmed" audit record', () => {
+  const logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() } as never;
+  const NAME = 'Karma Wangmo';
+  const USER = randomUUID();
+  const OTHER = randomUUID();
+
+  it('a new anchor writes one IDENTITY_ANCHORED record on the account, after the anchor, in its transaction', async () => {
+    const { prisma, auditInserts, calls } = fakeAnchorTransaction();
+
+    expect(await new UserRepository(prisma, logger).anchorIdentity(USER, [A_V1], A_V1, NAME)).toEqual({
+      outcome: 'ANCHORED'
+    });
+
+    expect(calls).toEqual(['anchor lock', 'anchor insert', 'audit lock', 'audit insert']);
+    expect(auditInserts).toHaveLength(1);
+    // INSERT values: id, principalType, principalId, seq, prevHash, rowHash, hashVersion, actorType, actorId,
+    // action, subjectType, subjectId, detail, occurredAt.
+    const [[, principalType, principalId, , , , , actorType, actorId, action, subjectType, subjectId, detail]] =
+      auditInserts;
+    expect({ principalType, principalId, actorType, actorId, action, subjectType, subjectId }).toEqual({
+      principalType: 'USER',
+      principalId: USER,
+      actorType: 'USER',
+      actorId: USER,
+      action: 'IDENTITY_ANCHORED',
+      subjectType: 'user',
+      subjectId: USER
+    });
+    // The key version only: never the CID (which never reaches this layer), the anchor or the verified name.
+    expect(JSON.parse(detail as string)).toEqual({ keyVersion: 'v1' });
+    const written = auditInserts[0].map(String).join(' ');
+    expect(written).not.toContain(A_V1.anchor);
+    expect(written).not.toContain(NAME);
+  });
+
+  it('a repeat confirmation, a refusal or a missing account writes no record', async () => {
+    const cases = [
+      fakeAnchorTransaction([{ userId: USER, keyVersion: 'v1' }]), // ALREADY_ANCHORED
+      fakeAnchorTransaction([{ userId: OTHER, keyVersion: 'v1' }]), // IN_USE
+      fakeAnchorTransaction([], { keyVersion: 'v1' }) // ANCHORED_TO_ANOTHER
+    ];
+    const outcomes = [];
+    for (const { prisma } of cases) {
+      outcomes.push((await new UserRepository(prisma, logger).anchorIdentity(USER, [A_V1], A_V1, NAME)).outcome);
+    }
+    const missing = fakeAnchorTransaction();
+    outcomes.push(
+      (await new UserRepository(missing.prisma, logger).anchorIdentity('missing', [A_V1], A_V1, NAME)).outcome
+    );
+
+    expect(outcomes).toEqual(['ALREADY_ANCHORED', 'IN_USE', 'ANCHORED_TO_ANOTHER', 'ACCOUNT_NOT_FOUND']);
+    expect([...cases, missing].flatMap((c) => c.auditInserts)).toHaveLength(0);
+  });
+
+  it('if the record cannot be written, the anchoring fails (and its transaction rolls back)', async () => {
+    const { prisma } = fakeAnchorTransaction();
+    const tx = { $executeRaw: jest.fn(), $queryRaw: jest.fn() };
+    // The audit INSERT fails: anchorIdentity must not report ANCHORED.
+    (prisma as unknown as { $transaction: jest.Mock }).$transaction.mockImplementationOnce(async (work) =>
+      work({
+        ...tx,
+        $executeRaw: jest.fn(async () => 1),
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+          if (strings.join('?').includes('INSERT INTO "audit_event"')) {
+            throw Object.assign(new Error('audit_event is add-only'), { code: 'P2010' });
+          }
+          return [];
+        }),
+        user: { findUnique: jest.fn(async () => ({ id: USER })) },
+        // eslint-disable-next-line camelcase -- the Prisma model name
+        user_identity_anchor: {
+          findMany: jest.fn(async () => []),
+          findUnique: jest.fn(async () => null),
+          create: jest.fn()
+        }
+      })
+    );
+
+    await expect(new UserRepository(prisma, logger).anchorIdentity(USER, [A_V1], A_V1, NAME)).rejects.toBeInstanceOf(
+      InternalServerErrorException
+    );
+  });
+});
+
 const url = process.env.IDENTITY_ANCHOR_TEST_DB_URL;
 
 (url ? describe : describe.skip)('UserRepository — identity anchor on PostgreSQL', () => {
@@ -143,6 +270,56 @@ const url = process.env.IDENTITY_ANCHOR_TEST_DB_URL;
     ]);
 
     expect(results.map((r) => r.outcome).sort()).toEqual(['ALREADY_ANCHORED', 'ANCHORED']);
+  });
+
+  it('writes one IDENTITY_ANCHORED record per anchoring, holding the key version only', async () => {
+    // A fresh account: audit records are add-only and can't be cleaned up between tests.
+    const fresh = randomUUID();
+    const other = randomUUID();
+    await prisma.user.createMany({ data: [fresh, other].map((id) => ({ id, email: `${id}@ndi.bt` })) });
+    const C_V1 = { anchor: hex('d'), keyVersion: 'v1' };
+    const C_V2 = { anchor: hex('e'), keyVersion: 'v2' };
+    const records = (userId: string): Promise<{ action: string; actorId: string; detail: unknown }[]> =>
+      prisma.$queryRaw`SELECT "action", "actorId"::text AS "actorId", "detail" FROM "audit_event"
+        WHERE "principalType" = 'USER' AND "principalId" = ${userId}::uuid ORDER BY "seq"`;
+    try {
+      expect(await repository.anchorIdentity(fresh, [C_V1], C_V1, 'Karma Wangmo')).toEqual({ outcome: 'ANCHORED' });
+      // A repeat confirmation, a refusal for another account, and moving to a new key write nothing more.
+      await repository.anchorIdentity(fresh, [C_V1], C_V1, 'Karma Wangmo');
+      await repository.anchorIdentity(other, [C_V1], C_V1, 'Karma Wangmo');
+      expect(await repository.moveIdentityAnchorToKey(fresh, C_V1, C_V2)).toBe(true);
+
+      const rows = await records(fresh);
+      expect(rows).toEqual([{ action: 'IDENTITY_ANCHORED', actorId: fresh, detail: { keyVersion: 'v1' } }]);
+      expect(JSON.stringify(rows)).not.toContain(C_V1.anchor);
+      expect(JSON.stringify(rows)).not.toContain('Karma Wangmo');
+      expect(await records(other)).toEqual([]);
+    } finally {
+      await prisma.user_identity_anchor.deleteMany({ where: { userId: { in: [fresh, other] } } });
+      await prisma.user.deleteMany({ where: { id: { in: [fresh, other] } } });
+    }
+  });
+
+  it('two accounts confirming the same citizen at once: one anchor, and one record, for the winner only', async () => {
+    const racers = [randomUUID(), randomUUID(), randomUUID()];
+    await prisma.user.createMany({ data: racers.map((id) => ({ id, email: `${id}@ndi.bt` })) });
+    const D_V1 = { anchor: hex('f'), keyVersion: 'v1' };
+    try {
+      const results = await Promise.all(racers.map((id) => repository.anchorIdentity(id, [D_V1], D_V1, 'Pema')));
+      const winner = racers[results.findIndex((r) => 'ANCHORED' === r.outcome)];
+
+      const [{ count }] = await prisma.$queryRaw<{ count: number }[]>`
+        SELECT count(*)::int AS "count" FROM "audit_event"
+        WHERE "action" = 'IDENTITY_ANCHORED' AND "principalId" IN (${racers[0]}::uuid, ${racers[1]}::uuid, ${racers[2]}::uuid)`;
+      expect(count).toBe(1);
+      const [{ principalId }] = await prisma.$queryRaw<{ principalId: string }[]>`
+        SELECT "principalId"::text AS "principalId" FROM "audit_event"
+        WHERE "action" = 'IDENTITY_ANCHORED' AND "principalId" IN (${racers[0]}::uuid, ${racers[1]}::uuid, ${racers[2]}::uuid)`;
+      expect(principalId).toBe(winner);
+    } finally {
+      await prisma.user_identity_anchor.deleteMany({ where: { userId: { in: racers } } });
+      await prisma.user.deleteMany({ where: { id: { in: racers } } });
+    }
   });
 
   it('moves an anchor to the current key only while the account still holds the old one', async () => {

@@ -32,8 +32,8 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaOrganisationInvitationStore } from './organisation-invitations/organisation-invitations.repository';
 import {
   AnchoredIdentityCheck,
+  ChainedInvitationAudit,
   EmailInvitationNotifier,
-  LoggedInvitationAudit,
   MarkedRootAccountPolicy
 } from './organisation-invitations/organisation-invitations.adapters';
 import {
@@ -93,7 +93,7 @@ import {
     },
     { provide: ROOT_ACCOUNT_POLICY, useClass: MarkedRootAccountPolicy },
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
-    { provide: INVITATION_AUDIT, useClass: LoggedInvitationAudit },
+    { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier }
   ],
   exports: [OrganizationRepository]

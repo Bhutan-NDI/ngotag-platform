@@ -69,6 +69,8 @@ export const IDENTITY_CONFIRMATION_STORE = 'IDENTITY_CONFIRMATION_STORE';
 
 export interface IdentityConfirmationStore {
   loadAccount(userId: string): Promise<ConfirmationAccount | null>;
+  /** The public DID of the verifier organisation's agent (`org_agents.orgDid`), or null if it has none. */
+  verifierPublicDid(verifierOrgId: string): Promise<string | null>;
   /** The account marked `isRootAccount` (FLOW-ONB-02 P6), or null while no account is marked. */
   rootAccountId(): Promise<string | null>;
   countStartedSince(userId: string, since: Date): Promise<number>;
@@ -125,11 +127,16 @@ export const IDENTITY_VERIFICATION_GATEWAY = 'IDENTITY_VERIFICATION_GATEWAY';
  * /orgs/:orgId/proofs/oob for it (ADR-001 item 10).
  */
 export interface IdentityVerificationGateway {
+  /**
+   * `verifierDid` goes out as the invitation's goal_code: the NDI app reads goal_code as the verifier's public DID
+   * and refuses the request unless the Trust Registry lists that DID.
+   */
   sendProofRequest(
     verifierOrgId: string,
     presentationDefinition: object,
     expiresInSeconds: number,
-    redirectUri: string
+    redirectUri: string,
+    verifierDid: string
   ): Promise<SentProofRequest>;
   /** Consumes the response_code unless it is still pending. */
   exchangeResponseCode(responseCode: string): Promise<ExchangedResponseCode>;

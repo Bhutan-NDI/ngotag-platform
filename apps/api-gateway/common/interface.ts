@@ -11,6 +11,7 @@ export interface ExceptionResponse {
   message: string | string[];
   error: string;
   statusCode: number;
+  code?: string;
 }
 
 export interface ISession {

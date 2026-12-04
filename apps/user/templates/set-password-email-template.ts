@@ -10,10 +10,10 @@ export interface ISetPasswordLinkOptions extends ISetPasswordLinkContext {
 /** Set-password link email, sent to invited users and on "Send me a new link". */
 export class SetPasswordEmailTemplate {
   public getSetPasswordUrl(options: ISetPasswordLinkOptions): string {
-    const { email, setPasswordToken, platformName, redirectTo, clientAlias, invitationId } = options;
+    const { setPasswordToken, platformName, redirectTo, clientAlias, invitationId } = options;
     const url = new URL('/sign-up', frontEndBaseUrl(platformName));
 
-    url.searchParams.append('email', email);
+    // No email in the URL, where server and CDN logs would keep it; the token already names the address.
     url.searchParams.append('setPasswordToken', setPasswordToken);
     if (redirectTo) {
       url.searchParams.append('redirectTo', redirectTo);
