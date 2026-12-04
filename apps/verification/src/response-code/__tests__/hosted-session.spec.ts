@@ -187,7 +187,8 @@ describe('hosted verification session', () => {
       });
       expect(await declined.service.getHostedStatus(hostedIdOf(declinedResult))).toEqual({
         status: 'declined',
-        returnUrl: declinedResult.returnUrl
+        returnUrl: declinedResult.returnUrl,
+        returnUrlExpiresAt: expect.any(String)
       });
       // TC-HVP-03 / DL-020: the exchange reports failed with reason declined; the page still learns it was declined.
       expect(await declined.service.getProofCallbackResult(codeOf(declinedResult.returnUrl))).toMatchObject({
