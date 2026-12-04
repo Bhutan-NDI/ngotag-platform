@@ -74,6 +74,7 @@ import {
   isSetPasswordTokenExpired
 } from './set-password-token/set-password-token';
 import { SignupErrorCode, setPasswordLinkInvalid, signupError } from './set-password-token/signup-error';
+import { isSelfServiceSignupEnabled } from './self-service-signup';
 import { AddPasskeyDetailsDto, AddUserDetailsUsernameBasedDto } from 'apps/api-gateway/src/user/dto/add-user.dto';
 import { URLUserResetPasswordTemplate } from '../templates/reset-password-template';
 import { toNumber } from '@credebl/common/cast.helper';
@@ -132,6 +133,19 @@ export class UserService {
         if (DISALLOWED_EMAIL_DOMAIN.includes(domain)) {
           throw new BadRequestException(ResponseMessages.user.error.InvalidEmailDomain);
         }
+      }
+
+      // With public sign-up off, only invitees may start one; the gateway drops an invitationId that isn't pending for this address.
+      if (
+        !isSelfServiceSignupEnabled() &&
+        !invitationId &&
+        !(await this.userRepository.hasPendingOrganisationInvitation(email))
+      ) {
+        throw signupError(
+          HttpStatus.FORBIDDEN,
+          ResponseMessages.user.error.signUpByInvitation,
+          SignupErrorCode.SIGN_UP_DISABLED
+        );
       }
 
       const userDetails = await this.userRepository.checkUserExist(email);

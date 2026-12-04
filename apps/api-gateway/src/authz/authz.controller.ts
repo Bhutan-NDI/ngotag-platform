@@ -134,6 +134,11 @@ export class AuthzController {
       .map((alias) => alias.trim()?.toUpperCase())
       .filter(Boolean)
   })
+  @ApiResponse({
+    status: HttpStatus.FORBIDDEN,
+    description:
+      'Public sign-up is switched off and the address has no pending invitation; `code` is SIGN_UP_DISABLED. No record is created and no email is sent.'
+  })
   @ApiOperation({ summary: 'Send verification email', description: 'Send verification email to new user' })
   async create(
     @Query('clientAlias', ClientAliasValidationPipe) clientAlias: string,

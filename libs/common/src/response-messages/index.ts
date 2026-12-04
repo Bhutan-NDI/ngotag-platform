@@ -35,6 +35,7 @@ export const ResponseMessages = {
     error: {
       setPasswordLinkExpired: 'This link has expired. Send me a new link.',
       setPasswordLinkInvalid: 'This link isn’t valid. Start again.',
+      signUpByInvitation: 'Sign-up is by invitation',
       exists: 'User already exists',
       profileNotFound: 'User public profile not found',
       adminAlias: 'Use of ADMIN alias for user creation is forbidden',

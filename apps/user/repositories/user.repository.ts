@@ -38,6 +38,7 @@ import {
   user_org_roles
 } from '@prisma/client';
 import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
+import { InvitationStatus } from 'apps/organization/src/organisation-invitations/organisation-invitations.types';
 
 import { PrismaService } from '@credebl/prisma-service';
 import {
@@ -171,6 +172,18 @@ export class UserRepository {
       }
       throw error;
     }
+  }
+
+  async hasPendingOrganisationInvitation(email: string): Promise<boolean> {
+    // The expiry job runs on a schedule, so a PENDING row may already be past its expiry.
+    const pending = await this.prisma.organisation_invitations.count({
+      where: {
+        email: email.trim().toLowerCase(),
+        status: InvitationStatus.PENDING,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }]
+      }
+    });
+    return 0 < pending;
   }
 
   /** One transaction, so a verified email never ends up without a token to finish sign-up with. */
