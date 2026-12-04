@@ -1,15 +1,19 @@
 import { trim } from '@credebl/common/cast.helper';
+import { ResponseMessages } from '@credebl/common/response-messages';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class AddUserDetailsDto {
-  @ApiProperty({ example: 'awqx@yopmail.com' })
+  @ApiPropertyOptional({
+    example: 'awqx@yopmail.com',
+    description: 'Optional: the address comes from setPasswordToken. If sent, it must match.'
+  })
+  @IsOptional()
   @IsEmail({}, { message: 'Please provide a valid email' })
-  @IsNotEmpty({ message: 'Email is required' })
   @IsString({ message: 'Email should be a string' })
   @Transform(({ value }) => trim(value))
-  email: string;
+  email?: string;
 
   @ApiProperty({ example: 'Alen' })
   @IsNotEmpty({ message: 'First name is required' })
@@ -44,6 +48,15 @@ export class AddUserDetailsDto {
   @IsOptional()
   @IsBoolean({ message: 'isPasswordEncrypted should be boolean. Default is true' })
   isPasswordEncrypted?: boolean = true;
+
+  @ApiProperty({
+    description:
+      'Set-password token: returned by GET /auth/verify, or carried by the set-password link emailed to invited users. Single-use, valid for 30 minutes.'
+  })
+  @IsNotEmpty({ message: ResponseMessages.user.error.setPasswordLinkInvalid })
+  @IsString({ message: ResponseMessages.user.error.setPasswordLinkInvalid })
+  @MaxLength(100, { message: ResponseMessages.user.error.setPasswordLinkInvalid })
+  setPasswordToken: string;
 }
 
 export class AddPasskeyDetailsDto {

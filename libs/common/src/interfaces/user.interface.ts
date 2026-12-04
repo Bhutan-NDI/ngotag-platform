@@ -8,9 +8,14 @@ export interface ISignInUser {
   sessionId?: string;
   refresh_expires_in?: number;
 }
-export interface IVerifyUserEmail {
-  email: string;
-  verificationCode: string;
+/** Returned when the verification link is opened; the client sends it to /auth/signup. */
+export interface IEmailVerifiedResponse {
+  setPasswordToken: string;
+  setPasswordTokenExpiresAt: Date;
+}
+export type SetPasswordTokenStatus = 'valid' | 'expired' | 'invalid';
+export interface ISetPasswordTokenCheck {
+  status: SetPasswordTokenStatus;
 }
 export interface ISendVerificationEmail {
   email: string;

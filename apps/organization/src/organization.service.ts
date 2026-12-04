@@ -16,7 +16,7 @@ import {
 import { PrismaService } from '@credebl/prisma-service';
 import { CommonService } from '@credebl/common';
 import { resolveHttpStatus } from '@credebl/common/exception-normalisation';
-import { OrganizationRepository } from '../repositories/organization.repository';
+import { INVITATION_ANSWER_TX_TIMEOUT_MS, OrganizationRepository } from '../repositories/organization.repository';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OrgRolesService } from '@credebl/org-roles';
 import { OrgRoles } from 'libs/org-roles/enums';
@@ -69,6 +69,11 @@ import * as jwt from 'jsonwebtoken';
 import { ClientTokenDto } from '../dtos/client-token.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { uuidRegex } from '@credebl/common/common.constant';
+
+// Only the error's name is recorded: messages from Keycloak can carry URLs or user details.
+const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+// Shorter than the acceptance transaction, so a slow Keycloak fails the request before Prisma rolls back under it.
+const KEYCLOAK_ROLE_GRANT_TIMEOUT_MS = INVITATION_ANSWER_TX_TIMEOUT_MS - 5_000;
 
 @Injectable()
 export class OrganizationService {
@@ -127,6 +132,10 @@ export class OrganizationService {
 
       if (organizationExist) {
         throw new ConflictException(ResponseMessages.organisation.error.exists);
+      }
+
+      if (await this.organizationRepository.isReservedOrganisationName(createOrgDto.name)) {
+        throw new ConflictException(ResponseMessages.organisation.error.reservedOrgName);
       }
 
       const orgSlug = this.createOrgSlug(createOrgDto.name);
@@ -559,6 +568,15 @@ export class OrganizationService {
   // eslint-disable-next-line camelcase
   async updateOrganization(updateOrgDto: IUpdateOrganization, userId: string, orgId: string): Promise<organisation> {
     try {
+      const currentOrg = await this.organizationRepository.getOrganizationDetails(orgId);
+      const isRename = Boolean(updateOrgDto.name) && updateOrgDto.name !== currentOrg?.name;
+      if (isRename && currentOrg?.isProtected) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.protectedOrgRename);
+      }
+      if (isRename && (await this.organizationRepository.isReservedOrganisationName(updateOrgDto.name, orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.reservedOrgName);
+      }
+
       const organizationExist = await this.organizationRepository.checkOrganizationNameExist(updateOrgDto.name);
 
       if (organizationExist && organizationExist.id !== orgId) {
@@ -1239,9 +1257,7 @@ export class OrganizationService {
     invitation: org_invitations,
     idpId: string,
     userId: string,
-    keycloakUserId: string,
-    orgId: string,
-    status: string
+    keycloakUserId: string
   ): Promise<void> {
     const userDetails = await this.organizationRepository.getUser(userId);
     const token = await this.clientRegistrationService.getManagementToken(
@@ -1269,20 +1285,38 @@ export class OrganizationService {
       return roleObj;
     });
 
-    const data = {
-      status
-    };
+    if (rolesPayload.some((role) => !role)) {
+      throw new NotFoundException(ResponseMessages.organisation.error.invitationRoleNotInIdp);
+    }
 
-    await Promise.all([
-      this.organizationRepository.updateOrgInvitation(invitation.id, data),
-      this.clientRegistrationService.createUserClientRole(
-        idpId,
-        token,
-        keycloakUserId,
-        rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name }))
-      ),
-      this.userOrgRoleService.updateUserOrgRole(userId, orgId, rolesPayload)
-    ]);
+    // Keycloak is called inside the acceptance transaction, so a failure there leaves the invitation pending.
+    let keycloakRoles: 'none' | 'requested' | 'granted' = 'none';
+    try {
+      await this.organizationRepository.acceptOrgInvitation(
+        invitation,
+        userId,
+        rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId })),
+        async () => {
+          keycloakRoles = 'requested';
+          await this.clientRegistrationService.createUserClientRole(
+            idpId,
+            token,
+            keycloakUserId,
+            rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name })),
+            KEYCLOAK_ROLE_GRANT_TIMEOUT_MS
+          );
+          keycloakRoles = 'granted';
+        }
+      );
+    } catch (error) {
+      // Failed attempts are logged, not audited; "requested" or "granted" means Keycloak may hold roles to clean up.
+      this.logger.error(
+        `Accepting org invitation failed: invitationId=${invitation.id} userId=${userId} error=${errorName(
+          error
+        )} keycloakRoles=${keycloakRoles}`
+      );
+      throw error;
+    }
   }
 
   /**
@@ -1408,23 +1442,19 @@ export class OrganizationService {
         );
       }
 
-      const data = {
-        status
-      };
-
       if (status === Invitation.REJECTED) {
-        await this.organizationRepository.updateOrgInvitation(invitationId, data);
+        await this.organizationRepository.rejectOrgInvitation(invitation, userId);
         return ResponseMessages.user.success.invitationReject;
       }
 
       if (organizationDetails.idpId) {
-        await this.updateClientInvitation(invitation, organizationDetails.idpId, userId, keycloakUserId, orgId, status);
+        await this.updateClientInvitation(invitation, organizationDetails.idpId, userId, keycloakUserId);
       } else {
-        await this.organizationRepository.updateOrgInvitation(invitationId, data);
-
-        for (const roleId of invitation.orgRoles) {
-          await this.userOrgRoleService.createUserOrgRole(userId, roleId, orgId);
-        }
+        await this.organizationRepository.acceptOrgInvitation(
+          invitation,
+          userId,
+          invitation.orgRoles.map((roleId) => ({ roleId }))
+        );
       }
 
       return ResponseMessages.user.success.invitationAccept;
@@ -1733,16 +1763,24 @@ export class OrganizationService {
 
   async deleteOrganization(orgId: string, user: user): Promise<IDeleteOrganization> {
     try {
-      const getUser = await this.organizationRepository.getUser(user?.id);
-      // Fetch token and organization details in parallel
-      const [token, organizationDetails] = await Promise.all([
-        this.clientRegistrationService.getManagementToken(getUser?.clientId, getUser?.clientSecret),
-        this.organizationRepository.getOrganizationDetails(orgId)
-      ]);
+      const organizationDetails = await this.organizationRepository.getOrganizationDetails(orgId);
 
       if (!organizationDetails) {
         throw new NotFoundException(ResponseMessages.organisation.error.orgNotFound);
       }
+      // Before any Keycloak role is removed or member emailed: an invitation's rows are permanent control
+      // evidence (FLOW-ONB-02 Annex C), so the organisation it brought on is never deleted.
+      if (0 < (await this.organizationRepository.countInvitationsNamingOrg(orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
+      }
+
+      // Refused before any Keycloak role is removed or member emailed; the database refuses it too.
+      if (organizationDetails.isProtected) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.protectedOrgDelete);
+      }
+
+      const getUser = await this.organizationRepository.getUser(user?.id);
+      const token = await this.clientRegistrationService.getManagementToken(getUser?.clientId, getUser?.clientSecret);
 
       const organizationInvitationDetails = await this.organizationRepository.getOrgInvitationsByOrg(orgId);
 
@@ -2031,8 +2069,13 @@ export class OrganizationService {
     }
   }
 
-  async deleteOrganizationInvitation(orgId: string, invitationId: string): Promise<boolean> {
+  async deleteOrganizationInvitation(orgId: string, invitationId: string, userId: string): Promise<boolean> {
     try {
+      // The audit record names who revoked it, so an unattributed request is refused.
+      if (!userId) {
+        throw new BadRequestException(ResponseMessages.organisation.error.invitationActorRequired);
+      }
+
       const invitationDetails = await this.organizationRepository.getInvitationById(invitationId);
 
       // Check invitation is present
@@ -2050,7 +2093,7 @@ export class OrganizationService {
         throw new BadRequestException(ResponseMessages.organisation.error.invitationStatusInvalid);
       }
 
-      await this.organizationRepository.deleteOrganizationInvitation(invitationId);
+      await this.organizationRepository.revokeOrgInvitation(invitationDetails, userId);
 
       return true;
     } catch (error) {

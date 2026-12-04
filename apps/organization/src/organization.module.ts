@@ -25,6 +25,24 @@ import { ConfigModule as PlatformConfig } from '@credebl/config/config.module';
 import { LoggerModule } from '@credebl/logger/logger.module';
 import { ContextInterceptorModule } from '@credebl/context/contextInterceptorModule';
 import { NATSClient } from '@credebl/common/NATSClient';
+import { OrganisationInvitationsController } from './organisation-invitations/organisation-invitations.controller';
+import { OrganisationInvitationsService } from './organisation-invitations/organisation-invitations.service';
+import { OrganisationInvitationExpiryScheduler } from './organisation-invitations/organisation-invitation-expiry.scheduler';
+import { ScheduleModule } from '@nestjs/schedule';
+import { PrismaOrganisationInvitationStore } from './organisation-invitations/organisation-invitations.repository';
+import {
+  AnchoredIdentityCheck,
+  ChainedInvitationAudit,
+  EmailInvitationNotifier,
+  MarkedRootAccountPolicy
+} from './organisation-invitations/organisation-invitations.adapters';
+import {
+  IDENTITY_CONFIRMATION_CHECK,
+  INVITATION_AUDIT,
+  INVITATION_NOTIFIER,
+  ORGANISATION_INVITATION_STORE,
+  ROOT_ACCOUNT_POLICY
+} from './organisation-invitations/organisation-invitations.types';
 @Module({
   imports: [
     ClientsModule.register([
@@ -44,9 +62,10 @@ import { NATSClient } from '@credebl/common/NATSClient';
     LoggerModule,
     PlatformConfig,
     ContextInterceptorModule,
-    CacheModule.register()
+    CacheModule.register(),
+    ScheduleModule.forRoot()
   ],
-  controllers: [OrganizationController],
+  controllers: [OrganizationController, OrganisationInvitationsController],
   providers: [
     OrganizationService,
     OrganizationRepository,
@@ -62,7 +81,20 @@ import { NATSClient } from '@credebl/common/NATSClient';
     UserActivityService,
     ClientRegistrationService,
     KeycloakUrlService,
-    NATSClient
+    NATSClient,
+    // Kind O and Kind A invitations (FLOW-ONB-02)
+    OrganisationInvitationsService,
+    OrganisationInvitationExpiryScheduler,
+    {
+      provide: ORGANISATION_INVITATION_STORE,
+      useFactory: (prisma: PrismaService): PrismaOrganisationInvitationStore =>
+        new PrismaOrganisationInvitationStore(prisma),
+      inject: [PrismaService]
+    },
+    { provide: ROOT_ACCOUNT_POLICY, useClass: MarkedRootAccountPolicy },
+    { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
+    { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
+    { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier }
   ],
   exports: [OrganizationRepository]
 })

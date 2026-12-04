@@ -232,8 +232,8 @@ export class OrganizationService extends BaseService {
     return this.natsClient.sendNatsMessage(this.serviceProxy, 'delete-org-client-credentials', payload);
   }
 
-  async deleteOrganizationInvitation(orgId: string, invitationId: string): Promise<boolean> {
-    const payload = { orgId, invitationId };
+  async deleteOrganizationInvitation(orgId: string, invitationId: string, userId: string): Promise<boolean> {
+    const payload = { orgId, invitationId, userId };
     return this.natsClient.sendNatsMessage(this.serviceProxy, 'delete-organization-invitation', payload);
   }
 

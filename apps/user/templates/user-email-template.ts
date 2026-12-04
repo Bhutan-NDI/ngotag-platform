@@ -1,3 +1,6 @@
+import { escapeHtml } from './escape-html';
+import { frontEndBaseUrl } from './front-end-url';
+
 export class URLUserEmailTemplate {
   public getUserURLTemplate(
     email: string,
@@ -8,12 +11,7 @@ export class URLUserEmailTemplate {
     clientAlias?: string,
     invitationId?: string
   ): string {
-    const baseDomain =
-      process.env.MOBILE_VERIFIER_PLATFORM_NAME &&
-      process.env.MOBILE_VERIFIER_PLATFORM_NAME.toLowerCase() === platformName?.toLowerCase()
-        ? process.env.MOBILE_VERIFIER_FRONT_END_URL || process.env.FRONT_END_URL
-        : process.env.FRONT_END_URL;
-    const apiUrl = new URL('/verify-email-success', baseDomain);
+    const apiUrl = new URL('/verify-email-success', frontEndBaseUrl(platformName));
 
     apiUrl.searchParams.append('verificationCode', verificationCode);
     apiUrl.searchParams.append('email', email);
@@ -30,11 +28,12 @@ export class URLUserEmailTemplate {
       apiUrl.searchParams.append('invitationId', invitationId);
     }
 
-    const validUrl = apiUrl.href;
+    const validUrl = escapeHtml(apiUrl.href);
 
-    const logoUrl = brandLogoUrl || process.env.BRAND_LOGO;
-    const platform = platformName || process.env.PLATFORM_NAME;
-    const poweredBy = platformName || process.env.POWERED_BY;
+    const emailText = escapeHtml(email);
+    const logoUrl = escapeHtml(brandLogoUrl || process.env.BRAND_LOGO);
+    const platform = escapeHtml(platformName || process.env.PLATFORM_NAME);
+    const poweredBy = escapeHtml(platformName || process.env.POWERED_BY);
     try {
       return `<!DOCTYPE html>
       <html lang="en">
@@ -55,10 +54,10 @@ export class URLUserEmailTemplate {
             <div style="font-family: Montserrat; font-style: normal; font-weight: 500;
               font-size: 15px; line-height: 24px;color: #00000;">
                   <p style="margin-top:0px">
-                      Hello ${email},
+                      Hello ${emailText},
                   </p>
                   <p>
-                  We are excited to welcome you to the ${platform} Platform. Your user account ${email} has been successfully created. 
+                  We are excited to welcome you to the ${platform} Platform. Your user account ${emailText} has been successfully created. 
                   </p><p>
                   To complete the verification process, please click on the "Verify" button or use the provided verification link below:
                    </p>

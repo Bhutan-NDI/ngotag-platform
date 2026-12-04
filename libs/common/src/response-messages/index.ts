@@ -28,9 +28,14 @@ export const ResponseMessages = {
       cityVerificationCode: 'All cities has been fetched successfully',
       logout: 'User logout successfully',
       fetchAllSession: 'User Sessions fetched Successfully',
-      sessionDelete: 'Session deleted Successfully'
+      sessionDelete: 'Session deleted Successfully',
+      setPasswordLinkSent: 'We have sent you a new link. Check your email.',
+      setPasswordTokenChecked: 'Set-password token checked'
     },
     error: {
+      setPasswordLinkExpired: 'This link has expired. Send me a new link.',
+      setPasswordLinkInvalid: 'This link isn’t valid. Start again.',
+      signUpByInvitation: 'Sign-up is by invitation',
       exists: 'User already exists',
       profileNotFound: 'User public profile not found',
       adminAlias: 'Use of ADMIN alias for user creation is forbidden',
@@ -105,6 +110,9 @@ export const ResponseMessages = {
     },
     error: {
       exists: 'An organization name is already exist',
+      protectedOrgRename: 'This organization is protected and cannot be renamed',
+      protectedOrgDelete: 'This organization is protected and cannot be deleted',
+      reservedOrgName: 'This organization name is reserved',
       orgProfileNotFound: 'Organization public profile not found',
       orgSlugIsRequired: 'orgSlug is required',
       invitationIdIsRequired: 'Invitation Id is required',
@@ -119,9 +127,14 @@ export const ResponseMessages = {
       notFound: 'Organization agent not found',
       orgNotFound: 'Organization does not exists',
       orgMigrationInProgress: 'The organization has a wallet move in progress and cannot be deleted until it ends',
+      orgNamedByInvitation:
+        'This organization was brought on by an invitation, which is kept as permanent control evidence, so it cannot be deleted',
       orgDataNotFoundInkeycloak: 'Organization not found in keycloak',
       orgNotMatch: 'Organization does not have access',
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',
+      invitationAlreadyAnswered: 'This invitation has already been answered or withdrawn',
+      invitationActorRequired: 'The user revoking the invitation is required',
+      invitationRoleNotInIdp: 'A role in this invitation does not exist in the organization identity provider',
       credentialsNotUpdate: 'Unable to update organization credentials',
       invalidOrgId: 'Invalid format for orgId',
       orgIdIsRequired: 'OrgId is required',
