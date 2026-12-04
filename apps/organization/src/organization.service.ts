@@ -69,6 +69,7 @@ import * as jwt from 'jsonwebtoken';
 import { ClientTokenDto } from '../dtos/client-token.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { uuidRegex } from '@credebl/common/common.constant';
+import { forOrganisationList } from './organisation-directory';
 
 @Injectable()
 export class OrganizationService {
@@ -667,10 +668,9 @@ export class OrganizationService {
     role?: string
   ): Promise<IGetOrganization> {
     try {
+      const allOrganisations = await this.organizationRepository.isPlatformAdmin(userId);
       const query = {
-        userOrgRoles: {
-          some: { userId }
-        },
+        ...(allOrganisations ? {} : { userOrgRoles: { some: { userId } } }),
         OR: [
           { name: { contains: search, mode: 'insensitive' } },
           { description: { contains: search, mode: 'insensitive' } }
@@ -685,7 +685,8 @@ export class OrganizationService {
         pageNumber,
         pageSize,
         role,
-        userId
+        userId,
+        allOrganisations
       );
 
       const { organizations } = getOrgs;
@@ -693,9 +694,10 @@ export class OrganizationService {
       if (!organizations?.length) {
         throw new NotFoundException(ResponseMessages.organisation.error.organizationNotFound);
       }
-      const updatedOrgs = organizations.map((org) => ({
-        ...org
-      }));
+      // A platform admin lists every organisation, but only as a directory: no access to those it holds no role in.
+      const updatedOrgs = allOrganisations
+        ? organizations.map(forOrganisationList)
+        : organizations.map((org) => ({ ...org }));
 
       return {
         totalCount: getOrgs.totalCount,
