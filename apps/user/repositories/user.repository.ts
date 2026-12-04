@@ -162,13 +162,9 @@ export class UserRepository {
       });
     } catch (error) {
       this.logger.error(`Error in createInvitedUserWithSetPasswordToken: ${error.code ?? error.name}`);
-      // A simultaneous request for the same address got there first and is sending its link.
+      // A simultaneous request for the same address got there first; answer as the pre-check would have.
       if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
-        throw signupError(
-          HttpStatus.TOO_MANY_REQUESTS,
-          ResponseMessages.user.error.signupLinkResendTooSoon,
-          SignupErrorCode.RESEND_TOO_SOON
-        );
+        throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
       }
       throw error;
     }
@@ -187,7 +183,7 @@ export class UserRepository {
           throw signupError(
             HttpStatus.CONFLICT,
             ResponseMessages.user.error.verifiedEmail,
-            SignupErrorCode.EMAIL_ALREADY_VERIFIED
+            SignupErrorCode.VERIFICATION_LINK_USED
           );
         }
         const verifiedUser = await tx.user.findUniqueOrThrow({ where: { email }, select: { id: true } });
@@ -247,60 +243,6 @@ export class UserRepository {
       ]);
     } catch (error) {
       this.logger.error(`Error in completeSignupWithSetPasswordToken: ${error.code ?? error.name}`);
-      throw error;
-    }
-  }
-
-  /** Conditional update, so of two simultaneous resend requests only one gets to send an email. */
-  async claimSignupLinkResend(userId: string, cooldownMs: number, now: Date = new Date()): Promise<boolean> {
-    try {
-      const { count } = await this.prisma.user.updateMany({
-        where: { id: userId, lastChangedDateTime: { lte: new Date(now.getTime() - cooldownMs) } },
-        data: { lastChangedDateTime: now }
-      });
-      return 0 < count;
-    } catch (error) {
-      this.logger.error(`Error in claimSignupLinkResend: ${error.code ?? error.name}`);
-      throw error;
-    }
-  }
-
-  async getSetPasswordLinkContext(userId: string): Promise<ISetPasswordLinkContext | null> {
-    try {
-      const record = await this.prisma.user_set_password_token.findUnique({
-        where: { userId },
-        select: { linkContext: true }
-      });
-      return record ? ((record.linkContext ?? {}) as ISetPasswordLinkContext) : null;
-    } catch (error) {
-      this.logger.error(`Error in getSetPasswordLinkContext: ${error.code ?? error.name}`);
-      throw error;
-    }
-  }
-
-  /** Replaces any earlier token, so only the newest link works. */
-  async storeSetPasswordToken(
-    userId: string,
-    issued: IIssuedSetPasswordToken,
-    linkContext: ISetPasswordLinkContext
-  ): Promise<void> {
-    try {
-      await this.prisma.user_set_password_token.upsert({
-        where: { userId },
-        create: { userId, tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, linkContext },
-        update: { tokenHash: issued.tokenHash, expiresAt: issued.expiresAt, linkContext, createDateTime: new Date() }
-      });
-    } catch (error) {
-      this.logger.error(`Error in storeSetPasswordToken: ${error.code ?? error.name}`);
-      throw error;
-    }
-  }
-
-  async replaceVerificationCode(userId: string, verificationCode: string): Promise<void> {
-    try {
-      await this.prisma.user.updateMany({ where: { id: userId, isEmailVerified: false }, data: { verificationCode } });
-    } catch (error) {
-      this.logger.error(`Error in replaceVerificationCode: ${error.code ?? error.name}`);
       throw error;
     }
   }

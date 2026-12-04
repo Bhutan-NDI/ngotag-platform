@@ -22,7 +22,6 @@ import {
   ISignUpUserResponse,
   IUserInvitations,
   IEmailVerifiedResponse,
-  ISendVerificationMailResponse,
   ISetPasswordTokenCheck
 } from '@credebl/common/interfaces/user.interface';
 // eslint-disable-next-line camelcase
@@ -57,9 +56,7 @@ export class UserController {
    * @returns User's verification email sent status
    */
   @MessagePattern({ cmd: 'send-verification-mail' })
-  async sendVerificationMail(payload: {
-    userEmailVerification: ISendVerificationEmail;
-  }): Promise<ISendVerificationMailResponse> {
+  async sendVerificationMail(payload: { userEmailVerification: ISendVerificationEmail }): Promise<user> {
     return this.userService.sendVerificationMail(payload.userEmailVerification);
   }
 

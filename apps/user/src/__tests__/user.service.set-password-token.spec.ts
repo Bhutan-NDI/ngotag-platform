@@ -7,7 +7,6 @@ import {
   IIssuedSetPasswordToken,
   ISetPasswordLinkContext,
   SET_PASSWORD_TOKEN_TTL_MS,
-  SIGNUP_LINK_RESEND_COOLDOWN_MS,
   generateSetPasswordToken,
   hashSetPasswordToken
 } from '../set-password-token/set-password-token';
@@ -35,7 +34,6 @@ interface IFakeUser {
   supabaseUserId: string | null;
   clientId: string;
   clientSecret: string;
-  lastChangedDateTime: Date;
 }
 
 interface IFakeToken {
@@ -60,7 +58,6 @@ class FakeUserRepository {
       supabaseUserId: null,
       clientId: 'client-1',
       clientSecret: 'client-secret',
-      lastChangedDateTime: new Date(),
       ...overrides
     };
     this.users.set(email, created);
@@ -73,11 +70,6 @@ class FakeUserRepository {
 
   byId(userId: string): IFakeUser | undefined {
     return [...this.users.values()].find((u) => u.id === userId);
-  }
-
-  // Moves the last-sent time back past the cooldown, as if the person came back later.
-  later(email: string): void {
-    this.users.get(email).lastChangedDateTime = new Date(Date.now() - SIGNUP_LINK_RESEND_COOLDOWN_MS - 1000);
   }
 
   checkUserExist = jest.fn(async (email: string) => this.users.get(email) ?? null);
@@ -126,29 +118,6 @@ class FakeUserRepository {
     owner.isEmailVerified = true;
     this.tokens.delete(userId);
   });
-  createUser = jest.fn(async (details: { email: string }, verifyCode: string) =>
-    this.addUser(details.email, { verificationCode: verifyCode, isEmailVerified: false })
-  );
-  claimSignupLinkResend = jest.fn(async (userId: string, cooldownMs: number) => {
-    const owner = this.byId(userId);
-    if (owner.lastChangedDateTime.getTime() > Date.now() - cooldownMs) {
-      return false;
-    }
-    owner.lastChangedDateTime = new Date();
-    return true;
-  });
-  getSetPasswordLinkContext = jest.fn(async (userId: string) => this.tokens.get(userId)?.linkContext ?? null);
-  storeSetPasswordToken = jest.fn(
-    async (userId: string, issued: IIssuedSetPasswordToken, linkContext: ISetPasswordLinkContext) => {
-      this.giveToken(userId, issued, linkContext);
-    }
-  );
-  replaceVerificationCode = jest.fn(async (userId: string, verificationCode: string) => {
-    const owner = this.byId(userId);
-    if (!owner.isEmailVerified) {
-      owner.verificationCode = verificationCode;
-    }
-  });
   deleteUnfinishedInvitedUser = jest.fn(async (userId: string) => {
     const owner = this.byId(userId);
     this.tokens.delete(userId);
@@ -170,7 +139,6 @@ function buildUserService(): {
   const clientRegistrationService = {
     getManagementToken: jest.fn(async () => 'mgmt-token'),
     createUser: createKeycloakUser,
-    getClientRedirectUrl: jest.fn(async () => [{ redirectUris: ['https://studio.example.test/callback'] }]),
     getAllRealmRoles: jest.fn(async () => [{ id: 'role-holder', name: OrgRoles.HOLDER }]),
     createUserHolderRole: jest.fn()
   };
@@ -384,10 +352,8 @@ describe('Invitation link: the token goes to the invited inbox only', () => {
   it('creates the account unverified and emails the link, returning no token to the caller', async () => {
     const { service, repo, sendEmail } = buildUserService();
 
-    const sent = await service.sendVerificationMail({ ...invitation } as never);
+    const created = await service.sendVerificationMail({ ...invitation } as never);
 
-    expect(sent).toEqual({ isEmailVerified: false, setPasswordLinkSent: true });
-    const created = repo.users.get(INVITED);
     expect(created.isEmailVerified).toBe(false);
     const { to, url } = linkInLastEmail(sendEmail);
     const token = url.searchParams.get('setPasswordToken');
@@ -395,6 +361,7 @@ describe('Invitation link: the token goes to the invited inbox only', () => {
     expect(url.searchParams.get('invitationId')).toBe('invitation-1');
     expect(url.searchParams.has('email')).toBe(false);
     expect(repo.tokens.get(created.id).tokenHash).toBe(hashSetPasswordToken(token));
+    expect(JSON.stringify(created)).not.toContain(token);
   });
 
   it('closes the takeover: knowing the address and the invitation is not enough to set the password', async () => {
@@ -408,8 +375,7 @@ describe('Invitation link: the token goes to the invited inbox only', () => {
 
   it('marks the email verified only when the emailed token is used', async () => {
     const { service, repo, sendEmail } = buildUserService();
-    await service.sendVerificationMail({ ...invitation } as never);
-    const created = repo.users.get(INVITED);
+    const created = await service.sendVerificationMail({ ...invitation } as never);
     const token = linkInLastEmail(sendEmail).url.searchParams.get('setPasswordToken');
 
     await expect(service.createUserForToken(signupPayload(INVITED, token))).resolves.toEqual({ userId: created.id });
@@ -492,103 +458,8 @@ describe('"Send me a new link"', () => {
   });
 });
 
-describe('Recovering a lost or unfinished sign-up through POST /auth/verification-mail', () => {
-  const request = { email: INVITED, clientAlias: 'STUDIO', platformName: 'NDI' };
-
-  it('emails a verified address with no account a fresh set-password link; the old token stops working', async () => {
-    const { service, repo, sendEmail } = buildUserService();
-    const owner = repo.addUser(INVITED);
-    const old = generateSetPasswordToken();
-    repo.giveToken(owner.id, old);
-    repo.later(INVITED);
-
-    await expect(service.sendVerificationMail({ ...request } as never)).resolves.toEqual({
-      isEmailVerified: true,
-      setPasswordLinkSent: true
-    });
-
-    const { to, url } = linkInLastEmail(sendEmail);
-    expect(to).toBe(INVITED);
-    expect(url.pathname).toBe('/sign-up');
-    expect(url.searchParams.has('email')).toBe(false);
-    await expectRefused(service.createUserForToken(signupPayload(INVITED, old.token)), 400, INVALID);
-    await expect(
-      service.createUserForToken(signupPayload(undefined, url.searchParams.get('setPasswordToken')))
-    ).resolves.toEqual({ userId: owner.id });
-  });
-
-  it('emails an invitee who lost the link a new one, keeping the invitation', async () => {
-    const { service, repo, sendEmail } = buildUserService();
-    await service.sendVerificationMail({ ...request, invitationId: 'invitation-1' } as never);
-    const firstToken = linkInLastEmail(sendEmail).url.searchParams.get('setPasswordToken');
-    repo.later(INVITED);
-
-    await expect(service.sendVerificationMail({ ...request } as never)).resolves.toEqual({
-      isEmailVerified: false,
-      setPasswordLinkSent: true
-    });
-
-    const { url } = linkInLastEmail(sendEmail);
-    expect(url.searchParams.get('invitationId')).toBe('invitation-1');
-    await expectRefused(service.createUserForToken(signupPayload(INVITED, firstToken)), 400, INVALID);
-    await expect(
-      service.createUserForToken(signupPayload(INVITED, url.searchParams.get('setPasswordToken')))
-    ).resolves.toEqual({ userId: repo.users.get(INVITED).id });
-  });
-
-  it('sends an unverified address a new verification link; only the new one works', async () => {
-    const { service, repo, sendEmail } = buildUserService();
-    await service.sendVerificationMail({ ...request } as never);
-    const oldCode = repo.users.get(INVITED).verificationCode;
-    repo.later(INVITED);
-
-    await expect(service.sendVerificationMail({ ...request } as never)).resolves.toEqual({
-      isEmailVerified: false,
-      setPasswordLinkSent: false
-    });
-
-    const { to, url } = linkInLastEmail(sendEmail);
-    const newCode = url.searchParams.get('verificationCode');
-    expect(to).toBe(INVITED);
-    expect(newCode).not.toBe(oldCode);
-    await expect(service.verifyEmail({ email: INVITED, verificationCode: oldCode } as never)).rejects.toBeInstanceOf(
-      RpcException
-    );
-    await expect(service.verifyEmail({ email: INVITED, verificationCode: newCode } as never)).resolves.toEqual(
-      expect.objectContaining({ setPasswordToken: expect.any(String) })
-    );
-  });
-
-  it('refuses a second request within the cooldown and sends nothing', async () => {
-    const { service, repo, sendEmail } = buildUserService();
-    repo.addUser(INVITED);
-
-    await expectRefused(
-      service.sendVerificationMail({ ...request } as never),
-      429,
-      ResponseMessages.user.error.signupLinkResendTooSoon,
-      SignupErrorCode.RESEND_TOO_SOON
-    );
-    expect(sendEmail).not.toHaveBeenCalled();
-  });
-
-  it('refuses an address that already has an account with ACCOUNT_EXISTS', async () => {
-    const { service, repo, sendEmail } = buildUserService();
-    repo.addUser(INVITED, { keycloakUserId: 'kc-1' });
-    repo.later(INVITED);
-
-    await expectRefused(
-      service.sendVerificationMail({ ...request } as never),
-      409,
-      ResponseMessages.user.error.exists,
-      SignupErrorCode.ACCOUNT_EXISTS
-    );
-    expect(sendEmail).not.toHaveBeenCalled();
-  });
-});
-
-describe('GET /auth/verify on an address that is already verified says whether sign-up finished', () => {
-  it('answers EMAIL_ALREADY_VERIFIED when there is no account yet', async () => {
+describe('Opening a verification link that was already used', () => {
+  it('answers VERIFICATION_LINK_USED and issues no new token', async () => {
     const { service, repo } = buildUserService();
     repo.addUser(INVITED, { verificationCode: 'code-123' });
 
@@ -596,20 +467,9 @@ describe('GET /auth/verify on an address that is already verified says whether s
       service.verifyEmail({ email: INVITED, verificationCode: 'code-123' } as never),
       409,
       ResponseMessages.user.error.verifiedEmail,
-      SignupErrorCode.EMAIL_ALREADY_VERIFIED
+      SignupErrorCode.VERIFICATION_LINK_USED
     );
-  });
-
-  it('answers ACCOUNT_EXISTS when sign-up is complete', async () => {
-    const { service, repo } = buildUserService();
-    repo.addUser(INVITED, { verificationCode: 'code-123', keycloakUserId: 'kc-1' });
-
-    await expectRefused(
-      service.verifyEmail({ email: INVITED, verificationCode: 'code-123' } as never),
-      409,
-      ResponseMessages.user.error.exists,
-      SignupErrorCode.ACCOUNT_EXISTS
-    );
+    expect(repo.tokens.size).toBe(0);
   });
 
   it('answers VERIFICATION_LINK_INVALID for a wrong code, without saying anything about the address', async () => {
@@ -626,17 +486,13 @@ describe('GET /auth/verify on an address that is already verified says whether s
 });
 
 describe('POST /auth/set-password-token/check', () => {
-  it('reports a valid token with its address, and does not use it up', async () => {
+  it('reports a valid token without its address, and does not use it up', async () => {
     const { service, repo } = buildUserService();
     const owner = repo.addUser(INVITED);
     const issued = generateSetPasswordToken();
     repo.giveToken(owner.id, issued);
 
-    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({
-      status: 'valid',
-      email: INVITED,
-      expiresAt: issued.expiresAt
-    });
+    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({ status: 'valid' });
     await expect(service.createUserForToken(signupPayload(undefined, issued.token))).resolves.toEqual({
       userId: owner.id
     });
@@ -648,12 +504,10 @@ describe('POST /auth/set-password-token/check', () => {
     const issued = generateSetPasswordToken(new Date(Date.now() - SET_PASSWORD_TOKEN_TTL_MS - 1000));
     repo.giveToken(owner.id, issued);
 
-    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual(
-      expect.objectContaining({ status: 'expired', email: INVITED })
-    );
+    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({ status: 'expired' });
   });
 
-  it('reports unknown, missing and used tokens as invalid, with no address', async () => {
+  it('reports unknown, missing and used tokens as invalid', async () => {
     const { service, repo } = buildUserService();
     const owner = repo.addUser(INVITED);
     const issued = generateSetPasswordToken();

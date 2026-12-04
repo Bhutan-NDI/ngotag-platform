@@ -13,17 +13,9 @@ export interface IEmailVerifiedResponse {
   setPasswordToken: string;
   setPasswordTokenExpiresAt: Date;
 }
-/** What POST /auth/verification-mail emailed: a set-password link, or a link to verify the address first. */
-export interface ISendVerificationMailResponse {
-  isEmailVerified: boolean;
-  setPasswordLinkSent: boolean;
-}
 export type SetPasswordTokenStatus = 'valid' | 'expired' | 'invalid';
-/** email and expiresAt are only set for a valid or expired token. */
 export interface ISetPasswordTokenCheck {
   status: SetPasswordTokenStatus;
-  email?: string;
-  expiresAt?: Date;
 }
 export interface ISendVerificationEmail {
   email: string;

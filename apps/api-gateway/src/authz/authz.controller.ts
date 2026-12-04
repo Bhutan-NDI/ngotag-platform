@@ -105,7 +105,7 @@ export class AuthzController {
   @ApiOperation({
     summary: 'Verify user’s email',
     description:
-      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires. An already verified address gets 409 with code ACCOUNT_EXISTS (sign-up finished) or EMAIL_ALREADY_VERIFIED (no account yet: call POST /auth/verification-mail for a new set-password link).'
+      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires. A link that was already used gets 409 with code VERIFICATION_LINK_USED; an unknown one gets 401 VERIFICATION_LINK_INVALID.'
   })
   async verifyEmail(@Query() query: EmailVerificationDto, @Res() res: Response): Promise<Response> {
     const verified = await this.authzService.verifyEmail(query);
@@ -134,11 +134,7 @@ export class AuthzController {
       .map((alias) => alias.trim()?.toUpperCase())
       .filter(Boolean)
   })
-  @ApiOperation({
-    summary: 'Send verification email',
-    description:
-      'Emails a verification link, or a set-password link for an invited or already verified address. An address with no account yet can call this again for a fresh link (once a minute, else 429 RESEND_TOO_SOON); an existing account gets 409 ACCOUNT_EXISTS.'
-  })
+  @ApiOperation({ summary: 'Send verification email', description: 'Send verification email to new user' })
   async create(
     @Query('clientAlias', ClientAliasValidationPipe) clientAlias: string,
     @Body() userEmailVerification: UserEmailVerificationDto,
@@ -160,14 +156,14 @@ export class AuthzController {
       }
     }
 
-    const sent = await this.authzService.sendVerificationMail(userEmailVerification);
+    const createdUser = await this.authzService.sendVerificationMail(userEmailVerification);
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.CREATED,
       message: ResponseMessages.user.success.sendVerificationCode,
-      // Either kind of link means "check your inbox"; setPasswordLinkSent says which one went out.
+      // A valid invitation gets a set-password link instead of a verification link; both mean "check your inbox".
       data: {
-        isEmailVerified: Boolean(sent?.isEmailVerified),
-        setPasswordLinkSent: Boolean(sent?.setPasswordLinkSent)
+        isEmailVerified: Boolean(createdUser?.isEmailVerified),
+        setPasswordLinkSent: Boolean(userEmailVerification.invitationId)
       }
     };
     return res.status(HttpStatus.CREATED).json(finalResponse);
@@ -196,7 +192,7 @@ export class AuthzController {
   @ApiOperation({
     summary: 'Check a set-password token',
     description:
-      'Returns { status: valid | expired | invalid }, plus the address and expiry for a valid or expired token. The token is not used up.'
+      'Returns { status: valid | expired | invalid }. The token is not used up.'
   })
   async checkSetPasswordToken(@Body() body: SetPasswordLinkDto, @Res() res: Response): Promise<Response> {
     const checked = await this.authzService.checkSetPasswordToken(body.setPasswordToken);
