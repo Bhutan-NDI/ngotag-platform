@@ -240,7 +240,6 @@ export interface InvitationAuditEvent {
     | 'DECLINED'
     | 'EXPIRED'
     | 'VOIDED'
-    | 'RESENT'
     | 'REVOKED';
   invitationId: string;
   kind: InvitationKind;

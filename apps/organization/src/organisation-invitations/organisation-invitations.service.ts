@@ -474,22 +474,21 @@ export class OrganisationInvitationsService {
     await this.assertPending(invitation);
 
     const now = new Date();
-    const resent = await this.store.transaction(async (tx) => {
-      const updated = await tx.updateIfStatus(invitation.id, InvitationStatus.PENDING, {
-        lastSentAt: now,
-        lastChangedBy: actor.id,
-        lastChangedDateTime: now
-      });
-      if (!updated) {
-        throw invitationError(InvitationErrorCode.WRONG_STATE);
-      }
-      await this.record(tx, 'RESENT', updated, actor.id);
-      return updated;
+    const resent = await this.store.updateIfStatus(invitation.id, InvitationStatus.PENDING, {
+      lastSentAt: now,
+      lastChangedBy: actor.id,
+      lastChangedDateTime: now
     });
+    if (!resent) {
+      throw invitationError(InvitationErrorCode.WRONG_STATE);
+    }
     if (isRoot) {
       this.logger.warn(`[security] ROOT_ACCOUNT_USED: root account resent invitation ${resent.id}`);
     }
-    return { invitation: resent, created: false, delivered: await this.send(resent) };
+    const delivered = await this.send(resent);
+    // A resend changes no membership, authority or trust, so it is logged, not written to the audit store.
+    this.logger.log(`Invitation ${resent.id} resent by ${actor.id}; delivered: ${delivered}`);
+    return { invitation: resent, created: false, delivered };
   }
 
   /**

@@ -7,7 +7,7 @@
  */
 import { HttpException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { AuditTransaction } from '@credebl/audit-chain';
+import { AuditTransaction, MAX_DETAIL_BYTES } from '@credebl/audit-chain';
 import { NormalisedEntry } from '@credebl/audit-chain/entry';
 import { CreateInvitationInput, OrganisationInvitationsService } from '../organisation-invitations.service';
 import { ChainedInvitationAudit } from '../organisation-invitations.adapters';
@@ -836,7 +836,7 @@ describe('OrganisationInvitationsService', () => {
       ctx.notifier.invitationSent.mockClear();
     });
 
-    it('sends the same invitation again: same link and expiry, lastSentAt moves, recorded as RESENT', async () => {
+    it('sends the same invitation again: same link and expiry, lastSentAt moves', async () => {
       const { invitation, delivered } = await ctx.service.resend(dorji, sent.id);
 
       expect(delivered).toBe(true);
@@ -844,7 +844,14 @@ describe('OrganisationInvitationsService', () => {
       expect(invitation.expiresAt).toEqual(sent.expiresAt);
       expect(invitation.status).toBe(InvitationStatus.PENDING);
       expect(invitation.lastSentAt.getTime()).toBeGreaterThanOrEqual(sent.lastSentAt.getTime());
-      expect(ctx.store.audit.map((e) => e.action)).toContain('RESENT');
+    });
+
+    it('is logged with who resent it and whether it went, not written to the audit store', async () => {
+      const before = ctx.store.entries.length;
+      await ctx.service.resend(dorji, sent.id);
+
+      expect(ctx.store.entries).toHaveLength(before);
+      expect(ctx.logs).toContain(`Invitation ${sent.id} resent by ${dorji.id}; delivered: true`);
     });
 
     it('E8: a failed delivery reports delivered: false and changes nothing else', async () => {
@@ -852,6 +859,7 @@ describe('OrganisationInvitationsService', () => {
       const { invitation, delivered } = await ctx.service.resend(dorji, sent.id);
       expect(delivered).toBe(false);
       expect(invitation.status).toBe(InvitationStatus.PENDING);
+      expect(ctx.logs).toContain(`Invitation ${sent.id} resent by ${dorji.id}; delivered: false`);
     });
 
     it('only the inviter may resend (E1)', async () => {
@@ -1133,6 +1141,59 @@ describe('OrganisationInvitationsService', () => {
       });
     });
 
+    describe('typed text longer than the audit record allows', () => {
+      // Dzongkha takes 3 bytes a character in UTF-8, and an emoji 4 bytes for 2 characters.
+      const dzongkha = (length: number): string => 'ཀ'.repeat(length);
+      const detailBytes = (entry: NormalisedEntry): number => Buffer.byteLength(JSON.stringify(entry.detail), 'utf8');
+
+      it('fits a root-issued Kind A at the DTO limits into the record, and the row keeps the full text', async () => {
+        ctx.store.admins.delete(pema.id);
+        ctx.store.admins.delete(dorji.id);
+        const rootCustodians = Array.from({ length: 10 }, () => dzongkha(200));
+        const rootReason = '😀'.repeat(1000);
+
+        const { invitation } = await ctx.service.create(ctx.root, {
+          ...kindA('first.admin@ndi.bt'),
+          rootCustodians,
+          rootReason
+        });
+
+        const [entry] = chain();
+        expect(detailBytes(entry)).toBeLessThanOrEqual(MAX_DETAIL_BYTES);
+        expect(entry.detail).toMatchObject({ issuedByRoot: true, kind: InvitationKind.PLATFORM_ADMIN });
+        const recorded = entry.detail as { rootCustodians: string[]; rootReason: string };
+        expect(recorded.rootReason.endsWith('…')).toBe(true);
+        expect(rootReason.startsWith(recorded.rootReason.slice(0, -1))).toBe(true);
+        expect(recorded.rootCustodians).toHaveLength(10);
+        expect(ctx.store.rows.get(invitation.id)).toMatchObject({ rootCustodians, rootReason });
+      });
+
+      it('fits a Kind O at the DTO limits into the record', async () => {
+        const purposeNote = dzongkha(2000);
+        const { invitation } = await ctx.service.create(dorji, {
+          ...kindO('registrar@moice.gov.bt'),
+          orgName: dzongkha(500),
+          registrationNumber: dzongkha(100),
+          purposeNote
+        });
+
+        expect(detailBytes(chain()[0])).toBeLessThanOrEqual(MAX_DETAIL_BYTES);
+        expect(chain()[0].detail).toMatchObject({
+          purpose: InvitationPurpose.FOUNDATIONAL_ISSUER,
+          designationId: null
+        });
+        expect(ctx.store.rows.get(invitation.id)?.purposeNote).toBe(purposeNote);
+      });
+
+      it('keeps a reason at the DTO limit whole when it fits', async () => {
+        const reason = dzongkha(2000);
+        const asked = (await ctx.service.create(dorji, kindA('asked@ndi.bt'))).invitation;
+        await ctx.service.reject(pema, asked.id, reason);
+
+        expect(chain().find((e) => 'ORGANISATION_INVITATION_REJECTED' === e.action)?.detail).toMatchObject({ reason });
+      });
+    });
+
     it("records an expiry as the system's, naming the inviter in the detail", async () => {
       await ctx.service.create(dorji, kindA('late@ndi.bt'));
       await ctx.service.expireOverdue(new Date(Date.now() + THIRTY_ONE_DAYS));
@@ -1175,7 +1236,6 @@ describe('OrganisationInvitationsService', () => {
           'ORGANISATION_INVITATION_INFO_REQUESTED',
           'ORGANISATION_INVITATION_INFO_RESPONDED',
           'ORGANISATION_INVITATION_REJECTED',
-          'ORGANISATION_INVITATION_RESENT',
           'ORGANISATION_INVITATION_REVOKED',
           'ORGANISATION_INVITATION_EXPIRED'
         ])
