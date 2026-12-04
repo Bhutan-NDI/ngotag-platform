@@ -2,7 +2,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { ORGANISATION_INVITATION_COMMANDS as CMD } from 'apps/organization/src/organisation-invitations/organisation-invitations.commands';
-import { CreateOrganisationInvitationDto } from './dtos/organisation-invitation.dto';
+import {
+  CreateOrganisationInvitationDto,
+  ListPlatformOrganisationInvitationsQueryDto
+} from './dtos/organisation-invitation.dto';
 
 /** Forwards to the organisation service. Only the user's id is sent; it reads the rest itself (S3). */
 @Injectable()
@@ -42,5 +45,17 @@ export class OrganisationInvitationsService {
 
   respond(userId: string, invitationId: string, decision: 'ACCEPT' | 'DECLINE'): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.respond, { userId, invitationId, decision });
+  }
+
+  listForPlatform(userId: string, query: ListPlatformOrganisationInvitationsQueryDto): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.listForPlatform, { userId, query });
+  }
+
+  resend(userId: string, invitationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.resend, { userId, invitationId });
+  }
+
+  revoke(userId: string, invitationId: string, reason?: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.revoke, { userId, invitationId, reason });
   }
 }

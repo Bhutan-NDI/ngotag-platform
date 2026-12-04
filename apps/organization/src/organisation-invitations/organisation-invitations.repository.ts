@@ -10,7 +10,8 @@ import {
   LiveInvitationExistsError,
   NewOrganisationInvitation,
   OrganisationInvitation,
-  OrganisationInvitationStore
+  OrganisationInvitationStore,
+  PlatformInvitationFilter
 } from './organisation-invitations.types';
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -80,6 +81,24 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
       orderBy: { createDateTime: 'desc' }
     });
     return rows.map(toInvitation);
+  }
+
+  async listForPlatform(filter: PlatformInvitationFilter): Promise<{ items: OrganisationInvitation[]; total: number }> {
+    const where: Prisma.organisation_invitationsWhereInput = {
+      ...(filter.createdBy ? { createdBy: filter.createdBy } : {}),
+      ...(filter.status ? { status: filter.status } : {}),
+      ...(filter.kind ? { kind: filter.kind } : {})
+    };
+    const [rows, total] = await Promise.all([
+      this.db.organisation_invitations.findMany({
+        where,
+        orderBy: [{ createDateTime: 'desc' }, { id: 'desc' }],
+        skip: filter.skip,
+        take: filter.take
+      }),
+      this.db.organisation_invitations.count({ where })
+    ]);
+    return { items: rows.map(toInvitation), total };
   }
 
   async listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]> {

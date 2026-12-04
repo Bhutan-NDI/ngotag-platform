@@ -54,6 +54,13 @@ const wasNeverSent = (invitation: OrganisationInvitation): boolean => !invitatio
 /** How many overdue invitations one run of the expiry job handles; the rest wait for the next run. */
 export const EXPIRY_BATCH = 200;
 
+/** The Platform Admins' list (proposed addition to §7.2): default and largest page. */
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
+/** Far beyond any real list; keeps `skip` within what the database query accepts. */
+const MAX_PAGE_NUMBER = 10_000;
+const MAX_REASON = 2000;
+
 const MAX_ORG_NAME = 500;
 const MAX_REGISTRATION_NUMBER = 100;
 const MAX_EMAIL = 500;
@@ -85,6 +92,21 @@ export interface InviteeView {
   expiresAt: Date | null;
 }
 
+/** Query for the Platform Admins' list; every field optional. Unknown values are refused (INVALID_REQUEST). */
+export interface PlatformInvitationQuery {
+  status?: unknown;
+  kind?: unknown;
+  pageNumber?: unknown;
+  pageSize?: unknown;
+}
+
+export interface PlatformInvitationPage {
+  totalItems: number;
+  pageNumber: number;
+  pageSize: number;
+  items: OrganisationInvitation[];
+}
+
 export interface CreateInvitationResult {
   invitation: OrganisationInvitation;
   /** False when a live invitation for this address (and purpose) already existed: §7.2 idempotency. */
@@ -101,6 +123,27 @@ export function invitationError(code: InvitationErrorCode): HttpException {
 function errorName(error: unknown): string {
   const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
   return String(code ?? name ?? 'unknown error');
+}
+
+function optionalOneOf<T extends string>(raw: unknown, allowed: readonly T[]): T | undefined {
+  if (null === raw || raw === undefined || '' === raw) {
+    return undefined;
+  }
+  if (!allowed.includes(raw as T)) {
+    throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+  }
+  return raw as T;
+}
+
+function positiveWholeNumber(raw: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (null === raw || raw === undefined || '' === raw) {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || 1 > value || value > max) {
+    throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+  }
+  return value;
 }
 
 function normaliseEmail(raw: unknown): string {
@@ -366,6 +409,155 @@ export class OrganisationInvitationsService {
     return updated;
   }
 
+  // ── The Platform Admins' lists, resend and revoke (proposed additions to §7.2) ────────────────────
+
+  /**
+   * The approvals queue and the pending list for Studio. A Platform Admin sees every Kind O and Kind A
+   * invitation; the root account sees only those it issued (S9). Read-only, so P9 is not required; every
+   * action taken from the list checks it.
+   */
+  async listForPlatform(actor: InvitationActor, query: PlatformInvitationQuery): Promise<PlatformInvitationPage> {
+    const status = optionalOneOf(query?.status, Object.values(InvitationStatus));
+    const kind = optionalOneOf(query?.kind, Object.values(InvitationKind));
+    const pageNumber = positiveWholeNumber(query?.pageNumber, 1, MAX_PAGE_NUMBER);
+    const pageSize = Math.min(positiveWholeNumber(query?.pageSize, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
+    // The root account sees only what it issued (S9), so this needs root recognised.
+    this.assertRootAccountKnown(actor, 'list');
+
+    const isRoot = this.rootPolicy.isRootAccount(actor);
+    if (isRoot) {
+      this.logger.warn(`[security] ROOT_ACCOUNT_USED: root account ${actor.id} listed the invitations it issued`);
+    } else {
+      await this.assertPlatformAdmin(actor, 'list');
+    }
+
+    const { items, total } = await this.store.listForPlatform({
+      createdBy: isRoot ? actor.id : undefined,
+      status,
+      kind,
+      skip: (pageNumber - 1) * pageSize,
+      take: pageSize
+    });
+    return { totalItems: total, pageNumber, pageSize, items };
+  }
+
+  /**
+   * Sends the same invitation email again: same link, same expiry (E8 "resend the same link"). Only the
+   * inviter, while the invitation is PENDING. The root account may resend its own (FLOW-ONB-02 v0.6).
+   * `lastSentAt` records the attempt, as create and approve do; whether the email went is `delivered`.
+   * It grants nothing, so P9 does not apply (ADR-001: anchoring only where authority is granted).
+   */
+  async resend(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
+    this.assertRootAccountKnown(actor, 'resend');
+    const isRoot = this.rootPolicy.isRootAccount(actor);
+    if (!isRoot) {
+      await this.assertPlatformAdmin(actor, 'resend');
+    }
+    const invitation = await this.loadOrNotFound(invitationId);
+    if (invitation.createdBy !== actor.id) {
+      this.logger.warn(`Invitation resend refused for user ${actor.id}: not the inviter of ${invitation.id} (E1)`);
+      throw invitationError(InvitationErrorCode.E1_NOT_AUTHORISED);
+    }
+    await this.assertPending(invitation);
+
+    const now = new Date();
+    const resent = await this.store.transaction(async (tx) => {
+      const updated = await tx.updateIfStatus(invitation.id, InvitationStatus.PENDING, {
+        lastSentAt: now,
+        lastChangedBy: actor.id,
+        lastChangedDateTime: now
+      });
+      if (!updated) {
+        throw invitationError(InvitationErrorCode.WRONG_STATE);
+      }
+      await this.record(tx, 'RESENT', updated, actor.id);
+      return updated;
+    });
+    if (isRoot) {
+      this.logger.warn(`[security] ROOT_ACCOUNT_USED: root account resent invitation ${resent.id}`);
+    }
+    return { invitation: resent, created: false, delivered: await this.send(resent) };
+  }
+
+  /**
+   * Cancels an invitation before it is accepted. REVOKED is terminal and the link then shows E5.
+   * - Awaiting approval: only the inviter may withdraw it (SCR-INV-02). Another admin refuses it
+   *   instead, which needs a reason (E16), so revoke cannot be a refusal without one.
+   * - Sent (PENDING): the inviter or any Platform Admin.
+   * - The root account: only an invitation it issued (S9).
+   * It grants nothing, so P9 does not apply. Idempotent: revoking a revoked invitation returns it
+   * unchanged. The inviter is told when someone else revokes it.
+   */
+  async revoke(actor: InvitationActor, invitationId: string, reason: unknown): Promise<OrganisationInvitation> {
+    const revokeReason = optionalText(reason, MAX_REASON);
+    // Unrecognised, root would revoke as an ordinary admin: any sent invitation, unlogged (against S9).
+    this.assertRootAccountKnown(actor, 'revoke');
+    const isRoot = this.rootPolicy.isRootAccount(actor);
+    if (!isRoot) {
+      await this.assertPlatformAdmin(actor, 'revoke');
+    }
+    const invitation = await this.loadOrNotFound(invitationId);
+    if (isRoot && invitation.createdBy !== actor.id) {
+      this.logger.warn(
+        `[security] ROOT_ACCOUNT_USED control failure: root account ${actor.id} attempted to revoke invitation ` +
+          `${invitation.id}, which it did not issue (E1)`
+      );
+      throw invitationError(InvitationErrorCode.E1_NOT_AUTHORISED);
+    }
+    if (InvitationStatus.REVOKED === invitation.status) {
+      return invitation;
+    }
+    if (InvitationStatus.PENDING_APPROVAL === invitation.status && invitation.createdBy !== actor.id) {
+      this.logger.warn(
+        `Invitation revoke refused for user ${actor.id}: ${invitation.id} awaits approval, so only its inviter ` +
+          'may withdraw it; refusing it needs a reason (E1)'
+      );
+      throw invitationError(InvitationErrorCode.E1_NOT_AUTHORISED);
+    }
+    if (InvitationStatus.PENDING_APPROVAL !== invitation.status) {
+      await this.assertPending(invitation);
+    } else if (invitation.approvalDeadline && invitation.approvalDeadline.getTime() <= Date.now()) {
+      await this.expire(invitation, new Date());
+      throw invitationError(InvitationErrorCode.E4_EXPIRED);
+    }
+
+    const now = new Date();
+    const revoked = await this.store.transaction(async (tx) => {
+      const updated = await tx.updateIfStatus(invitation.id, invitation.status, {
+        status: InvitationStatus.REVOKED,
+        revokedBy: actor.id,
+        revokedAt: now,
+        revokeReason,
+        lastChangedBy: actor.id,
+        lastChangedDateTime: now
+      });
+      if (updated) {
+        await this.record(tx, 'REVOKED', updated, actor.id, revokeReason ? { reason: revokeReason } : undefined);
+      }
+      return updated;
+    });
+    if (!revoked) {
+      // Changed concurrently: another revoke is the same outcome; anything else is a conflict.
+      const current = await this.store.findById(invitation.id);
+      if (InvitationStatus.REVOKED === current?.status) {
+        return current;
+      }
+      throw invitationError(InvitationErrorCode.WRONG_STATE);
+    }
+
+    if (isRoot) {
+      this.logger.warn(`[security] ROOT_ACCOUNT_USED: root account revoked invitation ${revoked.id}`);
+    }
+    if (revoked.createdBy !== actor.id) {
+      try {
+        await this.notifier.inviterTold(revoked, 'REVOKED');
+      } catch (error) {
+        this.logger.warn(`Invitation ${revoked.id} revoked, but the inviter could not be told: ${errorName(error)}`);
+      }
+    }
+    return revoked;
+  }
+
   // ── Steps 5–9: the invitee ───────────────────────────────────────────────────────────────────────
 
   async listForInvitee(actor: InvitationActor): Promise<InviteeView[]> {
@@ -461,7 +653,6 @@ export class OrganisationInvitationsService {
 
   // ── Expiry (E4, E10) ─────────────────────────────────────────────────────────────────────────────
 
-  /** Marks overdue invitations EXPIRED. Run on a schedule; acceptance also checks expiry itself. */
   /**
    * The expiry job (E4, E10, AC-04), run by OrganisationInvitationExpiryScheduler. Marks overdue invitations
    * EXPIRED and tells each inviter. One invitation that fails is logged and left for the next run; it does
@@ -623,6 +814,12 @@ export class OrganisationInvitationsService {
 
   private async loadPendingForInvitee(actor: InvitationActor, invitationId: string): Promise<OrganisationInvitation> {
     const invitation = await this.loadForInvitee(actor, invitationId);
+    await this.assertPending(invitation);
+    return invitation;
+  }
+
+  /** PENDING and unexpired, or the code for why not; an overdue invitation is marked EXPIRED (E4). */
+  private async assertPending(invitation: OrganisationInvitation): Promise<void> {
     switch (invitation.status) {
       case InvitationStatus.ACCEPTED:
         throw invitationError(InvitationErrorCode.E7_ALREADY_ACCEPTED);
@@ -641,7 +838,6 @@ export class OrganisationInvitationsService {
       await this.expire(invitation, new Date());
       throw invitationError(InvitationErrorCode.E4_EXPIRED);
     }
-    return invitation;
   }
 
   /** Step 8 re-check; returns the reason to void, or null. */

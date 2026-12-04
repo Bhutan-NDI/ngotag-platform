@@ -18,7 +18,8 @@ import {
   LiveInvitationExistsError,
   NewOrganisationInvitation,
   OrganisationInvitation,
-  OrganisationInvitationStore
+  OrganisationInvitationStore,
+  PlatformInvitationFilter
 } from '../organisation-invitations.types';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -58,6 +59,19 @@ class FakeStore implements OrganisationInvitationStore {
 
   async listForEmail(email: string): Promise<OrganisationInvitation[]> {
     return [...this.rows.values()].filter((r) => r.email === email);
+  }
+
+  async listForPlatform(filter: PlatformInvitationFilter): Promise<{ items: OrganisationInvitation[]; total: number }> {
+    // Newest first: rows were inserted in creation order.
+    const matching = [...this.rows.values()]
+      .reverse()
+      .filter(
+        (r) =>
+          (!filter.createdBy || r.createdBy === filter.createdBy) &&
+          (!filter.status || r.status === filter.status) &&
+          (!filter.kind || r.kind === filter.kind)
+      );
+    return { items: matching.slice(filter.skip, filter.skip + filter.take), total: matching.length };
   }
 
   async listOverdue(now: Date, limit: number): Promise<OrganisationInvitation[]> {
@@ -717,6 +731,246 @@ describe('OrganisationInvitationsService', () => {
 
     expect(result.delivered).toBe(false);
     expect(result.invitation.status).toBe(InvitationStatus.PENDING);
+  });
+
+  describe('the Platform Admin list (proposed §7.2 addition)', () => {
+    it('shows a Platform Admin every invitation, newest first, filtered by status and kind, a page at a time', async () => {
+      const a1 = (await ctx.service.create(dorji, kindA('a1@ndi.bt'))).invitation;
+      const o1 = (await ctx.service.create(pema, kindO('o1@moice.gov.bt'))).invitation;
+      const a2 = (await ctx.service.create(dorji, kindA('a2@ndi.bt'))).invitation;
+      await ctx.service.approve(pema, a2.id);
+
+      const all = await ctx.service.listForPlatform(pema, {});
+      expect(all).toMatchObject({ totalItems: 3, pageNumber: 1, pageSize: 20 });
+      expect(all.items.map((i) => i.id)).toEqual([a2.id, o1.id, a1.id]);
+
+      const queue = await ctx.service.listForPlatform(pema, { status: 'PENDING_APPROVAL', kind: 'PLATFORM_ADMIN' });
+      expect(queue.items.map((i) => i.id)).toEqual([a1.id]);
+
+      const page2 = await ctx.service.listForPlatform(pema, { pageNumber: '2', pageSize: '2' });
+      expect(page2).toMatchObject({ totalItems: 3, pageNumber: 2, pageSize: 2 });
+      expect(page2.items.map((i) => i.id)).toEqual([a1.id]);
+    });
+
+    it('accepts page 10,000, the highest, and returns an empty page past the end', async () => {
+      expect(await ctx.service.listForPlatform(pema, { pageNumber: 10_000 })).toMatchObject({
+        pageNumber: 10_000,
+        items: []
+      });
+    });
+
+    it('caps the page size at 100', async () => {
+      expect((await ctx.service.listForPlatform(pema, { pageSize: 500 })).pageSize).toBe(100);
+    });
+
+    it('shows the root account only the invitations it issued (S9), logged as a root-account use', async () => {
+      await ctx.service.create(dorji, kindA('by.dorji@ndi.bt'));
+      ctx.store.admins.delete(pema.id);
+      const fromRoot = (await ctx.service.create(ctx.root, { ...kindA('by.root@ndi.bt'), rootCustodians: ['C1'] }))
+        .invitation;
+
+      const page = await ctx.service.listForPlatform(ctx.root, {});
+
+      expect(page.items.map((i) => i.id)).toEqual([fromRoot.id]);
+      expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED') && l.includes('listed'))).toBe(true);
+    });
+
+    it('refuses anyone who is not a Platform Admin (E1)', async () => {
+      const someone = ctx.person('Someone');
+      expect(await codeOf(ctx.service.listForPlatform(someone, {}))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+    });
+
+    it.each([
+      [{ status: 'LIVE' }],
+      [{ kind: 'MEMBER' }],
+      [{ pageNumber: 0 }],
+      [{ pageSize: 'ten' }],
+      [{ pageNumber: 10_001 }]
+    ])('refuses an invalid filter %p (INVALID_REQUEST)', async (query) => {
+      expect(await codeOf(ctx.service.listForPlatform(pema, query))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
+  });
+
+  describe('resend (proposed §7.2 addition)', () => {
+    let sent: OrganisationInvitation;
+    beforeEach(async () => {
+      const created = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
+      sent = (await ctx.service.approve(pema, created.id)).invitation;
+      ctx.notifier.invitationSent.mockClear();
+    });
+
+    it('sends the same invitation again: same link and expiry, lastSentAt moves, recorded as RESENT', async () => {
+      const { invitation, delivered } = await ctx.service.resend(dorji, sent.id);
+
+      expect(delivered).toBe(true);
+      expect(ctx.notifier.invitationSent).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id }));
+      expect(invitation.expiresAt).toEqual(sent.expiresAt);
+      expect(invitation.status).toBe(InvitationStatus.PENDING);
+      expect(invitation.lastSentAt.getTime()).toBeGreaterThanOrEqual(sent.lastSentAt.getTime());
+      expect(ctx.store.audit.map((e) => e.action)).toContain('RESENT');
+    });
+
+    it('E8: a failed delivery reports delivered: false and changes nothing else', async () => {
+      ctx.notifier.invitationSent.mockRejectedValueOnce(new Error('SMTP down'));
+      const { invitation, delivered } = await ctx.service.resend(dorji, sent.id);
+      expect(delivered).toBe(false);
+      expect(invitation.status).toBe(InvitationStatus.PENDING);
+    });
+
+    it('only the inviter may resend (E1)', async () => {
+      expect(await codeOf(ctx.service.resend(pema, sent.id))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+    });
+
+    it('needs no confirmed identity: resending grants nothing (P9 covers only issue, approve and accept)', async () => {
+      ctx.confirmed.delete(dorji.id);
+      expect((await ctx.service.resend(dorji, sent.id)).delivered).toBe(true);
+    });
+
+    it('cannot resend an invitation still awaiting approval: nothing has been sent yet', async () => {
+      const waiting = (await ctx.service.create(dorji, kindA('waiting@ndi.bt'))).invitation;
+      expect(await codeOf(ctx.service.resend(dorji, waiting.id))).toBe(InvitationErrorCode.WRONG_STATE);
+    });
+
+    it('an overdue invitation is marked EXPIRED instead (E4)', async () => {
+      ctx.store.rows.get(sent.id).expiresAt = new Date(Date.now() - 1000);
+      expect(await codeOf(ctx.service.resend(dorji, sent.id))).toBe(InvitationErrorCode.E4_EXPIRED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.EXPIRED);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+    });
+
+    it('a revoked invitation cannot be resent (E5)', async () => {
+      await ctx.service.revoke(dorji, sent.id, undefined);
+      expect(await codeOf(ctx.service.resend(dorji, sent.id))).toBe(InvitationErrorCode.E5_REVOKED);
+    });
+  });
+
+  describe('revoke (proposed §7.2 addition)', () => {
+    let waiting: OrganisationInvitation;
+    let sent: OrganisationInvitation;
+    let invitee: Person;
+    beforeEach(async () => {
+      waiting = (await ctx.service.create(dorji, kindA('waiting@ndi.bt'))).invitation;
+      invitee = ctx.person('Invitee', { email: 'sent@moice.gov.bt' });
+      const o = (await ctx.service.create(dorji, kindO('sent@moice.gov.bt'))).invitation;
+      sent = (await ctx.service.approve(pema, o.id)).invitation;
+      ctx.notifier.inviterTold.mockClear();
+    });
+
+    it('while the root account is unknown, list, resend and revoke refuse, even for root, and nothing changes', async () => {
+      ctx.notifier.invitationSent.mockClear();
+      ctx.rootKnown.value = false;
+
+      // Unrecognised, root would act as an ordinary admin: revoke a sent invitation it didn't issue (against
+      // S9), see every invitation, and never be logged as a root-account use (Dev's review of #159).
+      for (const act of [
+        (): Promise<unknown> => ctx.service.revoke(ctx.root, sent.id, 'Not needed'),
+        (): Promise<unknown> => ctx.service.listForPlatform(ctx.root, {}),
+        (): Promise<unknown> => ctx.service.resend(dorji, sent.id),
+        (): Promise<unknown> => ctx.service.revoke(dorji, waiting.id, undefined)
+      ]) {
+        expect(await codeOf(act())).toBe(InvitationErrorCode.UNAVAILABLE);
+      }
+
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
+      expect(ctx.store.rows.get(waiting.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+      expect(ctx.logs.filter((l) => l.includes('[security] ROOT_ACCOUNT_UNKNOWN'))).toHaveLength(4);
+    });
+
+    it('the inviter revokes one awaiting approval: REVOKED with the reason, recorded, nobody emailed', async () => {
+      const revoked = await ctx.service.revoke(dorji, waiting.id, '  Wrong address  ');
+
+      expect(revoked).toMatchObject({
+        status: InvitationStatus.REVOKED,
+        revokedBy: dorji.id,
+        revokeReason: 'Wrong address'
+      });
+      expect(ctx.store.audit.filter((e) => 'REVOKED' === e.action)).toHaveLength(1);
+      expect(ctx.notifier.inviterTold).not.toHaveBeenCalled();
+    });
+
+    it('while awaiting approval only the inviter may withdraw it; the second admin must refuse, with a reason (E16)', async () => {
+      expect(await codeOf(ctx.service.revoke(pema, waiting.id, undefined))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+      expect(ctx.store.rows.get(waiting.id)?.status).toBe(InvitationStatus.PENDING_APPROVAL);
+      expect(await codeOf(ctx.service.reject(pema, waiting.id, ''))).toBe(InvitationErrorCode.E16_REASON_REQUIRED);
+
+      expect((await ctx.service.revoke(dorji, waiting.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    });
+
+    it('one withdrawn before approval was never sent, so the invitee never sees it', async () => {
+      const waitingInvitee = ctx.person('Waiting', { email: 'waiting@ndi.bt' });
+      await ctx.service.revoke(dorji, waiting.id, undefined);
+
+      expect(await ctx.service.listForInvitee(waitingInvitee)).toEqual([]);
+      expect(await codeOf(ctx.service.readForInvitee(waitingInvitee, waiting.id))).toBe(InvitationErrorCode.NOT_FOUND);
+    });
+
+    it('another Platform Admin revokes a sent one: the inviter is told, and the link then shows E5', async () => {
+      const revoked = await ctx.service.revoke(pema, sent.id, undefined);
+
+      expect(revoked).toMatchObject({ status: InvitationStatus.REVOKED, revokedBy: pema.id, revokeReason: null });
+      expect(ctx.notifier.inviterTold).toHaveBeenCalledWith(expect.objectContaining({ id: sent.id }), 'REVOKED');
+      expect(await codeOf(ctx.service.accept(invitee, sent.id))).toBe(InvitationErrorCode.E5_REVOKED);
+    });
+
+    it('a failed email to the inviter does not undo the revoke', async () => {
+      ctx.notifier.inviterTold.mockRejectedValueOnce(new Error('SMTP down'));
+      expect((await ctx.service.revoke(pema, sent.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+      expect(ctx.logs.some((l) => l.includes('the inviter could not be told'))).toBe(true);
+    });
+
+    it('is idempotent: revoking again returns it unchanged and records nothing more', async () => {
+      const first = await ctx.service.revoke(dorji, waiting.id, 'Wrong address');
+      const again = await ctx.service.revoke(pema, waiting.id, 'Something else');
+
+      expect(again).toMatchObject({
+        status: InvitationStatus.REVOKED,
+        revokedBy: dorji.id,
+        revokeReason: 'Wrong address'
+      });
+      expect(again.revokedAt).toEqual(first.revokedAt);
+      expect(ctx.store.audit.filter((e) => 'REVOKED' === e.action)).toHaveLength(1);
+    });
+
+    it('an accepted invitation cannot be revoked (E7)', async () => {
+      await ctx.service.accept(invitee, sent.id);
+      expect(await codeOf(ctx.service.revoke(pema, sent.id, undefined))).toBe(InvitationErrorCode.E7_ALREADY_ACCEPTED);
+    });
+
+    it('an overdue invitation is marked EXPIRED instead (E4)', async () => {
+      ctx.store.rows.get(waiting.id).approvalDeadline = new Date(Date.now() - 1000);
+      expect(await codeOf(ctx.service.revoke(dorji, waiting.id, undefined))).toBe(InvitationErrorCode.E4_EXPIRED);
+      expect(ctx.store.rows.get(waiting.id)?.status).toBe(InvitationStatus.EXPIRED);
+    });
+
+    it('refuses anyone who is not a Platform Admin (E1), and leaves the invitation unchanged', async () => {
+      expect(await codeOf(ctx.service.revoke(invitee, sent.id, undefined))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+      expect(ctx.store.rows.get(sent.id)?.status).toBe(InvitationStatus.PENDING);
+    });
+
+    it('needs no confirmed identity: revoking grants nothing (P9 covers only issue, approve and accept)', async () => {
+      ctx.confirmed.delete(pema.id);
+      expect((await ctx.service.revoke(pema, sent.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    });
+
+    it('refuses a reason over 2,000 characters (INVALID_REQUEST)', async () => {
+      expect(await codeOf(ctx.service.revoke(dorji, waiting.id, 'x'.repeat(2001)))).toBe(
+        InvitationErrorCode.INVALID_REQUEST
+      );
+    });
+
+    it('the root account revokes only what it issued (S9); any other attempt is refused (E1) and logged', async () => {
+      expect(await codeOf(ctx.service.revoke(ctx.root, sent.id, undefined))).toBe(
+        InvitationErrorCode.E1_NOT_AUTHORISED
+      );
+      expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED control failure') && l.includes(sent.id))).toBe(true);
+
+      ctx.store.admins.delete(pema.id);
+      const own = (await ctx.service.create(ctx.root, { ...kindA('by.root@ndi.bt'), rootCustodians: ['C1'] }))
+        .invitation;
+      expect((await ctx.service.revoke(ctx.root, own.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    });
   });
 
   describe('the expiry job (E4, E10)', () => {

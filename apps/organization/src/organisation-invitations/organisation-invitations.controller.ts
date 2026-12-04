@@ -1,6 +1,10 @@
 import { Controller, HttpException, HttpStatus, Inject, Logger } from '@nestjs/common';
 import { MessagePattern, Payload, RpcException } from '@nestjs/microservices';
-import { CreateInvitationInput, OrganisationInvitationsService } from './organisation-invitations.service';
+import {
+  CreateInvitationInput,
+  OrganisationInvitationsService,
+  PlatformInvitationQuery
+} from './organisation-invitations.service';
 import {
   INVITATION_MESSAGES,
   InvitationActor,
@@ -94,6 +98,21 @@ export class OrganisationInvitationsController {
               )
             )
     );
+  }
+
+  @MessagePattern({ cmd: ORGANISATION_INVITATION_COMMANDS.listForPlatform })
+  listForPlatform(@Payload() payload: ActorPayload & { query?: PlatformInvitationQuery }): Promise<unknown> {
+    return this.run(payload, (actor) => this.invitations.listForPlatform(actor, payload.query ?? {}));
+  }
+
+  @MessagePattern({ cmd: ORGANISATION_INVITATION_COMMANDS.resend })
+  resend(@Payload() payload: ActorPayload & { invitationId: string }): Promise<unknown> {
+    return this.run(payload, (actor) => this.invitations.resend(actor, payload.invitationId));
+  }
+
+  @MessagePattern({ cmd: ORGANISATION_INVITATION_COMMANDS.revoke })
+  revoke(@Payload() payload: ActorPayload & { invitationId: string; reason?: string }): Promise<unknown> {
+    return this.run(payload, (actor) => this.invitations.revoke(actor, payload.invitationId, payload.reason));
   }
 
   /** S3: the actor is read from the platform's own user record, never from the request. */

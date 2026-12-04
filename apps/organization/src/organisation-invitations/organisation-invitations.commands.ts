@@ -7,5 +7,8 @@ export const ORGANISATION_INVITATION_COMMANDS = {
   respondToInformationRequest: 'organisation-invitation-information-response',
   listForInvitee: 'organisation-invitation-list-for-invitee',
   readForInvitee: 'organisation-invitation-read-for-invitee',
-  respond: 'organisation-invitation-respond'
+  respond: 'organisation-invitation-respond',
+  listForPlatform: 'organisation-invitation-list-for-platform',
+  resend: 'organisation-invitation-resend',
+  revoke: 'organisation-invitation-revoke'
 } as const;

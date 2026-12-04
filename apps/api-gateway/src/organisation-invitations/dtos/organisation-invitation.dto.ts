@@ -1,15 +1,34 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
   IsEmail,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
-  MaxLength
+  Max,
+  MaxLength,
+  Min
 } from 'class-validator';
+
+/** A query number: absent stays absent; anything else must be a whole number, or the request is refused. */
+const strictNumber = ({ value }: { value: unknown }): number | undefined =>
+  undefined === value || null === value || '' === value ? undefined : Number(value);
+
+const INVITATION_STATUSES = [
+  'PENDING_APPROVAL',
+  'PENDING',
+  'ACCEPTED',
+  'DECLINED',
+  'REJECTED',
+  'EXPIRED',
+  'REVOKED',
+  'VOID'
+] as const;
 
 /** Kind O (agency official) or Kind A (platform administrator) — FLOW-ONB-02 §1.1, step 1. */
 export class CreateOrganisationInvitationDto {
@@ -94,4 +113,41 @@ export class RespondToOrganisationInvitationDto {
   @ApiProperty({ enum: ['ACCEPT', 'DECLINE'] })
   @IsIn(['ACCEPT', 'DECLINE'])
   decision: 'ACCEPT' | 'DECLINE';
+}
+
+/** The Platform Admins' list: the approvals queue (PENDING_APPROVAL) and the pending list (PENDING). */
+export class ListPlatformOrganisationInvitationsQueryDto {
+  @ApiPropertyOptional({ enum: INVITATION_STATUSES })
+  @IsOptional()
+  @IsIn(INVITATION_STATUSES)
+  status?: (typeof INVITATION_STATUSES)[number];
+
+  @ApiPropertyOptional({ enum: ['ORGANISATION', 'PLATFORM_ADMIN'] })
+  @IsOptional()
+  @IsIn(['ORGANISATION', 'PLATFORM_ADMIN'])
+  kind?: 'ORGANISATION' | 'PLATFORM_ADMIN';
+
+  @ApiPropertyOptional({ default: 1, maximum: 10000 })
+  @IsOptional()
+  @Transform(strictNumber)
+  @IsInt()
+  @Min(1)
+  @Max(10000)
+  pageNumber?: number;
+
+  @ApiPropertyOptional({ default: 20, maximum: 100 })
+  @IsOptional()
+  @Transform(strictNumber)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  pageSize?: number;
+}
+
+export class RevokeOrganisationInvitationDto {
+  @ApiPropertyOptional({ description: 'Optional; shown to the inviter when someone else revokes it' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  reason?: string;
 }

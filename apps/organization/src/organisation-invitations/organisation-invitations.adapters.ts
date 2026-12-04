@@ -97,7 +97,7 @@ export class EmailInvitationNotifier implements InvitationNotifier {
 
   async inviterTold(
     invitation: OrganisationInvitation,
-    event: 'REJECTED' | 'INFO_REQUESTED' | 'DECLINED' | 'EXPIRED'
+    event: 'REJECTED' | 'INFO_REQUESTED' | 'DECLINED' | 'EXPIRED' | 'REVOKED'
   ): Promise<void> {
     const to = await this.emailOf(invitation.createdBy);
     if (!to) {
@@ -114,6 +114,11 @@ export class EmailInvitationNotifier implements InvitationNotifier {
         break;
       case 'DECLINED':
         line = 'The invitation was declined.';
+        break;
+      case 'REVOKED':
+        line = `${(await this.nameOf(invitation.revokedBy)) ?? 'A platform administrator'} revoked this invitation${
+          invitation.revokeReason ? `: ${invitation.revokeReason}` : '.'
+        }`;
         break;
       default:
         line = invitation.sentAt

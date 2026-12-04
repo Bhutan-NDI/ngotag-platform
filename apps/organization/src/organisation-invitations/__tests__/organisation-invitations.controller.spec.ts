@@ -84,6 +84,23 @@ describe('OrganisationInvitationsController', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('secret');
   });
 
+  it('routes the Platform Admin list, resend and revoke to the service with the actor from the record', async () => {
+    const listForPlatform = jest.fn(async () => ({ totalItems: 0, items: [] }));
+    const resend = jest.fn(async () => ({ delivered: true }));
+    const revoke = jest.fn(async () => ({ status: 'REVOKED' }));
+    const { controller } = setUp({ listForPlatform, resend, revoke });
+
+    await controller.listForPlatform({ userId: 'user-1' });
+    await controller.listForPlatform({ userId: 'user-1', query: { status: 'PENDING' } });
+    await controller.resend({ userId: 'user-1', invitationId: 'inv-1' });
+    await controller.revoke({ userId: 'user-1', invitationId: 'inv-1', reason: 'Wrong address' });
+
+    expect(listForPlatform).toHaveBeenNthCalledWith(1, actor, {});
+    expect(listForPlatform).toHaveBeenNthCalledWith(2, actor, { status: 'PENDING' });
+    expect(resend).toHaveBeenCalledWith(actor, 'inv-1');
+    expect(revoke).toHaveBeenCalledWith(actor, 'inv-1', 'Wrong address');
+  });
+
   it('refuses a decision other than ACCEPT or DECLINE', async () => {
     const { controller } = setUp({ accept: jest.fn(), decline: jest.fn() });
 

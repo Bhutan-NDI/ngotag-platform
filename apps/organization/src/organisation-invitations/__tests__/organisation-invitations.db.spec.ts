@@ -186,6 +186,38 @@ const ROOT_EMAIL = 'root@ndi.bt';
     expect(await job.expireOverdue(new Date())).toBe(0);
   });
 
+  it('lists for Platform Admins newest first, filtered and paged; resend and revoke pass the table rules', async () => {
+    const dorji = await actor(ids.dorji);
+    const pema = await actor(ids.pema);
+    const first = (await service.create(dorji, { kind: InvitationKind.PLATFORM_ADMIN, email: 'list-1@ndi.bt' }))
+      .invitation;
+    const second = (await service.create(dorji, { kind: InvitationKind.PLATFORM_ADMIN, email: 'list-2@ndi.bt' }))
+      .invitation;
+    await service.approve(pema, second.id);
+
+    const queue = await service.listForPlatform(pema, { status: 'PENDING_APPROVAL', kind: 'PLATFORM_ADMIN' });
+    expect(queue.items.map((i) => i.id)).toContain(first.id);
+    expect(queue.items.map((i) => i.id)).not.toContain(second.id);
+    expect(queue.items.every((i) => 'PENDING_APPROVAL' === i.status)).toBe(true);
+
+    const all = await service.listForPlatform(pema, { pageSize: 1 });
+    expect(all.items).toHaveLength(1);
+    expect(all.totalItems).toBe(await prisma.organisation_invitations.count());
+    expect(all.items[0].id).toBe(
+      (await prisma.organisation_invitations.findFirst({ orderBy: [{ createDateTime: 'desc' }, { id: 'desc' }] }))?.id
+    );
+
+    expect((await service.resend(dorji, second.id)).invitation.status).toBe(InvitationStatus.PENDING);
+    expect((await service.revoke(pema, second.id, 'Wrong address')).status).toBe(InvitationStatus.REVOKED);
+    expect((await service.revoke(dorji, first.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    expect(
+      await prisma.organisation_invitations.findUnique({
+        where: { id: second.id },
+        select: { status: true, revokedBy: true, revokeReason: true }
+      })
+    ).toEqual({ status: 'REVOKED', revokedBy: ids.pema, revokeReason: 'Wrong address' });
+  });
+
   it('AC-26: deleting a user an invitation names is refused with a clear error, rows unchanged', async () => {
     const users = new UserRepository(prisma as unknown as PrismaService, { error: jest.fn() } as unknown as Logger);
 
