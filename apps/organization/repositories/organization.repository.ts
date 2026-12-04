@@ -44,6 +44,9 @@ import { PrismaService } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { UserOrgRolesService } from '@credebl/user-org-roles';
 
+// Above Prisma's 5 s default because an acceptance can wait on Keycloak inside its transaction.
+export const ACCEPT_INVITATION_TX_TIMEOUT_MS = 15_000;
+
 @Injectable()
 export class OrganizationRepository {
   constructor(
@@ -732,29 +735,37 @@ export class OrganizationRepository {
     }
   }
 
-  /** Status, member roles and the audit record are saved together, so an accepted invitation always has its roles. */
+  /** Status, member roles, any identity-provider grant and the audit record are saved together or not at all. */
   async acceptOrgInvitation(
     invitation: org_invitations,
     userId: string,
-    roles: { roleId: string; idpRoleId?: string }[]
+    roles: { roleId: string; idpRoleId?: string }[],
+    grantIdpRoles?: () => Promise<void>
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await this.answerOrgInvitation(tx, invitation, Invitation.ACCEPTED, userId);
-      for (const { roleId, idpRoleId } of roles) {
-        await tx.user_org_roles.create({
-          data: {
-            orgRole: { connect: { id: roleId } },
-            user: { connect: { id: userId } },
-            organisation: { connect: { id: invitation.orgId } },
-            ...(idpRoleId ? { idpRoleId } : {})
-          }
-        });
-      }
-      await append(
-        tx,
-        memberInvitationAuditEntry('ACCEPTED', invitation, userId, { orgRoleIds: roles.map((r) => r.roleId) })
-      );
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.answerOrgInvitation(tx, invitation, Invitation.ACCEPTED, userId);
+        for (const { roleId, idpRoleId } of roles) {
+          await tx.user_org_roles.create({
+            data: {
+              orgRole: { connect: { id: roleId } },
+              user: { connect: { id: userId } },
+              organisation: { connect: { id: invitation.orgId } },
+              ...(idpRoleId ? { idpRoleId } : {})
+            }
+          });
+        }
+        // After the claim, so a revoked or answered invitation never reaches Keycloak; before append(), which must be last.
+        if (grantIdpRoles) {
+          await grantIdpRoles();
+        }
+        await append(
+          tx,
+          memberInvitationAuditEntry('ACCEPTED', invitation, userId, { orgRoleIds: roles.map((r) => r.roleId) })
+        );
+      },
+      { timeout: ACCEPT_INVITATION_TX_TIMEOUT_MS }
+    );
   }
 
   async rejectOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {

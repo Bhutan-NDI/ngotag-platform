@@ -130,6 +130,7 @@ export const ResponseMessages = {
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',
       invitationAlreadyAnswered: 'This invitation has already been answered or withdrawn',
       invitationActorRequired: 'The user revoking the invitation is required',
+      invitationRoleNotInIdp: 'A role in this invitation does not exist in the organization identity provider',
       credentialsNotUpdate: 'Unable to update organization credentials',
       invalidOrgId: 'Invalid format for orgId',
       orgIdIsRequired: 'OrgId is required',

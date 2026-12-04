@@ -16,7 +16,7 @@ import {
 import { PrismaService } from '@credebl/prisma-service';
 import { CommonService } from '@credebl/common';
 import { resolveHttpStatus } from '@credebl/common/exception-normalisation';
-import { OrganizationRepository } from '../repositories/organization.repository';
+import { ACCEPT_INVITATION_TX_TIMEOUT_MS, OrganizationRepository } from '../repositories/organization.repository';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OrgRolesService } from '@credebl/org-roles';
 import { OrgRoles } from 'libs/org-roles/enums';
@@ -72,6 +72,8 @@ import { uuidRegex } from '@credebl/common/common.constant';
 
 // Only the error's name is recorded: messages from Keycloak can carry URLs or user details.
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+// Shorter than the acceptance transaction, so a slow Keycloak fails the request before Prisma rolls back under it.
+const KEYCLOAK_ROLE_GRANT_TIMEOUT_MS = ACCEPT_INVITATION_TX_TIMEOUT_MS - 5_000;
 
 @Injectable()
 export class OrganizationService {
@@ -1283,27 +1285,35 @@ export class OrganizationService {
       return roleObj;
     });
 
-    // Keycloak first: the invitation, roles and audit record are saved only once it has the roles.
-    let keycloakRolesGranted = false;
+    if (rolesPayload.some((role) => !role)) {
+      throw new NotFoundException(ResponseMessages.organisation.error.invitationRoleNotInIdp);
+    }
+
+    // Keycloak is called inside the acceptance transaction, so a failure there leaves the invitation pending.
+    let keycloakRoles: 'none' | 'requested' | 'granted' = 'none';
     try {
-      await this.clientRegistrationService.createUserClientRole(
-        idpId,
-        token,
-        keycloakUserId,
-        rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name }))
-      );
-      keycloakRolesGranted = true;
       await this.organizationRepository.acceptOrgInvitation(
         invitation,
         userId,
-        rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId }))
+        rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId })),
+        async () => {
+          keycloakRoles = 'requested';
+          await this.clientRegistrationService.createUserClientRole(
+            idpId,
+            token,
+            keycloakUserId,
+            rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name })),
+            KEYCLOAK_ROLE_GRANT_TIMEOUT_MS
+          );
+          keycloakRoles = 'granted';
+        }
       );
     } catch (error) {
-      // Failed attempts are logged, not audited; keycloakRolesGranted=true marks Keycloak roles left to clean up.
+      // Failed attempts are logged, not audited; "requested" or "granted" means Keycloak may hold roles to clean up.
       this.logger.error(
         `Accepting org invitation failed: invitationId=${invitation.id} userId=${userId} error=${errorName(
           error
-        )} keycloakRolesGranted=${keycloakRolesGranted}`
+        )} keycloakRoles=${keycloakRoles}`
       );
       throw error;
     }

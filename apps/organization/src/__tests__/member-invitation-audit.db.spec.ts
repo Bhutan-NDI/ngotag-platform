@@ -73,6 +73,30 @@ const url = process.env.MEMBER_INVITATION_TEST_DB_URL;
     ]);
   });
 
+  it('never calls the identity provider for an invitation that is already answered', async () => {
+    const sent = await send('answered@agency.gov.bt');
+    await repo.rejectOrgInvitation(sent, invitee);
+    const grantIdpRoles = jest.fn(async () => undefined);
+
+    await expect(repo.acceptOrgInvitation(sent, invitee, [{ roleId }], grantIdpRoles)).rejects.toThrow();
+    expect(grantIdpRoles).not.toHaveBeenCalled();
+  });
+
+  it('rolls the acceptance back when the identity provider refuses, leaving the invitation pending', async () => {
+    const sent = await send('idp-refused@agency.gov.bt');
+    const before = await prisma.user_org_roles.count({ where: { userId: invitee, orgId } });
+
+    await expect(
+      repo.acceptOrgInvitation(sent, invitee, [{ roleId }], async () => {
+        throw new Error('Keycloak refused');
+      })
+    ).rejects.toThrow('Keycloak refused');
+
+    expect((await prisma.org_invitations.findUnique({ where: { id: sent.id } }))?.status).toBe('pending');
+    expect(await prisma.user_org_roles.count({ where: { userId: invitee, orgId } })).toBe(before);
+    expect((await auditOf(sent.id)).map((e) => e.action)).toEqual(['ORG_MEMBER_INVITATION_SENT']);
+  });
+
   it('keeps the revoke record after the invitation row is deleted', async () => {
     const sent = await send('revoke@agency.gov.bt');
     await repo.revokeOrgInvitation(sent, inviter);

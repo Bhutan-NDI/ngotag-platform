@@ -26,6 +26,7 @@ function buildService(org: { idpId?: string | null } = {}): {
   service: OrganizationService;
   repo: Record<string, jest.Mock>;
   createUserClientRole: jest.Mock;
+  getAllClientRoles: jest.Mock;
   logger: Record<string, jest.Mock>;
   pending: Record<string, unknown>;
 } {
@@ -37,14 +38,18 @@ function buildService(org: { idpId?: string | null } = {}): {
     getMarketplaceMaxOrganizationsByUser: jest.fn(async () => null),
     getMarketplaceMaxUsers: jest.fn(async () => null),
     getUser: jest.fn(async () => ({ clientId: 'client-1', clientSecret: 'secret' })),
-    acceptOrgInvitation: jest.fn(async () => undefined),
+    // Like the real transaction: the claim, then the identity-provider grant, then the audit record.
+    acceptOrgInvitation: jest.fn(async (_i: unknown, _u: unknown, _r: unknown, grantIdpRoles?: () => Promise<void>) => {
+      await grantIdpRoles?.();
+    }),
     rejectOrgInvitation: jest.fn(async () => undefined),
     revokeOrgInvitation: jest.fn(async () => undefined)
   };
   const createUserClientRole = jest.fn(async () => undefined);
+  const getAllClientRoles = jest.fn(async () => [{ id: 'kc-role-1', name: 'member' }]);
   const clientRegistrationService = {
     getManagementToken: jest.fn(async () => 'mgmt-token'),
-    getAllClientRoles: jest.fn(async () => [{ id: 'kc-role-1', name: 'member' }]),
+    getAllClientRoles,
     createUserClientRole
   };
   const orgRoleService = { getOrgRolesByIds: jest.fn(async () => [{ id: ROLE_ID, name: 'member' }]) };
@@ -67,7 +72,7 @@ function buildService(org: { idpId?: string | null } = {}): {
     {} as never,
     {} as never
   );
-  return { service, repo, createUserClientRole, logger, pending };
+  return { service, repo, createUserClientRole, getAllClientRoles, logger, pending };
 }
 
 const answer = (status: Invitation, pending: Record<string, unknown>): never =>
@@ -98,40 +103,28 @@ describe('Answering an organisation member invitation', () => {
     expect(repo.acceptOrgInvitation).toHaveBeenCalledWith(pending, INVITEE_ID, [{ roleId: ROLE_ID }]);
   });
 
-  it('for a Keycloak organisation, the roles are saved only after Keycloak has them', async () => {
+  it('for a Keycloak organisation, Keycloak is given the roles inside the acceptance, with a timeout', async () => {
     const { service, repo, createUserClientRole, pending } = buildService({ idpId: 'idp-1' });
 
     await service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending));
 
-    expect(createUserClientRole).toHaveBeenCalledWith('idp-1', 'mgmt-token', 'kc-user-1', [
-      { id: 'kc-role-1', name: 'member' }
-    ]);
-    expect(repo.acceptOrgInvitation).toHaveBeenCalledWith(pending, INVITEE_ID, [
-      { roleId: ROLE_ID, idpRoleId: 'kc-role-1' }
-    ]);
-    expect(createUserClientRole.mock.invocationCallOrder[0]).toBeLessThan(
-      repo.acceptOrgInvitation.mock.invocationCallOrder[0]
+    expect(repo.acceptOrgInvitation).toHaveBeenCalledWith(
+      pending,
+      INVITEE_ID,
+      [{ roleId: ROLE_ID, idpRoleId: 'kc-role-1' }],
+      expect.any(Function)
+    );
+    expect(createUserClientRole).toHaveBeenCalledWith(
+      'idp-1',
+      'mgmt-token',
+      'kc-user-1',
+      [{ id: 'kc-role-1', name: 'member' }],
+      10_000
     );
   });
 
-  it('when Keycloak refuses, nothing is accepted and the attempt is logged by error name only, not audited', async () => {
+  it('a revoked or already answered invitation never reaches Keycloak', async () => {
     const { service, repo, createUserClientRole, logger, pending } = buildService({ idpId: 'idp-1' });
-    createUserClientRole.mockRejectedValue(
-      Object.assign(new Error('POST https://keycloak.internal/admin failed'), { name: 'KeycloakError' })
-    );
-
-    await expect(service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending))).rejects.toBeInstanceOf(
-      RpcException
-    );
-
-    expect(repo.acceptOrgInvitation).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledWith(
-      `Accepting org invitation failed: invitationId=${pending.id} userId=${INVITEE_ID} error=KeycloakError keycloakRolesGranted=false`
-    );
-  });
-
-  it('when the database step fails after Keycloak granted the roles, the leftover roles are logged', async () => {
-    const { service, repo, logger, pending } = buildService({ idpId: 'idp-1' });
     repo.acceptOrgInvitation.mockRejectedValue(
       Object.assign(new Error('already answered'), { name: 'ConflictException' })
     );
@@ -140,9 +133,57 @@ describe('Answering an organisation member invitation', () => {
       RpcException
     );
 
+    expect(createUserClientRole).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(
-      `Accepting org invitation failed: invitationId=${pending.id} userId=${INVITEE_ID} error=ConflictException keycloakRolesGranted=true`
+      `Accepting org invitation failed: invitationId=${pending.id} userId=${INVITEE_ID} error=ConflictException keycloakRoles=none`
     );
+  });
+
+  it('when Keycloak refuses, the acceptance fails and is logged by error name only, not audited', async () => {
+    const { service, createUserClientRole, logger, pending } = buildService({ idpId: 'idp-1' });
+    createUserClientRole.mockRejectedValue(
+      Object.assign(new Error('POST https://keycloak.internal/admin failed'), { name: 'KeycloakError' })
+    );
+
+    await expect(service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending))).rejects.toBeInstanceOf(
+      RpcException
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      `Accepting org invitation failed: invitationId=${pending.id} userId=${INVITEE_ID} error=KeycloakError keycloakRoles=requested`
+    );
+  });
+
+  it('when the transaction fails after Keycloak granted the roles, the leftover roles are logged', async () => {
+    const { service, repo, logger, pending } = buildService({ idpId: 'idp-1' });
+    repo.acceptOrgInvitation.mockImplementation(
+      async (_i: unknown, _u: unknown, _r: unknown, grantIdpRoles: () => Promise<void>) => {
+        await grantIdpRoles();
+        throw Object.assign(new Error('commit failed'), { name: 'PrismaClientKnownRequestError' });
+      }
+    );
+
+    await expect(service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending))).rejects.toBeInstanceOf(
+      RpcException
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      `Accepting org invitation failed: invitationId=${pending.id} userId=${INVITEE_ID} error=PrismaClientKnownRequestError keycloakRoles=granted`
+    );
+  });
+
+  it('is refused before anything is saved when an invitation role has no Keycloak role of the same name', async () => {
+    const { service, repo, createUserClientRole, pending, getAllClientRoles } = buildService({ idpId: 'idp-1' });
+    getAllClientRoles.mockResolvedValue([{ id: 'kc-role-2', name: 'admin' }]);
+
+    const error = await service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending)).catch((e) => e);
+
+    expect(error).toBeInstanceOf(RpcException);
+    expect((error as RpcException).getError()).toEqual(
+      expect.objectContaining({ message: ResponseMessages.organisation.error.invitationRoleNotInIdp })
+    );
+    expect(repo.acceptOrgInvitation).not.toHaveBeenCalled();
+    expect(createUserClientRole).not.toHaveBeenCalled();
   });
 });
 
