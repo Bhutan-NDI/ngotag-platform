@@ -129,6 +129,10 @@ export class OrganizationService {
         throw new ConflictException(ResponseMessages.organisation.error.exists);
       }
 
+      if (await this.organizationRepository.isReservedOrganisationName(createOrgDto.name)) {
+        throw new ConflictException(ResponseMessages.organisation.error.reservedOrgName);
+      }
+
       const orgSlug = this.createOrgSlug(createOrgDto.name);
 
       const isOrgSlugExist = await this.organizationRepository.checkOrganizationSlugExist(orgSlug);
@@ -559,6 +563,15 @@ export class OrganizationService {
   // eslint-disable-next-line camelcase
   async updateOrganization(updateOrgDto: IUpdateOrganization, userId: string, orgId: string): Promise<organisation> {
     try {
+      const currentOrg = await this.organizationRepository.getOrganizationDetails(orgId);
+      const isRename = Boolean(updateOrgDto.name) && updateOrgDto.name !== currentOrg?.name;
+      if (isRename && currentOrg?.isProtected) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.protectedOrgRename);
+      }
+      if (isRename && (await this.organizationRepository.isReservedOrganisationName(updateOrgDto.name, orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.reservedOrgName);
+      }
+
       const organizationExist = await this.organizationRepository.checkOrganizationNameExist(updateOrgDto.name);
 
       if (organizationExist && organizationExist.id !== orgId) {
@@ -1733,12 +1746,7 @@ export class OrganizationService {
 
   async deleteOrganization(orgId: string, user: user): Promise<IDeleteOrganization> {
     try {
-      const getUser = await this.organizationRepository.getUser(user?.id);
-      // Fetch token and organization details in parallel
-      const [token, organizationDetails] = await Promise.all([
-        this.clientRegistrationService.getManagementToken(getUser?.clientId, getUser?.clientSecret),
-        this.organizationRepository.getOrganizationDetails(orgId)
-      ]);
+      const organizationDetails = await this.organizationRepository.getOrganizationDetails(orgId);
 
       if (!organizationDetails) {
         throw new NotFoundException(ResponseMessages.organisation.error.orgNotFound);
@@ -1748,6 +1756,14 @@ export class OrganizationService {
       if (0 < (await this.organizationRepository.countInvitationsNamingOrg(orgId))) {
         throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
       }
+
+      // Refused before any Keycloak role is removed or member emailed; the database refuses it too.
+      if (organizationDetails.isProtected) {
+        throw new ForbiddenException(ResponseMessages.organisation.error.protectedOrgDelete);
+      }
+
+      const getUser = await this.organizationRepository.getUser(user?.id);
+      const token = await this.clientRegistrationService.getManagementToken(getUser?.clientId, getUser?.clientSecret);
 
       const organizationInvitationDetails = await this.organizationRepository.getOrgInvitationsByOrg(orgId);
 
