@@ -16,7 +16,7 @@ import {
 import { PrismaService } from '@credebl/prisma-service';
 import { CommonService } from '@credebl/common';
 import { resolveHttpStatus } from '@credebl/common/exception-normalisation';
-import { ACCEPT_INVITATION_TX_TIMEOUT_MS, OrganizationRepository } from '../repositories/organization.repository';
+import { INVITATION_ANSWER_TX_TIMEOUT_MS, OrganizationRepository } from '../repositories/organization.repository';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { OrgRolesService } from '@credebl/org-roles';
 import { OrgRoles } from 'libs/org-roles/enums';
@@ -73,7 +73,7 @@ import { uuidRegex } from '@credebl/common/common.constant';
 // Only the error's name is recorded: messages from Keycloak can carry URLs or user details.
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
 // Shorter than the acceptance transaction, so a slow Keycloak fails the request before Prisma rolls back under it.
-const KEYCLOAK_ROLE_GRANT_TIMEOUT_MS = ACCEPT_INVITATION_TX_TIMEOUT_MS - 5_000;
+const KEYCLOAK_ROLE_GRANT_TIMEOUT_MS = INVITATION_ANSWER_TX_TIMEOUT_MS - 5_000;
 
 @Injectable()
 export class OrganizationService {

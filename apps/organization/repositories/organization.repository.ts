@@ -44,8 +44,8 @@ import { PrismaService } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { UserOrgRolesService } from '@credebl/user-org-roles';
 
-// Above Prisma's 5 s default because an acceptance can wait on Keycloak inside its transaction.
-export const ACCEPT_INVITATION_TX_TIMEOUT_MS = 15_000;
+// Above Prisma's 5 s default: an acceptance waits on Keycloak, and a reject or revoke may wait on that acceptance's row lock.
+export const INVITATION_ANSWER_TX_TIMEOUT_MS = 15_000;
 
 @Injectable()
 export class OrganizationRepository {
@@ -764,15 +764,18 @@ export class OrganizationRepository {
           memberInvitationAuditEntry('ACCEPTED', invitation, userId, { orgRoleIds: roles.map((r) => r.roleId) })
         );
       },
-      { timeout: ACCEPT_INVITATION_TX_TIMEOUT_MS }
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
     );
   }
 
   async rejectOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await this.answerOrgInvitation(tx, invitation, Invitation.REJECTED, userId);
-      await append(tx, memberInvitationAuditEntry('REJECTED', invitation, userId));
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.answerOrgInvitation(tx, invitation, Invitation.REJECTED, userId);
+        await append(tx, memberInvitationAuditEntry('REJECTED', invitation, userId));
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
   }
 
   async getOrganizations(
@@ -1086,15 +1089,18 @@ export class OrganizationRepository {
 
   /** Deletes a still-pending invitation; the audit record outlives the row. */
   async revokeOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.org_invitations.deleteMany({
-        where: { id: invitation.id, status: Invitation.PENDING }
-      });
-      if (1 !== count) {
-        throw new ConflictException(ResponseMessages.organisation.error.invitationAlreadyAnswered);
-      }
-      await append(tx, memberInvitationAuditEntry('REVOKED', invitation, userId));
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        const { count } = await tx.org_invitations.deleteMany({
+          where: { id: invitation.id, status: Invitation.PENDING }
+        });
+        if (1 !== count) {
+          throw new ConflictException(ResponseMessages.organisation.error.invitationAlreadyAnswered);
+        }
+        await append(tx, memberInvitationAuditEntry('REVOKED', invitation, userId));
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
   }
 
   // eslint-disable-next-line camelcase
