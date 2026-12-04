@@ -959,6 +959,14 @@ export class OrganizationRepository {
     }
   }
 
+  /**
+   * Invitations that name this organisation as the one they brought on. Their rows are permanent control
+   * evidence (FLOW-ONB-02 Annex C), so such an organisation is never deleted.
+   */
+  async countInvitationsNamingOrg(orgId: string): Promise<number> {
+    return this.prisma.organisation_invitations.count({ where: { registeredOrgId: orgId } });
+  }
+
   async deleteOrg(id: string): Promise<{
     deletedUserActivity: Prisma.BatchPayload;
     deletedUserOrgRole: Prisma.BatchPayload;
@@ -986,6 +994,11 @@ export class OrganizationRepository {
         });
         if (0 < activeMigrations) {
           throw new ConflictException(ResponseMessages.organisation.error.orgMigrationInProgress);
+        }
+
+        // Checked again here, in the deleting transaction, after deleteOrganization's early check.
+        if (0 < (await prisma.organisation_invitations.count({ where: { registeredOrgId: id } }))) {
+          throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
         }
 
         // If an org_agents record exists, allow deletion only if it is an incomplete

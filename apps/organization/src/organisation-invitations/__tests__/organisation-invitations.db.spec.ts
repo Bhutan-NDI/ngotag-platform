@@ -1,0 +1,259 @@
+/**
+ * Kind O / Kind A invitations against a real, migrated PostgreSQL database.
+ *
+ * Skipped unless ORGANISATION_INVITATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so
+ * point it only at a throwaway database, e.g.:
+ *   docker run -d --rm --name oi-db --memory 256m -e POSTGRES_PASSWORD=check -e POSTGRES_DB=platform \
+ *     -p 127.0.0.1:55432:5432 postgres:16-alpine
+ *   DATABASE_URL=postgresql://postgres:check@127.0.0.1:55432/platform \
+ *     POOL_DATABASE_URL=$DATABASE_URL npx prisma migrate deploy --schema libs/prisma-service/prisma/schema.prisma
+ *   ORGANISATION_INVITATIONS_TEST_DB_URL=$DATABASE_URL npx jest --runInBand organisation-invitations.db
+ */
+import { ConflictException, Logger } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { randomBytes, randomUUID } from 'crypto';
+import { PrismaService } from '@credebl/prisma-service';
+import { UserRepository } from '../../../../user/repositories/user.repository';
+import { OrganizationRepository } from '../../../repositories/organization.repository';
+import { OrganisationInvitationsService } from '../organisation-invitations.service';
+import { PrismaOrganisationInvitationStore } from '../organisation-invitations.repository';
+import { AnchoredIdentityCheck, SeededRootAccountPolicy } from '../organisation-invitations.adapters';
+import { InvitationKind, InvitationStatus } from '../organisation-invitations.types';
+
+const url = process.env.ORGANISATION_INVITATIONS_TEST_DB_URL;
+const ROOT_EMAIL = 'root@ndi.bt';
+
+(url ? describe : describe.skip)('organisation invitations — PostgreSQL', () => {
+  let prisma: PrismaClient;
+  let service: OrganisationInvitationsService;
+  let store: PrismaOrganisationInvitationStore;
+  const ids = {
+    root: randomUUID(),
+    dorji: randomUUID(),
+    pema: randomUUID(),
+    invitee: randomUUID(),
+    adminRole: randomUUID(),
+    adminOrg: randomUUID()
+  };
+  const originalRootEmail = process.env.PLATFORM_ADMIN_EMAIL;
+
+  /** A confirmed identity (ADR-001): the user_identity_anchor record Confirm your identity writes. */
+  const anchored = (userId: string): { userId: string; anchor: Buffer; keyVersion: string; verifiedName: string } => ({
+    userId,
+    anchor: randomBytes(32),
+    keyVersion: 'test-key',
+    verifiedName: 'Test Person'
+  });
+
+  beforeAll(async () => {
+    process.env.PLATFORM_ADMIN_EMAIL = ROOT_EMAIL;
+    prisma = new PrismaClient({ datasources: { db: { url } } });
+    await prisma.$executeRawUnsafe(
+      'TRUNCATE "organisation_invitations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+    );
+    await prisma.user.createMany({
+      data: [
+        { id: ids.root, email: ROOT_EMAIL, isEmailVerified: true },
+        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true, firstName: 'Dorji' },
+        { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true, firstName: 'Pema' },
+        { id: ids.invitee, email: 'Name@Agency.gov.bt', isEmailVerified: true }
+      ]
+    });
+    await prisma.user_identity_anchor.createMany({
+      data: [ids.dorji, ids.pema, ids.invitee].map(anchored)
+    });
+    await prisma.org_roles.create({
+      data: { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' }
+    });
+    await prisma.organisation.create({
+      data: { id: ids.adminOrg, name: 'Platform-admin', createdBy: ids.root, lastChangedBy: ids.root }
+    });
+    await prisma.user_org_roles.createMany({
+      data: [ids.root, ids.dorji, ids.pema].map((userId) => ({ userId, orgRoleId: ids.adminRole, orgId: ids.adminOrg }))
+    });
+
+    store = new PrismaOrganisationInvitationStore(prisma as unknown as PrismaService);
+    service = new OrganisationInvitationsService(
+      store,
+      new SeededRootAccountPolicy(),
+      new AnchoredIdentityCheck(prisma as unknown as PrismaService),
+      { record: async (): Promise<void> => undefined },
+      {
+        invitationSent: async (): Promise<boolean> => true,
+        inviterTold: async (): Promise<void> => undefined,
+        approverTold: async (): Promise<void> => undefined
+      },
+      { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
+    );
+  });
+
+  afterAll(async () => {
+    process.env.PLATFORM_ADMIN_EMAIL = originalRootEmail;
+    await prisma?.$disconnect();
+  });
+
+  const actor = async (id: string): Promise<{ id: string; email: string; isEmailVerified: boolean }> =>
+    store.loadActor(id) as Promise<{ id: string; email: string; isEmailVerified: boolean }>;
+
+  it('lists the named and root Platform Admins from user_org_roles', async () => {
+    expect((await store.listPlatformAdmins()).map((a) => a.id).sort()).toEqual([ids.root, ids.dorji, ids.pema].sort());
+    expect(await store.isPlatformAdmin(ids.dorji)).toBe(true);
+    expect(await store.isPlatformAdmin(ids.invitee)).toBe(false);
+  });
+
+  it('issues, approves and accepts a Kind A: the invitee becomes a Platform Admin (AC-14)', async () => {
+    const { invitation } = await service.create(await actor(ids.dorji), {
+      kind: InvitationKind.PLATFORM_ADMIN,
+      email: 'name@agency.gov.bt'
+    });
+    expect(invitation.status).toBe(InvitationStatus.PENDING_APPROVAL);
+
+    await service.approve(await actor(ids.pema), invitation.id);
+    const view = await service.accept(await actor(ids.invitee), invitation.id);
+
+    expect(view.status).toBe(InvitationStatus.ACCEPTED);
+    expect(await store.isPlatformAdmin(ids.invitee)).toBe(true);
+    expect(
+      await prisma.organisation_invitations.findUnique({
+        where: { id: invitation.id },
+        select: { createdBy: true, approvedBy: true, acceptedBy: true }
+      })
+    ).toEqual({ createdBy: ids.dorji, approvedBy: ids.pema, acceptedBy: ids.invitee });
+  });
+
+  it('two concurrent requests for the same address record one live invitation (Annex C.3 backstop)', async () => {
+    const dorji = await actor(ids.dorji);
+    const results = await Promise.all(
+      [1, 2, 3].map(() => service.create(dorji, { kind: InvitationKind.PLATFORM_ADMIN, email: 'race@ndi.bt' }))
+    );
+
+    expect(new Set(results.map((r) => r.invitation.id)).size).toBe(1);
+    expect(await prisma.organisation_invitations.count({ where: { email: 'race@ndi.bt' } })).toBe(1);
+  });
+
+  it('a lost update is refused: approving an invitation that has just been rejected changes nothing', async () => {
+    const { invitation } = await service.create(await actor(ids.dorji), {
+      kind: InvitationKind.ORGANISATION,
+      email: 'registrar@moice.gov.bt',
+      orgName: 'Registrar of Companies',
+      purpose: 'FOUNDATIONAL_ISSUER' as never
+    });
+    await service.reject(await actor(ids.pema), invitation.id, 'Wrong agency');
+
+    await expect(service.approve(await actor(ids.pema), invitation.id)).rejects.toThrow();
+    expect((await store.findById(invitation.id))?.status).toBe(InvitationStatus.REJECTED);
+  });
+
+  it('the expiry job lists overdue invitations oldest first in batches, and two racing runs expire each once (E10)', async () => {
+    const dorji = await actor(ids.dorji);
+    const overdue: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const { invitation } = await service.create(dorji, {
+        kind: InvitationKind.PLATFORM_ADMIN,
+        email: `expire-${n}@ndi.bt`
+      });
+      overdue.push(invitation.id);
+    }
+    await prisma.organisation_invitations.updateMany({
+      where: { id: { in: overdue } },
+      data: { approvalDeadline: new Date(Date.now() - 1000) }
+    });
+
+    expect((await store.listOverdue(new Date(), 2)).map((i) => i.id)).toEqual(overdue.slice(0, 2));
+
+    const told = jest.fn(async (): Promise<void> => undefined);
+    const job = new OrganisationInvitationsService(
+      store,
+      new SeededRootAccountPolicy(),
+      new AnchoredIdentityCheck(prisma as unknown as PrismaService),
+      { record: async (): Promise<void> => undefined },
+      {
+        invitationSent: async (): Promise<boolean> => true,
+        inviterTold: told,
+        approverTold: async (): Promise<void> => undefined
+      },
+      { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
+    );
+    const [first, second] = await Promise.all([job.expireOverdue(new Date()), job.expireOverdue(new Date())]);
+
+    expect(first + second).toBe(3);
+    expect(told).toHaveBeenCalledTimes(3);
+    const statuses = await prisma.organisation_invitations.findMany({
+      where: { id: { in: overdue } },
+      select: { status: true }
+    });
+    expect(statuses.map((r) => r.status)).toEqual(['EXPIRED', 'EXPIRED', 'EXPIRED']);
+    expect(await job.expireOverdue(new Date())).toBe(0);
+  });
+
+  it('lists for Platform Admins newest first, filtered and paged; resend and revoke pass the table rules', async () => {
+    const dorji = await actor(ids.dorji);
+    const pema = await actor(ids.pema);
+    const first = (await service.create(dorji, { kind: InvitationKind.PLATFORM_ADMIN, email: 'list-1@ndi.bt' }))
+      .invitation;
+    const second = (await service.create(dorji, { kind: InvitationKind.PLATFORM_ADMIN, email: 'list-2@ndi.bt' }))
+      .invitation;
+    await service.approve(pema, second.id);
+
+    const queue = await service.listForPlatform(pema, { status: 'PENDING_APPROVAL', kind: 'PLATFORM_ADMIN' });
+    expect(queue.items.map((i) => i.id)).toContain(first.id);
+    expect(queue.items.map((i) => i.id)).not.toContain(second.id);
+    expect(queue.items.every((i) => 'PENDING_APPROVAL' === i.status)).toBe(true);
+
+    const all = await service.listForPlatform(pema, { pageSize: 1 });
+    expect(all.items).toHaveLength(1);
+    expect(all.totalItems).toBe(await prisma.organisation_invitations.count());
+    expect(all.items[0].id).toBe(
+      (await prisma.organisation_invitations.findFirst({ orderBy: [{ createDateTime: 'desc' }, { id: 'desc' }] }))?.id
+    );
+
+    expect((await service.resend(dorji, second.id)).invitation.status).toBe(InvitationStatus.PENDING);
+    expect((await service.revoke(pema, second.id, 'Wrong address')).status).toBe(InvitationStatus.REVOKED);
+    expect((await service.revoke(dorji, first.id, undefined)).status).toBe(InvitationStatus.REVOKED);
+    expect(
+      await prisma.organisation_invitations.findUnique({
+        where: { id: second.id },
+        select: { status: true, revokedBy: true, revokeReason: true }
+      })
+    ).toEqual({ status: 'REVOKED', revokedBy: ids.pema, revokeReason: 'Wrong address' });
+  });
+
+  it('AC-26: deleting a user an invitation names is refused with a clear error, rows unchanged', async () => {
+    const users = new UserRepository(prisma as unknown as PrismaService, { error: jest.fn() } as unknown as Logger);
+
+    await expect(users.deleteUserAndRelatedData(ids.dorji)).rejects.toBeInstanceOf(ConflictException);
+    expect(await prisma.user.count({ where: { id: ids.dorji } })).toBe(1);
+  });
+
+  it('deleting an organisation an invitation brought on is refused with a clear error, rows unchanged', async () => {
+    const agency = randomUUID();
+    await prisma.organisation.create({
+      data: { id: agency, name: 'Department of Revenue', createdBy: ids.dorji, lastChangedBy: ids.dorji }
+    });
+    const { invitation } = await service.create(await actor(ids.dorji), {
+      kind: InvitationKind.ORGANISATION,
+      email: 'revenue@mof.gov.bt',
+      orgName: 'Department of Revenue',
+      purpose: 'BUSINESS_REGISTRATION' as never
+    });
+    // FLOW-ORG-02 sets registeredOrgId once the agency is set up; it isn't built yet.
+    await prisma.organisation_invitations.update({ where: { id: invitation.id }, data: { registeredOrgId: agency } });
+    const organisations = new OrganizationRepository(
+      prisma as unknown as PrismaService,
+      { error: jest.fn() } as unknown as Logger,
+      {} as never
+    );
+
+    expect(await organisations.countInvitationsNamingOrg(agency)).toBe(1);
+    const refusal = await organisations.deleteOrg(agency).catch((error) => error);
+    expect(refusal).toBeInstanceOf(ConflictException);
+    expect(refusal.message).toMatch(/brought on by an invitation/);
+    expect(await prisma.organisation.count({ where: { id: agency } })).toBe(1);
+    expect(
+      await prisma.organisation_invitations.findUnique({
+        where: { id: invitation.id },
+        select: { registeredOrgId: true }
+      })
+    ).toEqual({ registeredOrgId: agency });
+  });
+});

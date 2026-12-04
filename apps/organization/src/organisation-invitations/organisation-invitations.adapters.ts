@@ -1,0 +1,186 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '@credebl/prisma-service';
+import { EmailDto } from '@credebl/common/dtos/email.dto';
+import { EmailService } from '@credebl/common/email.service';
+import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
+import {
+  IdentityConfirmationCheck,
+  InvitationAudit,
+  InvitationAuditEvent,
+  InvitationKind,
+  InvitationNotifier,
+  OrganisationInvitation,
+  OrganisationInvitationStore,
+  RootAccountPolicy
+} from './organisation-invitations.types';
+
+/**
+ * STAND-IN until "Part 2 — Set up and protect the NDI root account and admin organisation" defines the
+ * root account (see isNdiRootAccountEmail). Shared with the user profile flags, so Studio and these
+ * rules agree on who the root account is.
+ */
+@Injectable()
+export class SeededRootAccountPolicy implements RootAccountPolicy {
+  isRootAccount(user: { id: string; email: string | null }): boolean {
+    return isNdiRootAccountEmail(user.email);
+  }
+
+  isRootAccountKnown(): boolean {
+    return isNdiRootAccountConfigured();
+  }
+}
+
+/** P9 / S11: the account is anchored (ADR-001) — it has the user_identity_anchor record Confirm your identity writes. */
+@Injectable()
+export class AnchoredIdentityCheck implements IdentityConfirmationCheck {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async isConfirmed(userId: string): Promise<boolean> {
+    return 0 < (await this.prisma.user_identity_anchor.count({ where: { userId } }));
+  }
+}
+
+/**
+ * STAND-IN until `libs/audit-chain` (Part 1 — Build the add-only audit store) provides append(). The
+ * Flow 1 audit decision (1 Dec 2026): Kind O and Kind A events go on the platform admin organisation's
+ * chain, written through append() inside the same transaction as the change. `store` is that
+ * transaction; replace the log line with `append(tx, …)` and nothing else changes.
+ */
+@Injectable()
+export class LoggedInvitationAudit implements InvitationAudit {
+  constructor(private readonly logger: Logger) {}
+
+  async record(_store: OrganisationInvitationStore, event: InvitationAuditEvent): Promise<void> {
+    this.logger.log(
+      `[audit] organisation_invitation ${event.action} invitation=${event.invitationId} kind=${event.kind} actor=${event.actorId}`
+    );
+  }
+}
+
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+/**
+ * Invitation emails. The link names the invitation and carries no token (S3): only the invited
+ * address, signed in and verified, can open or accept it.
+ */
+@Injectable()
+export class EmailInvitationNotifier implements InvitationNotifier {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly emailService: EmailService,
+    private readonly logger: Logger
+  ) {}
+
+  async invitationSent(invitation: OrganisationInvitation): Promise<boolean> {
+    const platform = process.env.PLATFORM_NAME ?? 'Bhutan NDI';
+    const inviter = invitation.issuedByRoot ? 'The NDI platform team' : await this.nameOf(invitation.createdBy);
+    // TODO(Studio): the SCR-INV-04 route; agree the path with the screens task.
+    const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}`;
+    const what =
+      InvitationKind.PLATFORM_ADMIN === invitation.kind
+        ? `become a platform administrator on ${platform}`
+        : `bring ${invitation.orgName} onto ${platform}`;
+    const expires = invitation.expiresAt ? invitation.expiresAt.toUTCString() : '';
+
+    return this.send(
+      invitation.email,
+      `You're invited to ${what}`,
+      [
+        `${inviter ?? 'An NDI platform administrator'} has invited you to ${what}.`,
+        'Sign in with this email address to see the invitation and accept or decline it. Before you accept, you will be asked to confirm your identity with your NDI wallet.',
+        expires ? `The invitation expires on ${expires}.` : ''
+      ],
+      { label: 'Open the invitation', href: link }
+    );
+  }
+
+  async inviterTold(
+    invitation: OrganisationInvitation,
+    event: 'REJECTED' | 'INFO_REQUESTED' | 'DECLINED' | 'EXPIRED' | 'REVOKED'
+  ): Promise<void> {
+    const to = await this.emailOf(invitation.createdBy);
+    if (!to) {
+      return;
+    }
+    const subject = `Your invitation for ${invitation.email}`;
+    let line: string;
+    switch (event) {
+      case 'REJECTED':
+        line = `${(await this.nameOf(invitation.rejectedBy)) ?? 'The second administrator'} did not approve this: ${invitation.rejectReason}`;
+        break;
+      case 'INFO_REQUESTED':
+        line = `${(await this.nameOf(invitation.infoRequestedBy)) ?? 'The second administrator'} asked: ${invitation.infoRequest}`;
+        break;
+      case 'DECLINED':
+        line = 'The invitation was declined.';
+        break;
+      case 'REVOKED':
+        line = `${(await this.nameOf(invitation.revokedBy)) ?? 'A platform administrator'} revoked this invitation${
+          invitation.revokeReason ? `: ${invitation.revokeReason}` : '.'
+        }`;
+        break;
+      default:
+        line = invitation.sentAt
+          ? 'The invitation expired before it was accepted.'
+          : 'The invitation expired without a second approval and was never sent.';
+    }
+    await this.send(to, subject, [line]);
+  }
+
+  async approverTold(invitation: OrganisationInvitation): Promise<void> {
+    const to = invitation.infoRequestedBy ? await this.emailOf(invitation.infoRequestedBy) : null;
+    if (!to) {
+      return;
+    }
+    const inviter = (await this.nameOf(invitation.createdBy)) ?? 'The inviter';
+    await this.send(to, `Reply about the invitation for ${invitation.email}`, [
+      `${inviter} replied: ${invitation.infoResponse}`
+    ]);
+  }
+
+  private async send(
+    to: string,
+    subject: string,
+    lines: string[],
+    button?: { label: string; href: string }
+  ): Promise<boolean> {
+    const config = await this.prisma.platform_config.findFirst({ select: { emailFrom: true } });
+    if (!config?.emailFrom) {
+      this.logger.error('Invitation email not sent: platform_config.emailFrom is not set');
+      return false;
+    }
+    const email = new EmailDto();
+    email.emailFrom = config.emailFrom;
+    email.emailTo = to;
+    email.emailSubject = subject;
+    const paragraphs = lines.filter(Boolean);
+    email.emailText = [...paragraphs, button ? `${button.label}: ${button.href}` : ''].filter(Boolean).join('\n\n');
+    email.emailHtml = [
+      ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
+      button ? `<p><a href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
+    ].join('');
+    return this.emailService.sendEmail(email);
+  }
+
+  private async emailOf(userId: string | null): Promise<string | null> {
+    if (!userId) {
+      return null;
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+    return user?.email ?? null;
+  }
+
+  private async nameOf(userId: string | null): Promise<string | null> {
+    if (!userId) {
+      return null;
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
+    });
+    return user
+      ? user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null
+      : null;
+  }
+}
