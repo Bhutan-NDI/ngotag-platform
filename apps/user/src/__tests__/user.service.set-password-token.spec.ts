@@ -201,6 +201,7 @@ function linkInLastEmail(sendEmail: jest.Mock): { to: string; url: URL } {
 beforeAll(() => {
   process.env.FRONT_END_URL = 'https://studio.example.test';
   process.env.ADMIN_CLIENT_ALIAS = 'ADMIN';
+  process.env.SELF_SERVICE_SIGNUP_ENABLED = 'true';
 });
 
 describe('POST /auth/signup needs a valid set-password token', () => {
