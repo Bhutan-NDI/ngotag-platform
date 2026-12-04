@@ -17,7 +17,12 @@ import { UserRepository } from '../../../../user/repositories/user.repository';
 import { OrganizationRepository } from '../../../repositories/organization.repository';
 import { OrganisationInvitationsService } from '../organisation-invitations.service';
 import { PrismaOrganisationInvitationStore } from '../organisation-invitations.repository';
-import { AnchoredIdentityCheck, SeededRootAccountPolicy } from '../organisation-invitations.adapters';
+import { verifyChain } from '@credebl/audit-chain';
+import {
+  AnchoredIdentityCheck,
+  ChainedInvitationAudit,
+  SeededRootAccountPolicy
+} from '../organisation-invitations.adapters';
 import { InvitationKind, InvitationStatus } from '../organisation-invitations.types';
 
 const url = process.env.ORGANISATION_INVITATIONS_TEST_DB_URL;
@@ -77,7 +82,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
       store,
       new SeededRootAccountPolicy(),
       new AnchoredIdentityCheck(prisma as unknown as PrismaService),
-      { record: async (): Promise<void> => undefined },
+      new ChainedInvitationAudit(),
       {
         invitationSent: async (): Promise<boolean> => true,
         inviterTold: async (): Promise<void> => undefined,
@@ -92,8 +97,22 @@ const ROOT_EMAIL = 'root@ndi.bt';
     await prisma?.$disconnect();
   });
 
+  const auditOf = async (subjectId: string): Promise<{ action: string; actorType: string; actorId: string | null }[]> =>
+    prisma.$queryRaw`
+      SELECT "action", "actorType", "actorId"::text AS "actorId" FROM "audit_event"
+      WHERE "principalType" = 'ORGANISATION' AND "principalId" = ${ids.adminOrg}::uuid AND "subjectId" = ${subjectId}
+      ORDER BY "seq"`;
+
   const actor = async (id: string): Promise<{ id: string; email: string; isEmailVerified: boolean }> =>
     store.loadActor(id) as Promise<{ id: string; email: string; isEmailVerified: boolean }>;
+
+  it("gives the audit store the transaction client only inside a transaction, and the admin organisation's id", async () => {
+    expect(() => store.transactionClient()).toThrow();
+    await store.transaction(async (tx) => {
+      expect(tx.transactionClient()).toBeDefined();
+      expect(await tx.platformAdminOrganisationId()).toBe(ids.adminOrg);
+    });
+  });
 
   it('lists the named and root Platform Admins from user_org_roles', async () => {
     expect((await store.listPlatformAdmins()).map((a) => a.id).sort()).toEqual([ids.root, ids.dorji, ids.pema].sort());
@@ -119,6 +138,12 @@ const ROOT_EMAIL = 'root@ndi.bt';
         select: { createdBy: true, approvedBy: true, acceptedBy: true }
       })
     ).toEqual({ createdBy: ids.dorji, approvedBy: ids.pema, acceptedBy: ids.invitee });
+    expect(await auditOf(invitation.id)).toEqual([
+      { action: 'ORGANISATION_INVITATION_CREATED', actorType: 'USER', actorId: ids.dorji },
+      { action: 'ORGANISATION_INVITATION_APPROVED', actorType: 'USER', actorId: ids.pema },
+      { action: 'ORGANISATION_INVITATION_ACCEPTED', actorType: 'USER', actorId: ids.invitee }
+    ]);
+    expect(await verifyChain(prisma, 'ORGANISATION', ids.adminOrg)).toMatchObject({ ok: true });
   });
 
   it('two concurrent requests for the same address record one live invitation (Annex C.3 backstop)', async () => {
@@ -129,6 +154,8 @@ const ROOT_EMAIL = 'root@ndi.bt';
 
     expect(new Set(results.map((r) => r.invitation.id)).size).toBe(1);
     expect(await prisma.organisation_invitations.count({ where: { email: 'race@ndi.bt' } })).toBe(1);
+    // The losing requests rolled back, so their audit records went with them.
+    expect(await auditOf(results[0].invitation.id)).toHaveLength(1);
   });
 
   it('a lost update is refused: approving an invitation that has just been rejected changes nothing', async () => {
@@ -166,7 +193,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
       store,
       new SeededRootAccountPolicy(),
       new AnchoredIdentityCheck(prisma as unknown as PrismaService),
-      { record: async (): Promise<void> => undefined },
+      new ChainedInvitationAudit(),
       {
         invitationSent: async (): Promise<boolean> => true,
         inviterTold: told,
@@ -183,6 +210,12 @@ const ROOT_EMAIL = 'root@ndi.bt';
       select: { status: true }
     });
     expect(statuses.map((r) => r.status)).toEqual(['EXPIRED', 'EXPIRED', 'EXPIRED']);
+    for (const id of overdue) {
+      expect((await auditOf(id)).filter((e) => 'ORGANISATION_INVITATION_EXPIRED' === e.action)).toEqual([
+        { action: 'ORGANISATION_INVITATION_EXPIRED', actorType: 'SYSTEM', actorId: null }
+      ]);
+    }
+    expect(await verifyChain(prisma, 'ORGANISATION', ids.adminOrg)).toMatchObject({ ok: true });
     expect(await job.expireOverdue(new Date())).toBe(0);
   });
 

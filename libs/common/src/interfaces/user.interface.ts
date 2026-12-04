@@ -13,6 +13,10 @@ export interface IEmailVerifiedResponse {
   setPasswordToken: string;
   setPasswordTokenExpiresAt: Date;
 }
+export type SetPasswordTokenStatus = 'valid' | 'expired' | 'invalid';
+export interface ISetPasswordTokenCheck {
+  status: SetPasswordTokenStatus;
+}
 export interface ISendVerificationEmail {
   email: string;
   clientId?: string;

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
+import { AuditDetail, AuditEntry, MAX_DETAIL_BYTES, append, redactLinks } from '@credebl/audit-chain';
 import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
 import {
   IdentityConfirmationCheck,
@@ -41,20 +42,88 @@ export class AnchoredIdentityCheck implements IdentityConfirmationCheck {
   }
 }
 
-/**
- * STAND-IN until `libs/audit-chain` (Part 1 — Build the add-only audit store) provides append(). The
- * Flow 1 audit decision (1 Dec 2026): Kind O and Kind A events go on the platform admin organisation's
- * chain, written through append() inside the same transaction as the change. `store` is that
- * transaction; replace the log line with `append(tx, …)` and nothing else changes.
- */
-@Injectable()
-export class LoggedInvitationAudit implements InvitationAudit {
-  constructor(private readonly logger: Logger) {}
+const CUT_MARK = '…';
+const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
-  async record(_store: OrganisationInvitationStore, event: InvitationAuditEvent): Promise<void> {
-    this.logger.log(
-      `[audit] organisation_invitation ${event.action} invitation=${event.invitationId} kind=${event.kind} actor=${event.actorId}`
-    );
+/** Shortens text to at most maxBytes of JSON, cutting between characters so no surrogate pair is split. */
+function cutText(text: string, maxBytes: number): string {
+  if (jsonBytes(text) <= maxBytes) {
+    return text;
+  }
+  const chars = Array.from(text);
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (jsonBytes(chars.slice(0, mid).join('') + CUT_MARK) <= maxBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return chars.slice(0, low).join('') + CUT_MARK;
+}
+
+function capStrings(value: unknown, maxBytes: number): unknown {
+  if ('string' === typeof value) {
+    return cutText(value, maxBytes);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => capStrings(item, maxBytes));
+  }
+  if (null !== value && 'object' === typeof value) {
+    return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, capStrings(member, maxBytes)]));
+  }
+  return value;
+}
+
+/** The DTO caps characters, not bytes, so this cuts the longest strings to fit append()'s limit; the row keeps the full text. */
+export function fitDetail(detail: AuditDetail): AuditDetail {
+  if (jsonBytes(detail) <= MAX_DETAIL_BYTES) {
+    return detail;
+  }
+  let low = 0;
+  let high = MAX_DETAIL_BYTES;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (jsonBytes(capStrings(detail, mid)) <= MAX_DETAIL_BYTES) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return capStrings(detail, low) as AuditDetail;
+}
+
+/** Maps an invitation event to its audit record; EXPIRED is the clock's doing, so its actor is SYSTEM. */
+export function invitationAuditEntry(event: InvitationAuditEvent, platformAdminOrgId: string): AuditEntry {
+  const bySystem = 'EXPIRED' === event.action;
+  // Reasons and questions are typed by people and may hold a link, which append() would refuse.
+  const detail = fitDetail(
+    redactLinks({
+      kind: event.kind,
+      ...(event.detail ?? {}),
+      ...(bySystem ? { inviterId: event.actorId } : {})
+    }) as AuditDetail
+  );
+  return {
+    principalType: 'ORGANISATION',
+    principalId: platformAdminOrgId,
+    actorType: bySystem ? 'SYSTEM' : 'USER',
+    actorId: bySystem ? null : event.actorId,
+    action: `ORGANISATION_INVITATION_${event.action}`,
+    subjectType: 'organisation_invitation',
+    subjectId: event.invitationId,
+    detail
+  };
+}
+
+/** Kind O and Kind A events go on the platform administration organisation's chain, in the change's transaction. */
+@Injectable()
+export class ChainedInvitationAudit implements InvitationAudit {
+  async record(store: OrganisationInvitationStore, event: InvitationAuditEvent): Promise<void> {
+    const tx = store.transactionClient();
+    await append(tx, invitationAuditEntry(event, await store.platformAdminOrganisationId()));
   }
 }
 
