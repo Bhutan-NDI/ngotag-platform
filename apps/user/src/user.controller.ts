@@ -10,6 +10,7 @@ import {
   IUserResetPassword,
   IUserSignIn,
   IUsersProfile,
+  IOwnUsersProfile,
   Payload,
   PlatformSettings,
   UpdateUserProfile,
@@ -127,7 +128,7 @@ export class UserController {
   }
 
   @MessagePattern({ cmd: 'get-user-profile' })
-  async getProfile(payload: { id }): Promise<IUsersProfile> {
+  async getProfile(payload: { id }): Promise<IOwnUsersProfile> {
     return this.userService.getProfile(payload);
   }
 

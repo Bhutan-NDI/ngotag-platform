@@ -34,6 +34,7 @@ import { RevocationController } from './revocation/revocation.controller';
 import { RevocationModule } from './revocation/revocation.module';
 import { SchemaModule } from './schema/schema.module';
 import { UserModule } from './user/user.module';
+import { OrganisationInvitationsModule } from './organisation-invitations/organisation-invitations.module';
 import { UtilitiesModule } from './utilities/utilities.module';
 import { VerificationModule } from './verification/verification.module';
 import { WebhookModule } from './webhook/webhook.module';
@@ -68,6 +69,7 @@ import { shouldLoadOidcModules } from '@credebl/common/common.utils';
     MarketplaceModule,
     FidoModule,
     OrganizationModule,
+    OrganisationInvitationsModule,
     UserModule,
     ConnectionModule,
     IssuanceModule,

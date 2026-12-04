@@ -48,6 +48,9 @@ import {
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { RpcException } from '@nestjs/microservices';
 
+const USER_NAMED_ON_INVITATION =
+  'This user is named on an agency or administrator invitation, which is kept as permanent evidence, so the account cannot be deleted.';
+
 interface UserQueryOptions {
   id?: string; // Use the appropriate type based on your data model
   email?: string; // Use the appropriate type based on your data model
@@ -380,6 +383,23 @@ export class UserRepository {
    * @returns deleted user record
    */
   async deleteUserAndRelatedData(userId: string): Promise<user> {
+    // FLOW-ONB-02 Annex C / AC-26: agency and administrator invitations are permanent control
+    // evidence, and their foreign keys to user are RESTRICT. Refuse clearly, never delete those rows.
+    const namedOnInvitations = await this.prisma.organisation_invitations.count({
+      where: {
+        OR: [
+          { createdBy: userId },
+          { approvedBy: userId },
+          { rejectedBy: userId },
+          { infoRequestedBy: userId },
+          { acceptedBy: userId },
+          { revokedBy: userId }
+        ]
+      }
+    });
+    if (0 < namedOnInvitations) {
+      throw new ConflictException(USER_NAMED_ON_INVITATION);
+    }
     try {
       const results = await this.prisma.$transaction([
         this.prisma.token.deleteMany({ where: { userId } }),
@@ -394,6 +414,10 @@ export class UserRepository {
       ]);
       return results[results.length - 1] as user;
     } catch (error) {
+      // An invitation naming the user was written between the check above and the delete.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2003' === error.code) {
+        throw new ConflictException(USER_NAMED_ON_INVITATION);
+      }
       this.logger.error(`Error in deleteUserAndRelatedData: ${JSON.stringify(error)}`);
       throw error;
     }
@@ -1421,6 +1445,18 @@ export class UserRepository {
       });
     } catch (error) {
       throw this.identityAnchorFailure('moveIdentityAnchorToKey', error);
+    }
+  }
+
+  /**
+   * Whether the account has completed "Confirm your identity": it has an anchor record. Never reads the
+   * anchor itself. This is the same record the P9 check reads.
+   */
+  async hasConfirmedIdentity(userId: string): Promise<boolean> {
+    try {
+      return 0 < (await this.prisma.user_identity_anchor.count({ where: { userId } }));
+    } catch (error) {
+      throw this.identityAnchorFailure('hasConfirmedIdentity', error);
     }
   }
 
