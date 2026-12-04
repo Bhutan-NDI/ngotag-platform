@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { redactLinks } from '@credebl/audit-chain';
 import {
   APPROVAL_WINDOW_MS,
   IDENTITY_CONFIRMATION_CHECK,
@@ -271,7 +272,16 @@ export class OrganisationInvitationsService {
           lastSentAt: requiresApproval ? null : now,
           expiresAt: requiresApproval ? null : new Date(now.getTime() + INVITATION_LIFETIME_MS[kind])
         });
-        await this.record(tx, 'CREATED', created, actor.id, issuedByRoot ? { rootCustodians, rootReason } : undefined);
+        // What was offered; the invitee's email stays off the chain, which can never be erased.
+        await this.record(tx, 'CREATED', created, actor.id, {
+          purpose: created.purpose,
+          orgName: created.orgName,
+          registrationNumber: created.registrationNumber,
+          purposeNote: created.purposeNote,
+          designationId: created.designationId,
+          requiresApproval: created.requiresApproval,
+          ...(issuedByRoot ? { issuedByRoot, rootCustodians, rootReason } : {})
+        });
         return created;
       });
     } catch (error) {
@@ -285,9 +295,12 @@ export class OrganisationInvitationsService {
     }
 
     if (issuedByRoot) {
+      // Custodian names and the reason are typed by people; a link in them must not reach the logs.
       this.logger.warn(
-        `[security] ROOT_ACCOUNT_USED: root account issued Kind A invitation ${invitation.id}; ` +
-          `custodians named: ${rootCustodians.join(', ')}${rootReason ? `; reason: ${rootReason}` : ''}`
+        redactLinks(
+          `[security] ROOT_ACCOUNT_USED: root account issued Kind A invitation ${invitation.id}; ` +
+            `custodians named: ${rootCustodians.join(', ')}${rootReason ? `; reason: ${rootReason}` : ''}`
+        )
       );
     }
 
@@ -461,22 +474,21 @@ export class OrganisationInvitationsService {
     await this.assertPending(invitation);
 
     const now = new Date();
-    const resent = await this.store.transaction(async (tx) => {
-      const updated = await tx.updateIfStatus(invitation.id, InvitationStatus.PENDING, {
-        lastSentAt: now,
-        lastChangedBy: actor.id,
-        lastChangedDateTime: now
-      });
-      if (!updated) {
-        throw invitationError(InvitationErrorCode.WRONG_STATE);
-      }
-      await this.record(tx, 'RESENT', updated, actor.id);
-      return updated;
+    const resent = await this.store.updateIfStatus(invitation.id, InvitationStatus.PENDING, {
+      lastSentAt: now,
+      lastChangedBy: actor.id,
+      lastChangedDateTime: now
     });
+    if (!resent) {
+      throw invitationError(InvitationErrorCode.WRONG_STATE);
+    }
     if (isRoot) {
       this.logger.warn(`[security] ROOT_ACCOUNT_USED: root account resent invitation ${resent.id}`);
     }
-    return { invitation: resent, created: false, delivered: await this.send(resent) };
+    const delivered = await this.send(resent);
+    // A resend changes no membership, authority or trust, so it is logged, not written to the audit store.
+    this.logger.log(`Invitation ${resent.id} resent by ${actor.id}; delivered: ${delivered}`);
+    return { invitation: resent, created: false, delivered };
   }
 
   /**

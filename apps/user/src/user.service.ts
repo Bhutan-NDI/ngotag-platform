@@ -10,7 +10,7 @@ import {
   Inject,
   HttpException,
   ForbiddenException,
-  GoneException
+  HttpStatus
 } from '@nestjs/common';
 
 import { ClientRegistrationService } from '@credebl/client-registration';
@@ -64,7 +64,8 @@ import {
   IResetPasswordResponse,
   ISignUpUserResponse,
   IVerificationEmail,
-  IEmailVerifiedResponse
+  IEmailVerifiedResponse,
+  ISetPasswordTokenCheck
 } from '@credebl/common/interfaces/user.interface';
 import { SetPasswordEmailTemplate } from '../templates/set-password-email-template';
 import {
@@ -72,6 +73,7 @@ import {
   generateSetPasswordToken,
   isSetPasswordTokenExpired
 } from './set-password-token/set-password-token';
+import { SignupErrorCode, setPasswordLinkInvalid, signupError } from './set-password-token/signup-error';
 import { AddPasskeyDetailsDto, AddUserDetailsUsernameBasedDto } from 'apps/api-gateway/src/user/dto/add-user.dto';
 import { URLUserResetPasswordTemplate } from '../templates/reset-password-template';
 import { toNumber } from '@credebl/common/cast.helper';
@@ -283,20 +285,28 @@ export class UserService {
 
   async verifyEmail(param: VerifyEmailTokenDto): Promise<IEmailVerifiedResponse> {
     try {
-      const invalidMessage = ResponseMessages.user.error.invalidEmailUrl;
+      const invalidLink = signupError(
+        HttpStatus.UNAUTHORIZED,
+        ResponseMessages.user.error.invalidEmailUrl,
+        SignupErrorCode.VERIFICATION_LINK_INVALID
+      );
 
       if (!param.verificationCode || !param.email) {
-        throw new UnauthorizedException(invalidMessage);
+        throw invalidLink;
       }
 
       const userDetails = await this.userRepository.getUserDetails(param.email);
 
       if (!userDetails || param.verificationCode !== userDetails.verificationCode) {
-        throw new UnauthorizedException(invalidMessage);
+        throw invalidLink;
       }
 
       if (userDetails.isEmailVerified) {
-        throw new ConflictException(ResponseMessages.user.error.verifiedEmail);
+        throw signupError(
+          HttpStatus.CONFLICT,
+          ResponseMessages.user.error.verifiedEmail,
+          SignupErrorCode.VERIFICATION_LINK_USED
+        );
       }
 
       // The verification link proves inbox access, so this browser may receive the token directly.
@@ -343,7 +353,7 @@ export class UserService {
       const record = await this.userRepository.findSetPasswordToken(setPasswordToken);
 
       if (!record || !record.user?.email || record.user.keycloakUserId || record.user.supabaseUserId) {
-        throw new BadRequestException(ResponseMessages.user.error.setPasswordLinkInvalid);
+        throw setPasswordLinkInvalid();
       }
 
       const issued = generateSetPasswordToken();
@@ -355,32 +365,50 @@ export class UserService {
     }
   }
 
+  /** Looks a token up without spending it, so the set-password page can say the link expired before anything is typed. */
+  async checkSetPasswordToken(setPasswordToken: string): Promise<ISetPasswordTokenCheck> {
+    try {
+      const record = await this.userRepository.findSetPasswordToken(setPasswordToken);
+
+      if (!record?.user?.email || record.user.keycloakUserId || record.user.supabaseUserId) {
+        return { status: 'invalid' };
+      }
+      return { status: isSetPasswordTokenExpired(record.expiresAt) ? 'expired' : 'valid' };
+    } catch (error) {
+      this.logger.error(`Error in checkSetPasswordToken: ${JSON.stringify(error)}`);
+      throw new RpcException(error.response ? error.response : error);
+    }
+  }
+
   /** Runs first, and answers unknown and wrong-address tokens alike, so callers learn nothing about the address. */
-  private async assertValidSetPasswordToken(email: string, setPasswordToken: string): Promise<void> {
+  private async resolveSetPasswordTokenEmail(setPasswordToken: string, email?: string): Promise<string> {
     const record = await this.userRepository.findSetPasswordToken(setPasswordToken);
 
-    if (!record || record.user?.email?.toLowerCase() !== email.toLowerCase()) {
-      throw new BadRequestException(ResponseMessages.user.error.setPasswordLinkInvalid);
+    if (!record?.user?.email || (email && record.user.email.toLowerCase() !== email.toLowerCase())) {
+      throw setPasswordLinkInvalid();
     }
     if (isSetPasswordTokenExpired(record.expiresAt)) {
-      throw new GoneException(ResponseMessages.user.error.setPasswordLinkExpired);
+      throw signupError(
+        HttpStatus.GONE,
+        ResponseMessages.user.error.setPasswordLinkExpired,
+        SignupErrorCode.SET_PASSWORD_LINK_EXPIRED
+      );
     }
+    return record.user.email;
   }
 
   async createUserForToken(userInfo: IUserInformation): Promise<ISignUpUserResponse> {
     try {
-      const { email } = userInfo;
-      if (!userInfo.email) {
-        throw new UnauthorizedException(ResponseMessages.user.error.invalidEmail);
-      }
-      await this.assertValidSetPasswordToken(userInfo.email, userInfo.setPasswordToken);
-      const checkUserDetails = await this.userRepository.getUserDetails(userInfo.email.toLowerCase());
+      // The token names the address, so a client may leave email out; if it sends one, it must match.
+      const email = await this.resolveSetPasswordTokenEmail(userInfo.setPasswordToken, userInfo.email);
+      userInfo.email = email;
+      const checkUserDetails = await this.userRepository.getUserDetails(email.toLowerCase());
 
       if (!checkUserDetails) {
         throw new NotFoundException(ResponseMessages.user.error.emailIsNotVerified);
       }
-      if (checkUserDetails.keycloakUserId || (!checkUserDetails.keycloakUserId && checkUserDetails.supabaseUserId)) {
-        throw new ConflictException(ResponseMessages.user.error.exists);
+      if (checkUserDetails.keycloakUserId || checkUserDetails.supabaseUserId) {
+        throw signupError(HttpStatus.CONFLICT, ResponseMessages.user.error.exists, SignupErrorCode.ACCOUNT_EXISTS);
       }
       const resUser = await this.userRepository.updateUserInfo(userInfo.email.toLowerCase(), userInfo);
       if (!resUser) {
