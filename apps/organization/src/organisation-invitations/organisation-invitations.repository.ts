@@ -163,14 +163,27 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
   }
 
   async getUserName(userId: string): Promise<string | null> {
-    const user = await this.db.user.findUnique({
-      where: { id: userId },
-      select: { firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
-    });
-    if (!user) {
-      return null;
+    return (await this.getUserNames([userId])).get(userId) ?? null;
+  }
+
+  /** The verified name once confirmed, otherwise the account's first and last name. */
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) {
+      return new Map();
     }
-    return user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null;
+    const users = await this.db.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
+    });
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name = user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ');
+      if (name) {
+        names.set(user.id, name);
+      }
+    }
+    return names;
   }
 
   /**

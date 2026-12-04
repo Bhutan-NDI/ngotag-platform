@@ -51,6 +51,10 @@ export class OrganisationInvitationsService {
     return this.nats.sendNatsMessage(this.proxy, CMD.listForPlatform, { userId, query });
   }
 
+  rootStatus(userId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.rootStatus, { userId });
+  }
+
   resend(userId: string, invitationId: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.resend, { userId, invitationId });
   }

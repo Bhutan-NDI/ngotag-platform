@@ -135,6 +135,19 @@ export class OrganisationInvitationsController {
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Invitations fetched', data });
   }
 
+  @Get('/platform/organisation-invitations/root-status')
+  @ApiOperation({
+    summary: 'Whether the root account may issue an admin invitation now (S9)',
+    description:
+      '`rootMayIssue` is true while fewer than two named Platform Admins are active. Studio shows the root account ' +
+      'this before the custodian form; issuing still needs the custodians present, otherwise E14. ' +
+      'For the root account and Platform Admins.'
+  })
+  async rootStatus(@User() reqUser: user, @Res() res: Response): Promise<Response> {
+    const data = await this.invitations.rootStatus(reqUser.id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Root status fetched', data });
+  }
+
   @Post('/platform/organisation-invitations/:id/resend')
   @ApiOperation({
     summary: 'Send the invitation email again (the inviter only, while PENDING)',

@@ -105,6 +105,11 @@ export class OrganisationInvitationsController {
     return this.run(payload, (actor) => this.invitations.listForPlatform(actor, payload.query ?? {}));
   }
 
+  @MessagePattern({ cmd: ORGANISATION_INVITATION_COMMANDS.rootStatus })
+  rootStatus(@Payload() payload: ActorPayload): Promise<unknown> {
+    return this.run(payload, (actor) => this.invitations.rootStatus(actor));
+  }
+
   @MessagePattern({ cmd: ORGANISATION_INVITATION_COMMANDS.resend })
   resend(@Payload() payload: ActorPayload & { invitationId: string }): Promise<unknown> {
     return this.run(payload, (actor) => this.invitations.resend(actor, payload.invitationId));

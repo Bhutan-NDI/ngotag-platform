@@ -20,6 +20,7 @@ import {
   OrganisationInvitation,
   OrganisationInvitationStore,
   ROOT_ACCOUNT_POLICY,
+  ROOT_INVITER_NAME,
   RootAccountPolicy
 } from './organisation-invitations.types';
 
@@ -100,11 +101,28 @@ export interface PlatformInvitationQuery {
   pageSize?: unknown;
 }
 
+/** A list row, with the names Studio shows instead of "another administrator". */
+export interface PlatformInvitationItem extends OrganisationInvitation {
+  /** Who invited: "The NDI platform team" for the root account, which is never named as a person. */
+  createdByName: string | null;
+  /** Who asked the inviter for more information, if anyone did. */
+  infoRequestedByName: string | null;
+}
+
 export interface PlatformInvitationPage {
   totalItems: number;
   pageNumber: number;
   pageSize: number;
-  items: OrganisationInvitation[];
+  items: PlatformInvitationItem[];
+}
+
+/** Whether the root account may issue an admin invitation right now (S9). */
+export interface RootStatus {
+  /**
+   * True while fewer than two named Platform Admins are active. Issuing still needs the custodians present
+   * and the Kind A purpose; otherwise E14.
+   */
+  rootMayIssue: boolean;
 }
 
 export interface CreateInvitationResult {
@@ -438,7 +456,33 @@ export class OrganisationInvitationsService {
       skip: (pageNumber - 1) * pageSize,
       take: pageSize
     });
-    return { totalItems: total, pageNumber, pageSize, items };
+    // One query for the page's names, not one per row.
+    const names = await this.store.getUserNames(
+      items.flatMap((item) => [item.issuedByRoot ? null : item.createdBy, item.infoRequestedBy]).filter(Boolean)
+    );
+    return {
+      totalItems: total,
+      pageNumber,
+      pageSize,
+      items: items.map((item) => ({
+        ...item,
+        createdByName: item.issuedByRoot ? ROOT_INVITER_NAME : (names.get(item.createdBy) ?? null),
+        infoRequestedByName: item.infoRequestedBy ? (names.get(item.infoRequestedBy) ?? null) : null
+      }))
+    };
+  }
+
+  /**
+   * Whether the root account may issue an admin invitation now (S9: fewer than two named Platform Admins
+   * active), so Studio can say so before the custodian form instead of after an E14. The same count as the
+   * check on issue. For the root account and Platform Admins.
+   */
+  async rootStatus(actor: InvitationActor): Promise<RootStatus> {
+    this.assertRootAccountKnown(actor, 'read the root status');
+    if (!this.rootPolicy.isRootAccount(actor)) {
+      await this.assertPlatformAdmin(actor, 'read the root status');
+    }
+    return { rootMayIssue: 2 > (await this.countNamedActiveAdmins()) };
   }
 
   /**
@@ -935,7 +979,7 @@ export class OrganisationInvitationsService {
       id: invitation.id,
       kind: invitation.kind,
       status: invitation.status,
-      invitedBy: invitation.issuedByRoot ? 'The NDI platform team' : await this.store.getUserName(invitation.createdBy),
+      invitedBy: invitation.issuedByRoot ? ROOT_INVITER_NAME : await this.store.getUserName(invitation.createdBy),
       orgName: invitation.orgName,
       registrationNumber: invitation.registrationNumber,
       purpose: invitation.purpose,

@@ -193,6 +193,8 @@ export interface OrganisationInvitationStore {
   isPlatformAdmin(userId: string): Promise<boolean>;
   /** A display name for step 6 ("who invited them"); never the email of anyone but the invitee. */
   getUserName(userId: string): Promise<string | null>;
+  /** Display names for several users in one query, by user id; a user without a name is left out. */
+  getUserNames(userIds: string[]): Promise<Map<string, string>>;
   /** Adds the user to the platform administration organisation as a Platform Admin (Q7). */
   grantPlatformAdmin(userId: string): Promise<void>;
   transaction<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T>;
@@ -270,3 +272,6 @@ export const ROOT_ACCOUNT_POLICY = Symbol('ROOT_ACCOUNT_POLICY');
 export const IDENTITY_CONFIRMATION_CHECK = Symbol('IDENTITY_CONFIRMATION_CHECK');
 export const INVITATION_AUDIT = Symbol('INVITATION_AUDIT');
 export const INVITATION_NOTIFIER = Symbol('INVITATION_NOTIFIER');
+
+/** The root account is a role account: invitees and Platform Admins see this instead of a person's name. */
+export const ROOT_INVITER_NAME = 'The NDI platform team';

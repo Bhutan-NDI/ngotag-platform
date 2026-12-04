@@ -140,6 +140,14 @@ class FakeStore implements OrganisationInvitationStore {
     return this.people.get(userId)?.name ?? null;
   }
 
+  nameLookups: string[][] = [];
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    this.nameLookups.push(userIds);
+    const names = new Map<string, string>();
+    userIds.forEach((id) => this.people.get(id)?.name && names.set(id, this.people.get(id).name));
+    return names;
+  }
+
   async grantPlatformAdmin(userId: string): Promise<void> {
     this.admins.add(userId);
   }
@@ -775,6 +783,31 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED') && l.includes('listed'))).toBe(true);
     });
 
+    it('names who invited and who asked for more information, looking the names up once per page', async () => {
+      const pending = (await ctx.service.create(dorji, kindA('named@ndi.bt'))).invitation;
+      await ctx.service.requestInformation(pema, pending.id, 'Which division?');
+      await ctx.service.create(pema, kindO('o2@moice.gov.bt'));
+      ctx.store.nameLookups = [];
+
+      const page = await ctx.service.listForPlatform(pema, {});
+
+      expect(page.items.map((i) => [i.createdByName, i.infoRequestedByName])).toEqual([
+        ['Pema', null],
+        ['Dorji', 'Pema']
+      ]);
+      expect(ctx.store.nameLookups).toHaveLength(1);
+    });
+
+    it('names the root account "The NDI platform team", never as a person', async () => {
+      ctx.store.admins.delete(pema.id);
+      await ctx.service.create(ctx.root, { ...kindA('by.root@ndi.bt'), rootCustodians: ['C1'] });
+
+      const page = await ctx.service.listForPlatform(dorji, {});
+
+      expect(page.items.map((i) => i.createdByName)).toEqual(['The NDI platform team']);
+      expect(ctx.store.nameLookups.flat()).not.toContain(ctx.root.id);
+    });
+
     it('refuses anyone who is not a Platform Admin (E1)', async () => {
       const someone = ctx.person('Someone');
       expect(await codeOf(ctx.service.listForPlatform(someone, {}))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
@@ -788,6 +821,29 @@ describe('OrganisationInvitationsService', () => {
       [{ pageNumber: 10_001 }]
     ])('refuses an invalid filter %p (INVALID_REQUEST)', async (query) => {
       expect(await codeOf(ctx.service.listForPlatform(pema, query))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
+  });
+
+  describe('root status (for Studio, before the custodian form)', () => {
+    it('the root account may issue while fewer than two named Platform Admins are active, the E14 count', async () => {
+      expect(await ctx.service.rootStatus(ctx.root)).toEqual({ rootMayIssue: false });
+      expect(await codeOf(ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] }))).toBe(
+        InvitationErrorCode.E14_ROOT_OUTSIDE_S9
+      );
+
+      ctx.store.admins.delete(pema.id);
+      expect(await ctx.service.rootStatus(ctx.root)).toEqual({ rootMayIssue: true });
+      expect((await ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] })).created).toBe(true);
+    });
+
+    it('answers a Platform Admin too, and refuses anyone else (E1)', async () => {
+      expect(await ctx.service.rootStatus(dorji)).toEqual({ rootMayIssue: false });
+      expect(await codeOf(ctx.service.rootStatus(ctx.person('Someone')))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+    });
+
+    it('refuses while the root account is unknown, since root could not be told apart', async () => {
+      ctx.rootKnown.value = false;
+      expect(await codeOf(ctx.service.rootStatus(ctx.root))).toBe(InvitationErrorCode.UNAVAILABLE);
     });
   });
 
