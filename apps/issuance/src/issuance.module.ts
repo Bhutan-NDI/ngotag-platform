@@ -1,3 +1,4 @@
+import { BULK_ISSUANCE_JOB_OPTIONS } from './bulk-issuance-job-options';
 import { CommonModule } from '@credebl/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { Logger, Module } from '@nestjs/common';
@@ -56,7 +57,7 @@ import { RedisClient } from '@credebl/common/redis-connection';
     BullModule.registerQueue({
       name: 'bulk-issuance',
       prefix: BULK_ISSUANCE_PREFIX,
-      defaultJobOptions: { attempts: 1 },
+      defaultJobOptions: BULK_ISSUANCE_JOB_OPTIONS,
       settings: { maxStalledCount: 0 }
     })
   ],
