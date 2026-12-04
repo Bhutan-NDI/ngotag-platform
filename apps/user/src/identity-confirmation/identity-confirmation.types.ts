@@ -71,6 +71,8 @@ export interface IdentityConfirmationStore {
   loadAccount(userId: string): Promise<ConfirmationAccount | null>;
   /** The public DID of the verifier organisation's agent (`org_agents.orgDid`), or null if it has none. */
   verifierPublicDid(verifierOrgId: string): Promise<string | null>;
+  /** The account marked `isRootAccount` (FLOW-ONB-02 P6), or null while no account is marked. */
+  rootAccountId(): Promise<string | null>;
   countStartedSince(userId: string, since: Date): Promise<number>;
   create(request: {
     userId: string;

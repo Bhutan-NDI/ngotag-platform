@@ -13,7 +13,7 @@ const rpcError = (promise: Promise<unknown>): Promise<RpcException> =>
   );
 
 describe('OrganisationInvitationsController', () => {
-  const actor = { id: 'user-1', email: 'name@agency.gov.bt', isEmailVerified: true };
+  const actor = { id: 'user-1', email: 'name@agency.gov.bt', isEmailVerified: true, isRootAccount: false };
 
   function setUp(
     service: Record<string, jest.Mock>,

@@ -21,9 +21,9 @@ import { verifyChain } from '@credebl/audit-chain';
 import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
-  SeededRootAccountPolicy
+  MarkedRootAccountPolicy
 } from '../organisation-invitations.adapters';
-import { InvitationKind, InvitationStatus } from '../organisation-invitations.types';
+import { InvitationActor, InvitationKind, InvitationStatus } from '../organisation-invitations.types';
 
 const url = process.env.ORGANISATION_INVITATIONS_TEST_DB_URL;
 const ROOT_EMAIL = 'root@ndi.bt';
@@ -40,7 +40,6 @@ const ROOT_EMAIL = 'root@ndi.bt';
     adminRole: randomUUID(),
     adminOrg: randomUUID()
   };
-  const originalRootEmail = process.env.PLATFORM_ADMIN_EMAIL;
 
   /** A confirmed identity (ADR-001): the user_identity_anchor record Confirm your identity writes. */
   const anchored = (userId: string): { userId: string; anchor: Buffer; keyVersion: string; verifiedName: string } => ({
@@ -51,14 +50,13 @@ const ROOT_EMAIL = 'root@ndi.bt';
   });
 
   beforeAll(async () => {
-    process.env.PLATFORM_ADMIN_EMAIL = ROOT_EMAIL;
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
       'TRUNCATE "organisation_invitations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
-        { id: ids.root, email: ROOT_EMAIL, isEmailVerified: true },
+        { id: ids.root, email: ROOT_EMAIL, isEmailVerified: true, isRootAccount: true },
         { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true, firstName: 'Dorji' },
         { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true, firstName: 'Pema' },
         { id: ids.invitee, email: 'Name@Agency.gov.bt', isEmailVerified: true }
@@ -80,7 +78,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
     store = new PrismaOrganisationInvitationStore(prisma as unknown as PrismaService);
     service = new OrganisationInvitationsService(
       store,
-      new SeededRootAccountPolicy(),
+      new MarkedRootAccountPolicy(prisma as unknown as PrismaService),
       new AnchoredIdentityCheck(prisma as unknown as PrismaService),
       new ChainedInvitationAudit(),
       {
@@ -93,7 +91,6 @@ const ROOT_EMAIL = 'root@ndi.bt';
   });
 
   afterAll(async () => {
-    process.env.PLATFORM_ADMIN_EMAIL = originalRootEmail;
     await prisma?.$disconnect();
   });
 
@@ -103,8 +100,26 @@ const ROOT_EMAIL = 'root@ndi.bt';
       WHERE "principalType" = 'ORGANISATION' AND "principalId" = ${ids.adminOrg}::uuid AND "subjectId" = ${subjectId}
       ORDER BY "seq"`;
 
-  const actor = async (id: string): Promise<{ id: string; email: string; isEmailVerified: boolean }> =>
-    store.loadActor(id) as Promise<{ id: string; email: string; isEmailVerified: boolean }>;
+  const actor = async (id: string): Promise<InvitationActor> => (await store.loadActor(id)) as InvitationActor;
+
+  it('reads the root account from its isRootAccount flag, and knows none while none is marked', async () => {
+    const policy = new MarkedRootAccountPolicy(prisma as unknown as PrismaService);
+    expect((await actor(ids.root)).isRootAccount).toBe(true);
+    expect((await actor(ids.dorji)).isRootAccount).toBe(false);
+    expect((await store.listPlatformAdmins()).filter((a) => a.isRootAccount).map((a) => a.id)).toEqual([ids.root]);
+    expect(await policy.isRootAccountKnown()).toBe(true);
+
+    await prisma.user.update({ where: { id: ids.root }, data: { isRootAccount: false } });
+    try {
+      expect(await policy.isRootAccountKnown()).toBe(false);
+      await expect(
+        service.create(await actor(ids.dorji), { kind: InvitationKind.PLATFORM_ADMIN, email: 'unmarked@ndi.bt' })
+      ).rejects.toMatchObject({ response: { code: 'INVITATION_SERVICE_UNAVAILABLE' } });
+      expect(await prisma.organisation_invitations.count({ where: { email: 'unmarked@ndi.bt' } })).toBe(0);
+    } finally {
+      await prisma.user.update({ where: { id: ids.root }, data: { isRootAccount: true } });
+    }
+  });
 
   it("gives the audit store the transaction client only inside a transaction, and the admin organisation's id", async () => {
     expect(() => store.transactionClient()).toThrow();
@@ -191,7 +206,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
     const told = jest.fn(async (): Promise<void> => undefined);
     const job = new OrganisationInvitationsService(
       store,
-      new SeededRootAccountPolicy(),
+      new MarkedRootAccountPolicy(prisma as unknown as PrismaService),
       new AnchoredIdentityCheck(prisma as unknown as PrismaService),
       new ChainedInvitationAudit(),
       {

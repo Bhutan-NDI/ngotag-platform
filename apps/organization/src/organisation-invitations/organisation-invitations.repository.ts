@@ -140,13 +140,13 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
     return 1 === count ? this.findById(id) : null;
   }
 
-  async listPlatformAdmins(): Promise<{ id: string; email: string | null }[]> {
+  async listPlatformAdmins(): Promise<{ id: string; email: string | null; isRootAccount: boolean }[]> {
     const roles = await this.db.user_org_roles.findMany({
       where: {
         orgRole: { name: PLATFORM_ADMIN_ROLE },
         organisation: { name: PLATFORM_ADMIN_ORG_NAME }
       },
-      select: { user: { select: { id: true, email: true } } }
+      select: { user: { select: { id: true, email: true, isRootAccount: true } } }
     });
     const byId = new Map(roles.map((r) => [r.user.id, r.user]));
     return [...byId.values()];
@@ -249,8 +249,10 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
   async loadActor(userId: string): Promise<InvitationActor | null> {
     const user = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, isEmailVerified: true }
+      select: { id: true, email: true, isEmailVerified: true, isRootAccount: true }
     });
-    return user ? { id: user.id, email: user.email, isEmailVerified: user.isEmailVerified } : null;
+    return user
+      ? { id: user.id, email: user.email, isEmailVerified: user.isEmailVerified, isRootAccount: user.isRootAccount }
+      : null;
   }
 }

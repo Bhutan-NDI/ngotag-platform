@@ -9,6 +9,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AuditTransaction, MAX_DETAIL_BYTES } from '@credebl/audit-chain';
 import { NormalisedEntry } from '@credebl/audit-chain/entry';
+import { isNdiRootAccount } from '@credebl/common/root-account';
 import { CreateInvitationInput, OrganisationInvitationsService } from '../organisation-invitations.service';
 import { ChainedInvitationAudit } from '../organisation-invitations.adapters';
 import {
@@ -147,8 +148,12 @@ class FakeStore implements OrganisationInvitationStore {
     return { ...row };
   }
 
-  async listPlatformAdmins(): Promise<{ id: string; email: string | null }[]> {
-    return [...this.admins].map((id) => ({ id, email: this.people.get(id)?.email ?? null }));
+  async listPlatformAdmins(): Promise<{ id: string; email: string | null; isRootAccount: boolean }[]> {
+    return [...this.admins].map((id) => ({
+      id,
+      email: this.people.get(id)?.email ?? null,
+      isRootAccount: this.people.get(id)?.isRootAccount ?? false
+    }));
   }
 
   async isPlatformAdmin(userId: string): Promise<boolean> {
@@ -215,9 +220,12 @@ interface Harness {
   notifier: { invitationSent: jest.Mock; inviterTold: jest.Mock; approverTold: jest.Mock };
   logs: string[];
   confirmed: Set<string>;
-  person: (name: string, opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string }) => Person;
+  person: (
+    name: string,
+    opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string; root?: boolean }
+  ) => Person;
   root: Person;
-  /** Whether the service can tell who the root account is (PLATFORM_ADMIN_EMAIL set). */
+  /** Whether an account is marked isRootAccount. While none is, the flag is false for everyone. */
   rootKnown: { value: boolean };
 }
 
@@ -240,8 +248,8 @@ function setUp(): Harness {
   const service = new OrganisationInvitationsService(
     store,
     {
-      isRootAccount: (u): boolean => rootKnown.value && u.email?.toLowerCase() === ROOT_EMAIL,
-      isRootAccountKnown: (): boolean => rootKnown.value
+      isRootAccount: (u): boolean => rootKnown.value && isNdiRootAccount(u),
+      isRootAccountKnown: async (): Promise<boolean> => rootKnown.value
     },
     { isConfirmed: async (id): Promise<boolean> => confirmed.has(id) },
     {
@@ -256,13 +264,14 @@ function setUp(): Harness {
 
   const person = (
     name: string,
-    opts: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string } = {}
+    opts: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string; root?: boolean } = {}
   ): Person => {
     const p: Person = {
       id: randomUUID(),
       name,
       email: opts.email ?? `${name.toLowerCase()}@ndi.bt`,
-      isEmailVerified: opts.verified ?? true
+      isEmailVerified: opts.verified ?? true,
+      isRootAccount: opts.root ?? false
     };
     store.people.set(p.id, p);
     if (opts.admin) {
@@ -274,7 +283,7 @@ function setUp(): Harness {
     return p;
   };
 
-  const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL });
+  const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL, root: true });
   return { store, service, notifier, logs, confirmed, person, root, rootKnown };
 }
 
@@ -470,7 +479,7 @@ describe('OrganisationInvitationsService', () => {
     });
   });
 
-  describe('when the service cannot tell who the root account is (PLATFORM_ADMIN_EMAIL unset)', () => {
+  describe('when the service cannot tell who the root account is (no account marked isRootAccount)', () => {
     it('refuses to issue, approve, reject or ask (fail closed), changes nothing, and logs why', async () => {
       const pending = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
       ctx.rootKnown.value = false;
