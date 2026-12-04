@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  HttpCode,
   HttpStatus,
   Logger,
   Param,
@@ -104,7 +105,7 @@ export class AuthzController {
   @ApiOperation({
     summary: 'Verify user’s email',
     description:
-      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires.'
+      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires. A link that was already used gets 409 with code VERIFICATION_LINK_USED; an unknown one gets 401 VERIFICATION_LINK_INVALID.'
   })
   async verifyEmail(@Query() query: EmailVerificationDto, @Res() res: Response): Promise<Response> {
     const verified = await this.authzService.verifyEmail(query);
@@ -184,6 +185,25 @@ export class AuthzController {
     return res.status(HttpStatus.CREATED).json(finalResponse);
   }
 
+  /** Reports whether a set-password token is valid, expired or invalid, without using it up. */
+  @Post('/set-password-token/check')
+  @HttpCode(HttpStatus.OK)
+  @ApiResponse({ status: HttpStatus.OK, description: 'Success', type: ApiResponseDto })
+  @ApiOperation({
+    summary: 'Check a set-password token',
+    description:
+      'Returns { status: valid | expired | invalid }. The token is not used up.'
+  })
+  async checkSetPasswordToken(@Body() body: SetPasswordLinkDto, @Res() res: Response): Promise<Response> {
+    const checked = await this.authzService.checkSetPasswordToken(body.setPasswordToken);
+    const finalResponse: IResponseType = {
+      statusCode: HttpStatus.OK,
+      message: ResponseMessages.user.success.setPasswordTokenChecked,
+      data: checked
+    };
+    return res.status(HttpStatus.OK).json(finalResponse);
+  }
+
   /**
    * Registers a new user on the platform. Requires the set-password token.
    *
@@ -194,7 +214,8 @@ export class AuthzController {
   @ApiResponse({ status: HttpStatus.CREATED, description: 'Created', type: ApiResponseDto })
   @ApiOperation({
     summary: 'Register new user to platform',
-    description: 'Register new user to platform with the provided details.'
+    description:
+      'Register new user to platform with the provided details. The address comes from setPasswordToken, so email is optional; if sent, it must match. Token errors carry code SET_PASSWORD_LINK_INVALID (400) or SET_PASSWORD_LINK_EXPIRED (410).'
   })
   async addUserDetails(@Body() userInfo: AddUserDetailsDto, @Res() res: Response): Promise<Response> {
     // Encrypt the password if it's not already encrypted

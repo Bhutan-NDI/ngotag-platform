@@ -4,6 +4,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -46,6 +47,7 @@ import {
   ISetPasswordTokenRecord,
   hashSetPasswordToken
 } from '../src/set-password-token/set-password-token';
+import { SignupErrorCode, signupError } from '../src/set-password-token/signup-error';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { RpcException } from '@nestjs/microservices';
 
@@ -185,7 +187,11 @@ export class UserRepository {
           data: { isEmailVerified: true }
         });
         if (0 === count) {
-          throw new ConflictException(ResponseMessages.user.error.verifiedEmail);
+          throw signupError(
+            HttpStatus.CONFLICT,
+            ResponseMessages.user.error.verifiedEmail,
+            SignupErrorCode.VERIFICATION_LINK_USED
+          );
         }
         const verifiedUser = await tx.user.findUniqueOrThrow({ where: { email }, select: { id: true } });
         await tx.user_set_password_token.upsert({

@@ -2,6 +2,7 @@
  * Kind O (agency official) and Kind A (platform administrator) invitations — FLOW-ONB-02 v0.8.
  * The record is specified in Annex C; the rules in §3 (P2–P9), §6 (E1–E18, A2–A3) and §10 (S2, S3, S9).
  */
+import { AuditTransaction } from '@credebl/audit-chain';
 
 export enum InvitationKind {
   ORGANISATION = 'ORGANISATION',
@@ -195,6 +196,10 @@ export interface OrganisationInvitationStore {
   getUserName(userId: string): Promise<string | null>;
   /** Adds the user to the platform administration organisation as a Platform Admin (Q7). */
   grantPlatformAdmin(userId: string): Promise<void>;
+  /** The Prisma transaction client, for audit-chain append(); throws outside `transaction`. */
+  transactionClient(): AuditTransaction;
+  /** The platform administration organisation, whose audit chain holds Kind O and Kind A events. */
+  platformAdminOrganisationId(): Promise<string>;
   transaction<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T>;
   /** A transaction serialised on the platform administration organisation (step 8 for Kind A, S9). */
   serialisedOnPlatformAdmins<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T>;
@@ -235,7 +240,6 @@ export interface InvitationAuditEvent {
     | 'DECLINED'
     | 'EXPIRED'
     | 'VOIDED'
-    | 'RESENT'
     | 'REVOKED';
   invitationId: string;
   kind: InvitationKind;

@@ -29,7 +29,8 @@ export const ResponseMessages = {
       logout: 'User logout successfully',
       fetchAllSession: 'User Sessions fetched Successfully',
       sessionDelete: 'Session deleted Successfully',
-      setPasswordLinkSent: 'We have sent you a new link. Check your email.'
+      setPasswordLinkSent: 'We have sent you a new link. Check your email.',
+      setPasswordTokenChecked: 'Set-password token checked'
     },
     error: {
       setPasswordLinkExpired: 'This link has expired. Send me a new link.',

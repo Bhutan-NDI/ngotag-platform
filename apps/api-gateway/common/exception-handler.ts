@@ -63,7 +63,9 @@ export class CustomExceptionFilter extends BaseExceptionFilter {
     errorResponse = {
       statusCode: resolvedStatus,
       message,
-      error: exceptionResponse.error ? exceptionResponse.error : ResponseMessages.errorMessages.serverError
+      error: exceptionResponse.error ? exceptionResponse.error : ResponseMessages.errorMessages.serverError,
+      // A stable machine-readable code, when the service set one, so clients don't depend on the message text.
+      ...('string' === typeof exceptionResponse.code ? { code: exceptionResponse.code } : {})
     };
 
     const level = HttpStatus.INTERNAL_SERVER_ERROR <= resolvedStatus ? 'error' : 'warn';
