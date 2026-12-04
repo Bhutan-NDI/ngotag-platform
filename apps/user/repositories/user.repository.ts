@@ -40,6 +40,7 @@ import {
 import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
 
 import { PrismaService } from '@credebl/prisma-service';
+import { append } from '@credebl/audit-chain';
 import {
   IIssuedSetPasswordToken,
   ISetPasswordLinkContext,
@@ -78,6 +79,9 @@ export type AnchorIdentityOutcome =
 
 /** Serialises every anchor write, so a check and its insert never interleave with another. */
 const IDENTITY_ANCHOR_LOCK_KEY = 'user_identity_anchor:write';
+
+/** The audit store's action for an account anchored to a citizen (DR-AUDIT: a change that took effect). */
+export const IDENTITY_ANCHORED_ACTION = 'IDENTITY_ANCHORED';
 
 const anchorBytes = (hex: string): Buffer => Buffer.from(hex, 'hex');
 
@@ -1391,6 +1395,10 @@ export class UserRepository {
    * anchoring (Tech Lead, 2 Dec). `candidates` is this citizen's anchor under each active key version, the
    * current one included; `current` is what is stored.
    *
+   * A new anchor writes one IDENTITY_ANCHORED record to the account's audit chain in the same transaction, so
+   * the anchor and its record are saved together or not at all. The record holds the key version only: never
+   * the CID, the anchor or the verified name. Refusals and repeat confirmations write none.
+   *
    * Never logs the anchors: they are linkable identifiers (ADR-001 Decision 6).
    */
   async anchorIdentity(
@@ -1425,6 +1433,18 @@ export class UserRepository {
         }
         await tx.user_identity_anchor.create({
           data: { userId, anchor: anchorBytes(current.anchor), keyVersion: current.keyVersion, verifiedName }
+        });
+        // Last in the transaction: the audit chain's lock is then held only until commit, and always taken
+        // after the anchor lock.
+        await append(tx, {
+          principalType: 'USER',
+          principalId: userId,
+          actorType: 'USER',
+          actorId: userId,
+          action: IDENTITY_ANCHORED_ACTION,
+          subjectType: 'user',
+          subjectId: userId,
+          detail: { keyVersion: current.keyVersion }
         });
         return { outcome: 'ANCHORED' } as const;
       });
