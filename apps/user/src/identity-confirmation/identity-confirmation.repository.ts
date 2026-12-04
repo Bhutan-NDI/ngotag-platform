@@ -39,6 +39,11 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
     };
   }
 
+  async verifierPublicDid(verifierOrgId: string): Promise<string | null> {
+    const agent = await this.prisma.org_agents.findFirst({ where: { orgId: verifierOrgId }, select: { orgDid: true } });
+    return agent?.orgDid?.trim() || null;
+  }
+
   async countStartedSince(userId: string, since: Date): Promise<number> {
     return this.prisma.identity_confirmation_requests.count({ where: { userId, createDateTime: { gte: since } } });
   }
