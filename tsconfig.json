@@ -68,6 +68,12 @@
       "@credebl/identity-anchor/*": [
         "libs/identity-anchor/src/*"
       ],
+      "@credebl/redis-connection": [
+        "libs/redis-connection/src"
+      ],
+      "@credebl/redis-connection/*": [
+        "libs/redis-connection/src/*"
+      ],
       "@credebl/logger": [
         "libs/logger/src"
       ],

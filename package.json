@@ -229,6 +229,7 @@
       "^@credebl/config(|/.*)$": "<rootDir>/libs/config/src/$1",
       "^@credebl/context(|/.*)$": "<rootDir>/libs/context/src/$1",
       "^@credebl/identity-anchor(|/.*)$": "<rootDir>/libs/identity-anchor/src/$1",
+      "^@credebl/redis-connection(|/.*)$": "<rootDir>/libs/redis-connection/src/$1",
       "^@credebl/logger(|/.*)$": "<rootDir>/libs/logger/src/$1"
     }
   },

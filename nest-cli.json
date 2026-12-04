@@ -152,6 +152,15 @@
         "tsConfigPath": "libs/identity-anchor/tsconfig.lib.json"
       }
     },
+    "redis-connection": {
+      "type": "library",
+      "root": "libs/redis-connection",
+      "entryFile": "index",
+      "sourceRoot": "libs/redis-connection/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/redis-connection/tsconfig.lib.json"
+      }
+    },
     "logger": {
       "type": "library",
       "root": "libs/logger",
