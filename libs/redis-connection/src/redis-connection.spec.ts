@@ -27,7 +27,9 @@ describe('redisSettingsFromEnv', () => {
   });
 
   it.each(['yes', 'on', 'enabled'])('accepts only true or false for REDIS_CLUSTER and REDIS_TLS, not %p', (value) => {
-    expect(() => redisSettingsFromEnv({ ...BASE, REDIS_CLUSTER: value })).toThrow('REDIS_CLUSTER must be true or false');
+    expect(() => redisSettingsFromEnv({ ...BASE, REDIS_CLUSTER: value })).toThrow(
+      'REDIS_CLUSTER must be true or false'
+    );
     expect(() => redisSettingsFromEnv({ ...BASE, REDIS_TLS: value })).toThrow('REDIS_TLS must be true or false');
   });
 });

@@ -31,7 +31,8 @@ integration('distributed issuance budget with local Redis', () => {
   beforeEach(async () => {
     process.env.ISSUANCE_GLOBAL_CONCURRENCY = '2';
     process.env.ISSUANCE_CAPACITY_WAIT_MS = '1000';
-    prefix = `issuance-test-${randomUUID()}`;
+    // A hash-tagged prefix, as BULK_ISSUANCE_PREFIX in production.
+    prefix = `{issuance-test-${randomUUID()}}`;
     const redis = localRedis();
     queues = Array.from({ length: 3 }, () => new Queue('bulk-issuance', { redis, prefix }));
     workers = queues.map((queue) => new IssuanceWorkCoordinator(queue));
