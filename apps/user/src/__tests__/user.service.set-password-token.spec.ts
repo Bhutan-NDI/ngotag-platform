@@ -10,6 +10,7 @@ import {
   generateSetPasswordToken,
   hashSetPasswordToken
 } from '../set-password-token/set-password-token';
+import { SignupErrorCode } from '../set-password-token/signup-error';
 
 jest.mock('apps/api-gateway/src/user/utils', () => ({
   getCredentialsByAlias: jest.fn(async () => ({
@@ -164,7 +165,7 @@ function buildUserService(): {
   return { service, repo, createKeycloakUser, sendEmail };
 }
 
-function signupPayload(email: string, setPasswordToken?: string): never {
+function signupPayload(email: string | undefined, setPasswordToken?: string): never {
   return {
     email,
     firstName: 'Pema',
@@ -175,13 +176,20 @@ function signupPayload(email: string, setPasswordToken?: string): never {
   } as never;
 }
 
-async function expectRefused(promise: Promise<unknown>, statusCode: number, message: string): Promise<void> {
+async function expectRefused(
+  promise: Promise<unknown>,
+  statusCode: number,
+  message: string,
+  code?: SignupErrorCode
+): Promise<void> {
   const error = await promise.then(
     () => undefined,
     (e) => e
   );
   expect(error).toBeInstanceOf(RpcException);
-  expect((error as RpcException).getError()).toEqual(expect.objectContaining({ statusCode, message }));
+  expect((error as RpcException).getError()).toEqual(
+    expect.objectContaining({ statusCode, message, ...(code ? { code } : {}) })
+  );
 }
 
 function linkInLastEmail(sendEmail: jest.Mock): { to: string; url: URL } {
@@ -200,7 +208,12 @@ describe('POST /auth/signup needs a valid set-password token', () => {
     const { service, repo, createKeycloakUser } = buildUserService();
     repo.addUser(INVITED);
 
-    await expectRefused(service.createUserForToken(signupPayload(INVITED)), 400, INVALID);
+    await expectRefused(
+      service.createUserForToken(signupPayload(INVITED)),
+      400,
+      INVALID,
+      SignupErrorCode.SET_PASSWORD_LINK_INVALID
+    );
     expect(createKeycloakUser).not.toHaveBeenCalled();
   });
 
@@ -229,7 +242,12 @@ describe('POST /auth/signup needs a valid set-password token', () => {
     const issued = generateSetPasswordToken(new Date(Date.now() - SET_PASSWORD_TOKEN_TTL_MS - 1000));
     repo.giveToken(owner.id, issued);
 
-    await expectRefused(service.createUserForToken(signupPayload(INVITED, issued.token)), 410, EXPIRED);
+    await expectRefused(
+      service.createUserForToken(signupPayload(INVITED, issued.token)),
+      410,
+      EXPIRED,
+      SignupErrorCode.SET_PASSWORD_LINK_EXPIRED
+    );
     expect(createKeycloakUser).not.toHaveBeenCalled();
   });
 
@@ -258,6 +276,33 @@ describe('POST /auth/signup needs a valid set-password token', () => {
     await expect(service.createUserForToken(signupPayload('Invitee@Agency.gov.bt', issued.token))).resolves.toEqual({
       userId: owner.id
     });
+  });
+
+  it('takes the address from the token when the client sends none', async () => {
+    const { service, repo, createKeycloakUser } = buildUserService();
+    const owner = repo.addUser(INVITED);
+    const issued = generateSetPasswordToken();
+    repo.giveToken(owner.id, issued);
+
+    await expect(service.createUserForToken(signupPayload(undefined, issued.token))).resolves.toEqual({
+      userId: owner.id
+    });
+    expect(createKeycloakUser.mock.calls[0][0]).toEqual(expect.objectContaining({ email: INVITED }));
+  });
+
+  it('refuses an existing account with ACCOUNT_EXISTS', async () => {
+    const { service, repo, createKeycloakUser } = buildUserService();
+    const owner = repo.addUser(INVITED, { keycloakUserId: 'kc-old' });
+    const issued = generateSetPasswordToken();
+    repo.giveToken(owner.id, issued);
+
+    await expectRefused(
+      service.createUserForToken(signupPayload(undefined, issued.token)),
+      409,
+      ResponseMessages.user.error.exists,
+      SignupErrorCode.ACCOUNT_EXISTS
+    );
+    expect(createKeycloakUser).not.toHaveBeenCalled();
   });
 
   it('keeps the token usable when Keycloak fails, so the person can retry', async () => {
@@ -314,6 +359,7 @@ describe('Invitation link: the token goes to the invited inbox only', () => {
     const token = url.searchParams.get('setPasswordToken');
     expect(to).toBe(INVITED);
     expect(url.searchParams.get('invitationId')).toBe('invitation-1');
+    expect(url.searchParams.has('email')).toBe(false);
     expect(repo.tokens.get(created.id).tokenHash).toBe(hashSetPasswordToken(token));
     expect(JSON.stringify(created)).not.toContain(token);
   });
@@ -409,5 +455,67 @@ describe('"Send me a new link"', () => {
 
     await expect(service.requestSetPasswordLink(old.token)).rejects.toBeInstanceOf(RpcException);
     expect(repo.tokens.get(owner.id).tokenHash).toBe(old.tokenHash);
+  });
+});
+
+describe('Opening a verification link that was already used', () => {
+  it('answers VERIFICATION_LINK_USED and issues no new token', async () => {
+    const { service, repo } = buildUserService();
+    repo.addUser(INVITED, { verificationCode: 'code-123' });
+
+    await expectRefused(
+      service.verifyEmail({ email: INVITED, verificationCode: 'code-123' } as never),
+      409,
+      ResponseMessages.user.error.verifiedEmail,
+      SignupErrorCode.VERIFICATION_LINK_USED
+    );
+    expect(repo.tokens.size).toBe(0);
+  });
+
+  it('answers VERIFICATION_LINK_INVALID for a wrong code, without saying anything about the address', async () => {
+    const { service, repo } = buildUserService();
+    repo.addUser(INVITED, { verificationCode: 'code-123', keycloakUserId: 'kc-1' });
+
+    await expectRefused(
+      service.verifyEmail({ email: INVITED, verificationCode: 'guess' } as never),
+      401,
+      ResponseMessages.user.error.invalidEmailUrl,
+      SignupErrorCode.VERIFICATION_LINK_INVALID
+    );
+  });
+});
+
+describe('POST /auth/set-password-token/check', () => {
+  it('reports a valid token without its address, and does not use it up', async () => {
+    const { service, repo } = buildUserService();
+    const owner = repo.addUser(INVITED);
+    const issued = generateSetPasswordToken();
+    repo.giveToken(owner.id, issued);
+
+    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({ status: 'valid' });
+    await expect(service.createUserForToken(signupPayload(undefined, issued.token))).resolves.toEqual({
+      userId: owner.id
+    });
+  });
+
+  it('reports an expired token', async () => {
+    const { service, repo } = buildUserService();
+    const owner = repo.addUser(INVITED);
+    const issued = generateSetPasswordToken(new Date(Date.now() - SET_PASSWORD_TOKEN_TTL_MS - 1000));
+    repo.giveToken(owner.id, issued);
+
+    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({ status: 'expired' });
+  });
+
+  it('reports unknown, missing and used tokens as invalid', async () => {
+    const { service, repo } = buildUserService();
+    const owner = repo.addUser(INVITED);
+    const issued = generateSetPasswordToken();
+    repo.giveToken(owner.id, issued);
+    await service.createUserForToken(signupPayload(INVITED, issued.token));
+
+    await expect(service.checkSetPasswordToken('unknown')).resolves.toEqual({ status: 'invalid' });
+    await expect(service.checkSetPasswordToken('')).resolves.toEqual({ status: 'invalid' });
+    await expect(service.checkSetPasswordToken(issued.token)).resolves.toEqual({ status: 'invalid' });
   });
 });

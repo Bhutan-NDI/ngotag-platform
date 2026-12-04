@@ -5,7 +5,7 @@ import { GetAllInvitationsDto } from './dto/get-all-invitations.dto';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { AddPasskeyDetailsDto } from './dto/add-user.dto';
 import { UpdatePlatformSettingsDto } from './dto/update-platform-settings.dto';
-import { IUsersProfile, ICheckUserDetails } from 'apps/user/interfaces/user.interface';
+import { IOwnUsersProfile, ICheckUserDetails } from 'apps/user/interfaces/user.interface';
 import { IUsersActivity } from 'libs/user-activity/interface';
 import { IUserInvitations } from '@credebl/common/interfaces/user.interface';
 import { user } from '@prisma/client';
@@ -22,7 +22,7 @@ export class UserService extends BaseService {
     super('User Service');
   }
 
-  async getProfile(id: string): Promise<IUsersProfile> {
+  async getProfile(id: string): Promise<IOwnUsersProfile> {
     const payload = { id };
     return this.natsClient.sendNatsMessage(this.serviceProxy, 'get-user-profile', payload);
   }

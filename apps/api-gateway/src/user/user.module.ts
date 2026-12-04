@@ -9,10 +9,12 @@ import { UserService } from './user.service';
 import { getNatsOptions } from '@credebl/common/nats.config';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { NATSClient } from '@credebl/common/NATSClient';
+import { OrganisationInvitationsModule } from '../organisation-invitations/organisation-invitations.module';
 
 @Module({
   imports: [
     HttpModule,
+    OrganisationInvitationsModule,
     ConfigModule.forRoot(),
     ClientsModule.register([
       {

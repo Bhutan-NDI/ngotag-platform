@@ -29,7 +29,8 @@ export const ResponseMessages = {
       logout: 'User logout successfully',
       fetchAllSession: 'User Sessions fetched Successfully',
       sessionDelete: 'Session deleted Successfully',
-      setPasswordLinkSent: 'We have sent you a new link. Check your email.'
+      setPasswordLinkSent: 'We have sent you a new link. Check your email.',
+      setPasswordTokenChecked: 'Set-password token checked'
     },
     error: {
       setPasswordLinkExpired: 'This link has expired. Send me a new link.',
@@ -125,6 +126,8 @@ export const ResponseMessages = {
       notFound: 'Organization agent not found',
       orgNotFound: 'Organization does not exists',
       orgMigrationInProgress: 'The organization has a wallet move in progress and cannot be deleted until it ends',
+      orgNamedByInvitation:
+        'This organization was brought on by an invitation, which is kept as permanent control evidence, so it cannot be deleted',
       orgDataNotFoundInkeycloak: 'Organization not found in keycloak',
       orgNotMatch: 'Organization does not have access',
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',

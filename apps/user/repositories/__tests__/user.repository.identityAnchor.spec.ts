@@ -170,4 +170,12 @@ const url = process.env.IDENTITY_ANCHOR_TEST_DB_URL;
     await prisma.user.delete({ where: { id: gone } });
     expect(await prisma.user_identity_anchor.count({ where: { userId: gone } })).toBe(0);
   });
+
+  it('reports a confirmed identity from the anchor record, without reading the anchor', async () => {
+    await repository.anchorIdentity(ids.karma, [A_V1], A_V1, 'Karma Wangmo');
+
+    expect(await repository.hasConfirmedIdentity(ids.karma)).toBe(true);
+    expect(await repository.hasConfirmedIdentity(ids.pema)).toBe(false);
+    expect(await repository.hasConfirmedIdentity(randomUUID())).toBe(false);
+  });
 });

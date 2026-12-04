@@ -31,8 +31,11 @@ await verifyChain(prisma, 'ORGANISATION', adminOrgId); // { ok: true, rows, head
   guarantee: never pass those values in. Text that people write (a reason, a question) can contain a link, which
   `append()` refuses and so rolls the whole transaction back: pass `detail` through `redactLinks()` first, which
   replaces every link with `[link removed]` and leaves everything else alone.
-- The database refuses UPDATE, DELETE and TRUNCATE on `audit_event` through triggers, so the role the app connects as
-  must not own the table: a separate migration role owns it and grants the app `SELECT` and `INSERT` only.
+- The database refuses UPDATE, DELETE and TRUNCATE on `audit_event` through triggers. They only hold if the role the
+  app connects as is not a superuser, owns none of the table, its schema or the database, and is not a member of a
+  role that does: separate `NOLOGIN` roles own them, and the app has `SELECT` and `INSERT` on the table. Otherwise it
+  can disable the triggers or drop the table. This is a superuser step, not a Prisma migration, and any later
+  migration that changes `audit_event` needs it.
 - `verifyChain()` catches accidental or careless edits (an edited, removed or relinked row), not a table owner. The
   hash has no key, so an owner who disables the triggers can edit a row and recompute every hash after it, and the
   chain still verifies. Against an owner, and for rows deleted from the end of a chain, only checkpoints anchored

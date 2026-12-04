@@ -10,6 +10,7 @@ import {
   IUserResetPassword,
   IUserSignIn,
   IUsersProfile,
+  IOwnUsersProfile,
   Payload,
   PlatformSettings,
   UpdateUserProfile,
@@ -21,7 +22,8 @@ import {
   ISignInUser,
   ISignUpUserResponse,
   IUserInvitations,
-  IEmailVerifiedResponse
+  IEmailVerifiedResponse,
+  ISetPasswordTokenCheck
 } from '@credebl/common/interfaces/user.interface';
 // eslint-disable-next-line camelcase
 import { client_aliases, user, user_org_roles } from '@prisma/client';
@@ -75,6 +77,11 @@ export class UserController {
   async requestSetPasswordLink(payload: { setPasswordToken: string }): Promise<void> {
     return this.userService.requestSetPasswordLink(payload.setPasswordToken);
   }
+
+  @MessagePattern({ cmd: 'check-set-password-token' })
+  async checkSetPasswordToken(payload: { setPasswordToken: string }): Promise<ISetPasswordTokenCheck> {
+    return this.userService.checkSetPasswordToken(payload.setPasswordToken);
+  }
   /**
    * @body loginUserDto
    * @returns User's access token details
@@ -127,7 +134,7 @@ export class UserController {
   }
 
   @MessagePattern({ cmd: 'get-user-profile' })
-  async getProfile(payload: { id }): Promise<IUsersProfile> {
+  async getProfile(payload: { id }): Promise<IOwnUsersProfile> {
     return this.userService.getProfile(payload);
   }
 
