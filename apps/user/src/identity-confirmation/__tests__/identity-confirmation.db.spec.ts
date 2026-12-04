@@ -263,6 +263,22 @@ const url = process.env.IDENTITY_CONFIRMATION_TEST_DB_URL;
     await prisma.user_identity_anchor.delete({ where: { userId: ids.pema } });
   });
 
+  it('reads the root account from the isRootAccount flag, and null while none is marked', async () => {
+    // This file does not empty the user table, and only one account may be marked.
+    const existing = await prisma.user.findFirst({ where: { isRootAccount: true }, select: { id: true } });
+    if (existing) {
+      expect(await store.rootAccountId()).toBe(existing.id);
+      return;
+    }
+    expect(await store.rootAccountId()).toBeNull();
+    await prisma.user.update({ where: { id: ids.karma }, data: { isRootAccount: true } });
+    try {
+      expect(await store.rootAccountId()).toBe(ids.karma);
+    } finally {
+      await prisma.user.update({ where: { id: ids.karma }, data: { isRootAccount: false } });
+    }
+  });
+
   it('deleting an account deletes its scans', async () => {
     const gone = randomUUID();
     await prisma.user.create({ data: { id: gone, email: `gone-${gone}@ndi.bt` } });

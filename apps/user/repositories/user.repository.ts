@@ -1460,6 +1460,12 @@ export class UserRepository {
     }
   }
 
+  /** The account's `isRootAccount` flag (FLOW-ONB-02 P6): whether it is the NDI root account. */
+  async isRootAccount(userId: string): Promise<boolean> {
+    const account = await this.prisma.user.findUnique({ where: { id: userId }, select: { isRootAccount: true } });
+    return Boolean(account?.isRootAccount);
+  }
+
   /** The account's confirmed identity, without the anchor: when and under which key, and the verified name. */
   async findConfirmedIdentity(
     userId: string

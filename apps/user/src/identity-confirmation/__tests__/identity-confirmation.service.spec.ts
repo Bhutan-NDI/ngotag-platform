@@ -30,7 +30,6 @@ const CID = '11512345678';
 const NAME = 'Karma Wangmo';
 const SCHEMA = 'https://schema.example/foundational-id';
 const ISSUER = 'did:ethr:sepolia:0xrgob';
-const ROOT_EMAIL = 'root@ndi.bt';
 const SESSION = 'session-1';
 const RETURN = 'https://studio.example/identity/return';
 const SETTINGS: IdentityProofSettings = {
@@ -70,6 +69,8 @@ const proofData = (subject: Record<string, unknown> = {}, issuer = ISSUER, prese
 class FakeStore implements IdentityConfirmationStore {
   accounts = new Map<string, ConfirmationAccount>();
   requests: (ConfirmationRequest & { responseCodeHash: string })[] = [];
+  /** The account marked isRootAccount; null while no account is marked. */
+  rootId: string | null = 'root';
   private next = 1;
 
   addAccount(id: string, extra: Partial<ConfirmationAccount> = {}): void {
@@ -78,6 +79,9 @@ class FakeStore implements IdentityConfirmationStore {
 
   async loadAccount(userId: string): Promise<ConfirmationAccount | null> {
     return this.accounts.get(userId) ?? null;
+  }
+  async rootAccountId(): Promise<string | null> {
+    return this.rootId;
   }
   async countStartedSince(userId: string, since: Date): Promise<number> {
     return this.requests.filter((r) => r.userId === userId && r.createDateTime >= since).length;
@@ -144,10 +148,7 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
   let settings: IdentityProofSettings | null;
   let service: IdentityConfirmationService;
   let sent: number;
-  const originalRoot = process.env.PLATFORM_ADMIN_EMAIL;
-
   beforeEach(() => {
-    process.env.PLATFORM_ADMIN_EMAIL = ROOT_EMAIL;
     store = new FakeStore();
     store.addAccount('karma');
     store.addAccount('pema');
@@ -190,10 +191,6 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       logger as unknown as Logger,
       () => settings
     );
-  });
-
-  afterAll(() => {
-    process.env.PLATFORM_ADMIN_EMAIL = originalRoot;
   });
 
   /** The person answered request n in the wallet: the exchange, the agent's record and the proof agree. */
@@ -263,8 +260,8 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       expect(verification.sendProofRequest).not.toHaveBeenCalled();
     });
 
-    it('is not offered to the NDI root account or an account already confirmed', async () => {
-      store.addAccount('root', { email: 'Root@NDI.bt' });
+    it('is not offered to the NDI root account (by its flag) or an account already confirmed', async () => {
+      store.addAccount('root');
       store.addAccount('done', { identityAnchoredAt: T0, verifiedName: NAME });
 
       expect(await codeOf(service.start('root', SESSION, T0))).toMatchObject({ status: 403 });
@@ -276,9 +273,9 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
       expect(verification.sendProofRequest).not.toHaveBeenCalled();
     });
 
-    it('refuses everyone with 503 while the root account is unknown, so root can never be anchored', async () => {
-      store.addAccount('root', { email: 'Root@NDI.bt' });
-      process.env.PLATFORM_ADMIN_EMAIL = ' ';
+    it('refuses everyone with 503 while no root account is marked, so root can never be anchored', async () => {
+      store.addAccount('root');
+      store.rootId = null;
 
       for (const userId of ['root', 'karma']) {
         expect(await codeOf(service.start(userId, SESSION, T0))).toEqual({

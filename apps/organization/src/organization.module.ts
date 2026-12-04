@@ -34,7 +34,7 @@ import {
   AnchoredIdentityCheck,
   EmailInvitationNotifier,
   LoggedInvitationAudit,
-  SeededRootAccountPolicy
+  MarkedRootAccountPolicy
 } from './organisation-invitations/organisation-invitations.adapters';
 import {
   IDENTITY_CONFIRMATION_CHECK,
@@ -91,7 +91,7 @@ import {
         new PrismaOrganisationInvitationStore(prisma),
       inject: [PrismaService]
     },
-    { provide: ROOT_ACCOUNT_POLICY, useClass: SeededRootAccountPolicy },
+    { provide: ROOT_ACCOUNT_POLICY, useClass: MarkedRootAccountPolicy },
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: LoggedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier }

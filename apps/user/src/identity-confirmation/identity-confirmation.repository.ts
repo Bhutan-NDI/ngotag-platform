@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
+import { getNdiRootAccountId, NdiRootAccountNotSetError } from '@credebl/common/root-account';
 import {
   ConfirmationAccount,
   ConfirmationRequest,
@@ -37,6 +38,17 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
       identityAnchoredAt: account.identityAnchor?.anchoredAt ?? null,
       verifiedName: account.identityAnchor?.verifiedName ?? null
     };
+  }
+
+  async rootAccountId(): Promise<string | null> {
+    try {
+      return await getNdiRootAccountId(this.prisma);
+    } catch (error) {
+      if (error instanceof NdiRootAccountNotSetError) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async countStartedSince(userId: string, since: Date): Promise<number> {

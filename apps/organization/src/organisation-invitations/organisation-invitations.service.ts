@@ -213,7 +213,7 @@ export class OrganisationInvitationsService {
     if (InvitationKind.ORGANISATION !== kind && InvitationKind.PLATFORM_ADMIN !== kind) {
       throw invitationError(InvitationErrorCode.INVALID_REQUEST);
     }
-    this.assertRootAccountKnown(actor, 'issue');
+    await this.assertRootAccountKnown(actor, 'issue');
 
     const issuedByRoot = this.rootPolicy.isRootAccount(actor);
     const target = InvitationKind.ORGANISATION === kind ? this.organisationTarget(input) : this.adminTarget(input);
@@ -440,7 +440,7 @@ export class OrganisationInvitationsService {
     const pageNumber = positiveWholeNumber(query?.pageNumber, 1, MAX_PAGE_NUMBER);
     const pageSize = Math.min(positiveWholeNumber(query?.pageSize, DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
     // The root account sees only what it issued (S9), so this needs root recognised.
-    this.assertRootAccountKnown(actor, 'list');
+    await this.assertRootAccountKnown(actor, 'list');
 
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (isRoot) {
@@ -478,7 +478,7 @@ export class OrganisationInvitationsService {
    * check on issue. For the root account and Platform Admins.
    */
   async rootStatus(actor: InvitationActor): Promise<RootStatus> {
-    this.assertRootAccountKnown(actor, 'read the root status');
+    await this.assertRootAccountKnown(actor, 'read the root status');
     if (!this.rootPolicy.isRootAccount(actor)) {
       await this.assertPlatformAdmin(actor, 'read the root status');
     }
@@ -492,7 +492,7 @@ export class OrganisationInvitationsService {
    * It grants nothing, so P9 does not apply (ADR-001: anchoring only where authority is granted).
    */
   async resend(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
-    this.assertRootAccountKnown(actor, 'resend');
+    await this.assertRootAccountKnown(actor, 'resend');
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (!isRoot) {
       await this.assertPlatformAdmin(actor, 'resend');
@@ -535,7 +535,7 @@ export class OrganisationInvitationsService {
   async revoke(actor: InvitationActor, invitationId: string, reason: unknown): Promise<OrganisationInvitation> {
     const revokeReason = optionalText(reason, MAX_REASON);
     // Unrecognised, root would revoke as an ordinary admin: any sent invitation, unlogged (against S9).
-    this.assertRootAccountKnown(actor, 'revoke');
+    await this.assertRootAccountKnown(actor, 'revoke');
     const isRoot = this.rootPolicy.isRootAccount(actor);
     if (!isRoot) {
       await this.assertPlatformAdmin(actor, 'revoke');
@@ -636,7 +636,7 @@ export class OrganisationInvitationsService {
 
   async accept(actor: InvitationActor, invitationId: string): Promise<InviteeView> {
     // The S9 re-check counts named admins, which needs root recognised.
-    this.assertRootAccountKnown(actor, 'accept');
+    await this.assertRootAccountKnown(actor, 'accept');
     const invitation = await this.loadPendingForInvitee(actor, invitationId);
     // P9: Kind O and Kind A invitees confirm their identity first; the invitation stays PENDING (E15).
     await this.assertIdentityConfirmed(actor.id);
@@ -806,7 +806,7 @@ export class OrganisationInvitationsService {
     action: string
   ): Promise<OrganisationInvitation> {
     // Approve, reject and ask all depend on recognising root (E13), so all refuse while it's unknown.
-    this.assertRootAccountKnown(actor, action);
+    await this.assertRootAccountKnown(actor, action);
     const invitation = await this.loadOrNotFound(invitationId);
     if (this.rootPolicy.isRootAccount(actor)) {
       this.logger.warn(
@@ -940,12 +940,12 @@ export class OrganisationInvitationsService {
    * Fails closed when this service can't tell who the root account is (Tashi's and Dev's reviews of #157):
    * the root account would otherwise pass as an ordinary Platform Admin, approving, rejecting or asking (E13)
    * and counting as a named admin under S9. Every action that asks "is this root?" calls this first.
-   * Replaced by the root-account flag from "Set up and protect the NDI root account".
+   * Until an operator marks the root account, its flag is false for everyone, so this is what fails closed.
    */
-  private assertRootAccountKnown(actor: InvitationActor, action: string): void {
-    if (!this.rootPolicy.isRootAccountKnown()) {
+  private async assertRootAccountKnown(actor: InvitationActor, action: string): Promise<void> {
+    if (!(await this.rootPolicy.isRootAccountKnown())) {
       this.logger.error(
-        `[security] ROOT_ACCOUNT_UNKNOWN: PLATFORM_ADMIN_EMAIL is not set in the organisation service; ` +
+        `[security] ROOT_ACCOUNT_UNKNOWN: no account is marked as the NDI root account (user.isRootAccount); ` +
           `${action} refused for user ${actor.id}`
       );
       throw invitationError(InvitationErrorCode.UNAVAILABLE);

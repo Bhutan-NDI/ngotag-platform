@@ -69,6 +69,8 @@ export const IDENTITY_CONFIRMATION_STORE = 'IDENTITY_CONFIRMATION_STORE';
 
 export interface IdentityConfirmationStore {
   loadAccount(userId: string): Promise<ConfirmationAccount | null>;
+  /** The account marked `isRootAccount` (FLOW-ONB-02 P6), or null while no account is marked. */
+  rootAccountId(): Promise<string | null>;
   countStartedSince(userId: string, since: Date): Promise<number>;
   create(request: {
     userId: string;
