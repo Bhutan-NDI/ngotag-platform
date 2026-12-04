@@ -52,7 +52,7 @@ async function sendOob(service: VerificationService, extra: object = {}): Promis
 
 function sessionTtl(redis: FakeRedis, returnUrl: string): number {
   const token = new URL(returnUrl).searchParams.get('response_code');
-  return redis.ttls.get(`verification:response-code:${token}`);
+  return redis.ttls.get(`verification:{rc}:response-code:${token}`);
 }
 
 function agentExpiresInSeconds(natsSend: jest.Mock): unknown {
@@ -107,7 +107,7 @@ describe('response_code session follows the proof request deadline', () => {
 
     for (const lifetime of [undefined, 0, -5, 1.5]) {
       const token = await responseCodes.createSession(ORG_ID, `thread-${lifetime}`, REDIRECT_URI, lifetime);
-      expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(DEFAULT_PENDING_TTL_SECONDS);
+      expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(DEFAULT_PENDING_TTL_SECONDS);
     }
   });
 });

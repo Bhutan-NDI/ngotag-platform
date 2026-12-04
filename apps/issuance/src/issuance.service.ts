@@ -95,7 +95,8 @@ import ContextStorageService, { ContextStorageServiceKey } from '@credebl/contex
 import { NATSClient } from '@credebl/common/NATSClient';
 import { checkSchemaIntegrity, ISchemaVerificationResult, schemaIdFromUrl } from '@credebl/common/schema-integrity';
 import { extractAttributeNames, unflattenCsvRow } from '../libs/helpers/attributes.extractor';
-import { redisStore } from 'cache-manager-ioredis-yet';
+import { RedisStore } from 'cache-manager-ioredis-yet';
+import { ISSUANCE_FILE_CACHE } from './issuance-redis';
 import { EmailService } from '@credebl/common/email.service';
 
 const ORG_AGENT_MIGRATING = 'ORG_AGENT_MIGRATING';
@@ -134,7 +135,8 @@ export class IssuanceService {
     private readonly contextStorageService: ContextStorageService,
     private readonly natsClient: NATSClient,
     private readonly emailService: EmailService,
-    private readonly issuanceWork: IssuanceWorkCoordinator
+    private readonly issuanceWork: IssuanceWorkCoordinator,
+    @Inject(ISSUANCE_FILE_CACHE) private readonly fileCache: RedisStore
   ) {}
 
   /**
@@ -1430,11 +1432,7 @@ export class IssuanceService {
       this.logger.debug(`credentialPayload:::${JSON.stringify(credentialPayload)}`);
       const newCacheKey = uuidv4();
       const cacheTTL = Number(process.env.FILEUPLOAD_CACHE_TTL) || CommonConstants.DEFAULT_CACHE_TTL;
-      const store = await redisStore({
-        host: process.env.REDIS_HOST,
-        port: Number(process.env.REDIS_PORT)
-      });
-      await store.set(requestId || newCacheKey, JSON.stringify(credentialPayload), cacheTTL).catch((error) => {
+      await this.fileCache.set(requestId || newCacheKey, JSON.stringify(credentialPayload), cacheTTL).catch((error) => {
         this.logger.error(`Error in setting the cache${error}`);
         throw new RpcException('Failed to set cache');
       });
@@ -1448,11 +1446,7 @@ export class IssuanceService {
   async previewFileDataForIssuance(requestId: string, previewRequest: PreviewRequest): Promise<object> {
     try {
       if ('' !== requestId.trim()) {
-        const store = await redisStore({
-          host: process.env.REDIS_HOST,
-          port: Number(process.env.REDIS_PORT)
-        });
-        const cachedData = await store.get(requestId);
+        const cachedData = await this.fileCache.get(requestId);
         if (!cachedData) {
           throw new NotFoundException(ResponseMessages.issuance.error.emptyFileData);
         }
@@ -1682,20 +1676,16 @@ export class IssuanceService {
     let csvFileDetail;
 
     try {
-      const store = await redisStore({
-        host: process.env.REDIS_HOST,
-        port: Number(process.env.REDIS_PORT)
-      });
-      let cachedData = await store.get(requestId);
+      let cachedData = await this.fileCache.get(requestId);
       if (!cachedData) {
         throw new BadRequestException(ResponseMessages.issuance.error.cacheTimeOut);
       }
 
       // For demo UI
       if (cachedData && clientDetails?.isSelectiveIssuance) {
-        await store.del(requestId);
+        await this.fileCache.del(requestId);
         await this.uploadCSVTemplate(reqPayload, requestId);
-        cachedData = await store.get(requestId);
+        cachedData = await this.fileCache.get(requestId);
       }
 
       const parsedData = JSON.parse(cachedData as string).fileData.data;
@@ -1993,11 +1983,7 @@ export class IssuanceService {
             fileUploadId: jobDetails.fileUploadId
           });
 
-          const store = await redisStore({
-            host: process.env.REDIS_HOST,
-            port: Number(process.env.REDIS_PORT)
-          });
-          await store.del(jobDetails.cacheId);
+          await this.fileCache.del(jobDetails.cacheId);
         } else {
           socket.emit('bulk-issuance-process-retry-completed', {
             clientId: jobDetails.clientId,
