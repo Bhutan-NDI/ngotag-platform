@@ -9,13 +9,14 @@ import {
   IResetPasswordResponse,
   ISignInUser,
   ISignUpUserResponse,
-  IEmailVerifiedResponse
+  IEmailVerifiedResponse,
+  ISendVerificationMailResponse,
+  ISetPasswordTokenCheck
 } from '@credebl/common/interfaces/user.interface';
 import { ResetPasswordDto } from './dtos/reset-password.dto';
 import { ForgotPasswordDto } from './dtos/forgot-password.dto';
 import { ResetTokenPasswordDto } from './dtos/reset-token-password';
 import { NATSClient } from '@credebl/common/NATSClient';
-import { user } from '@prisma/client';
 import { IRestrictedUserSession, ISessionDetails } from 'apps/user/interfaces/user.interface';
 import { UserLogoutDto } from './dtos/user-logout.dto';
 import type { Prisma } from '@prisma/client';
@@ -41,7 +42,7 @@ export class AuthzService extends BaseService {
     return this.natsClient.sendNats(this.authServiceProxy, 'get-user-by-keycloakUserId', keycloakUserId);
   }
 
-  async sendVerificationMail(userEmailVerification: UserEmailVerificationDto): Promise<user> {
+  async sendVerificationMail(userEmailVerification: UserEmailVerificationDto): Promise<ISendVerificationMailResponse> {
     const payload = { userEmailVerification };
     return this.natsClient.sendNatsMessage(this.authServiceProxy, 'send-verification-mail', payload);
   }
@@ -53,6 +54,10 @@ export class AuthzService extends BaseService {
 
   async requestSetPasswordLink(setPasswordToken: string): Promise<void> {
     return this.natsClient.sendNatsMessage(this.authServiceProxy, 'request-set-password-link', { setPasswordToken });
+  }
+
+  async checkSetPasswordToken(setPasswordToken: string): Promise<ISetPasswordTokenCheck> {
+    return this.natsClient.sendNatsMessage(this.authServiceProxy, 'check-set-password-token', { setPasswordToken });
   }
 
   async login(clientInfo: Prisma.JsonValue, email: string, password?: string, isPasskey = false): Promise<ISignInUser> {

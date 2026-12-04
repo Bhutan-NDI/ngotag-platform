@@ -2,6 +2,8 @@ import { createHash, randomBytes } from 'crypto';
 
 export const SET_PASSWORD_TOKEN_TTL_MS = 30 * 60 * 1000;
 
+export const SIGNUP_LINK_RESEND_COOLDOWN_MS = 60 * 1000;
+
 const TOKEN_BYTES = 32;
 
 export interface IIssuedSetPasswordToken {

@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  HttpCode,
   HttpStatus,
   Logger,
   Param,
@@ -104,7 +105,7 @@ export class AuthzController {
   @ApiOperation({
     summary: 'Verify user’s email',
     description:
-      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires.'
+      'Checks if the provided verification code is valid for the given email. On success returns the set-password token that POST /auth/signup requires. An already verified address gets 409 with code ACCOUNT_EXISTS (sign-up finished) or EMAIL_ALREADY_VERIFIED (no account yet: call POST /auth/verification-mail for a new set-password link).'
   })
   async verifyEmail(@Query() query: EmailVerificationDto, @Res() res: Response): Promise<Response> {
     const verified = await this.authzService.verifyEmail(query);
@@ -133,7 +134,11 @@ export class AuthzController {
       .map((alias) => alias.trim()?.toUpperCase())
       .filter(Boolean)
   })
-  @ApiOperation({ summary: 'Send verification email', description: 'Send verification email to new user' })
+  @ApiOperation({
+    summary: 'Send verification email',
+    description:
+      'Emails a verification link, or a set-password link for an invited or already verified address. An address with no account yet can call this again for a fresh link (once a minute, else 429 RESEND_TOO_SOON); an existing account gets 409 ACCOUNT_EXISTS.'
+  })
   async create(
     @Query('clientAlias', ClientAliasValidationPipe) clientAlias: string,
     @Body() userEmailVerification: UserEmailVerificationDto,
@@ -155,14 +160,14 @@ export class AuthzController {
       }
     }
 
-    const createdUser = await this.authzService.sendVerificationMail(userEmailVerification);
+    const sent = await this.authzService.sendVerificationMail(userEmailVerification);
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.CREATED,
       message: ResponseMessages.user.success.sendVerificationCode,
-      // A valid invitation gets a set-password link instead of a verification link; both mean "check your inbox".
+      // Either kind of link means "check your inbox"; setPasswordLinkSent says which one went out.
       data: {
-        isEmailVerified: Boolean(createdUser?.isEmailVerified),
-        setPasswordLinkSent: Boolean(userEmailVerification.invitationId)
+        isEmailVerified: Boolean(sent?.isEmailVerified),
+        setPasswordLinkSent: Boolean(sent?.setPasswordLinkSent)
       }
     };
     return res.status(HttpStatus.CREATED).json(finalResponse);
@@ -184,6 +189,25 @@ export class AuthzController {
     return res.status(HttpStatus.CREATED).json(finalResponse);
   }
 
+  /** Reports whether a set-password token is valid, expired or invalid, without using it up. */
+  @Post('/set-password-token/check')
+  @HttpCode(HttpStatus.OK)
+  @ApiResponse({ status: HttpStatus.OK, description: 'Success', type: ApiResponseDto })
+  @ApiOperation({
+    summary: 'Check a set-password token',
+    description:
+      'Returns { status: valid | expired | invalid }, plus the address and expiry for a valid or expired token. The token is not used up.'
+  })
+  async checkSetPasswordToken(@Body() body: SetPasswordLinkDto, @Res() res: Response): Promise<Response> {
+    const checked = await this.authzService.checkSetPasswordToken(body.setPasswordToken);
+    const finalResponse: IResponseType = {
+      statusCode: HttpStatus.OK,
+      message: ResponseMessages.user.success.setPasswordTokenChecked,
+      data: checked
+    };
+    return res.status(HttpStatus.OK).json(finalResponse);
+  }
+
   /**
    * Registers a new user on the platform. Requires the set-password token.
    *
@@ -194,7 +218,8 @@ export class AuthzController {
   @ApiResponse({ status: HttpStatus.CREATED, description: 'Created', type: ApiResponseDto })
   @ApiOperation({
     summary: 'Register new user to platform',
-    description: 'Register new user to platform with the provided details.'
+    description:
+      'Register new user to platform with the provided details. The address comes from setPasswordToken, so email is optional; if sent, it must match. Token errors carry code SET_PASSWORD_LINK_INVALID (400) or SET_PASSWORD_LINK_EXPIRED (410).'
   })
   async addUserDetails(@Body() userInfo: AddUserDetailsDto, @Res() res: Response): Promise<Response> {
     // Encrypt the password if it's not already encrypted

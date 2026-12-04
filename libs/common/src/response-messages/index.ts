@@ -29,11 +29,13 @@ export const ResponseMessages = {
       logout: 'User logout successfully',
       fetchAllSession: 'User Sessions fetched Successfully',
       sessionDelete: 'Session deleted Successfully',
-      setPasswordLinkSent: 'We have sent you a new link. Check your email.'
+      setPasswordLinkSent: 'We have sent you a new link. Check your email.',
+      setPasswordTokenChecked: 'Set-password token checked'
     },
     error: {
       setPasswordLinkExpired: 'This link has expired. Send me a new link.',
       setPasswordLinkInvalid: 'This link isn’t valid. Start again.',
+      signupLinkResendTooSoon: 'We sent you a link a moment ago. Check your email, or try again in a minute.',
       exists: 'User already exists',
       profileNotFound: 'User public profile not found',
       adminAlias: 'Use of ADMIN alias for user creation is forbidden',
