@@ -66,6 +66,7 @@ export interface IUserInformation {
   lastName: string;
   isPasskey: boolean;
   isHolder?: boolean;
+  setPasswordToken: string;
 }
 
 export interface AddPasskeyDetails {
@@ -172,11 +173,6 @@ export interface Payload {
   pageNumber: number;
   pageSize: number;
   search: string;
-}
-
-export interface IVerifyUserEmail {
-  email: string;
-  verificationCode: string;
 }
 
 export interface IUserSignIn {

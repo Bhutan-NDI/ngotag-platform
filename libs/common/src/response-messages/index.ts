@@ -28,9 +28,12 @@ export const ResponseMessages = {
       cityVerificationCode: 'All cities has been fetched successfully',
       logout: 'User logout successfully',
       fetchAllSession: 'User Sessions fetched Successfully',
-      sessionDelete: 'Session deleted Successfully'
+      sessionDelete: 'Session deleted Successfully',
+      setPasswordLinkSent: 'We have sent you a new link. Check your email.'
     },
     error: {
+      setPasswordLinkExpired: 'This link has expired. Send me a new link.',
+      setPasswordLinkInvalid: 'This link isn’t valid. Start again.',
       exists: 'User already exists',
       profileNotFound: 'User public profile not found',
       adminAlias: 'Use of ADMIN alias for user creation is forbidden',
@@ -105,6 +108,9 @@ export const ResponseMessages = {
     },
     error: {
       exists: 'An organization name is already exist',
+      protectedOrgRename: 'This organization is protected and cannot be renamed',
+      protectedOrgDelete: 'This organization is protected and cannot be deleted',
+      reservedOrgName: 'This organization name is reserved',
       orgProfileNotFound: 'Organization public profile not found',
       orgSlugIsRequired: 'orgSlug is required',
       invitationIdIsRequired: 'Invitation Id is required',

@@ -368,6 +368,15 @@
         "tsConfigPath": "libs/storage/tsconfig.lib.json"
       }
     },
+    "trust-registry": {
+      "type": "library",
+      "root": "libs/trust-registry",
+      "entryFile": "index",
+      "sourceRoot": "libs/trust-registry/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/trust-registry/tsconfig.lib.json"
+      }
+    },
     "marketplace": {
       "type": "application",
       "root": "apps/marketplace",
