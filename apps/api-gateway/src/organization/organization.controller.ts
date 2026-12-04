@@ -822,6 +822,7 @@ export class OrganizationController {
   async deleteOrganizationInvitation(
     @Param('orgId') orgId: string,
     @Param('invitationId') invitationId: string,
+    @User() reqUser: user,
     @Res() res: Response
   ): Promise<Response> {
     // eslint-disable-next-line no-param-reassign
@@ -834,7 +835,7 @@ export class OrganizationController {
       throw new BadRequestException(ResponseMessages.organisation.error.invalidInvitationId);
     }
 
-    await this.organizationService.deleteOrganizationInvitation(orgId, invitationId);
+    await this.organizationService.deleteOrganizationInvitation(orgId, invitationId, reqUser.id);
     const finalResponse: IResponse = {
       statusCode: HttpStatus.OK,
       message: ResponseMessages.organisation.success.orgInvitationDeleted

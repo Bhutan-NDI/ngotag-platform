@@ -369,13 +369,19 @@ export class ClientRegistrationService {
     return getClientDeleteResponse;
   }
 
-  async createUserClientRole(idpId: string, token: string, userId: string, payload: object[]): Promise<string> {
+  async createUserClientRole(
+    idpId: string,
+    token: string,
+    userId: string,
+    payload: object[],
+    timeoutMs?: number
+  ): Promise<string> {
     const realmName = process.env.KEYCLOAK_REALM;
 
     const createClientRolesResponse = await this.commonService.httpPost(
       await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId),
       payload,
-      this.getAuthHeader(token)
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
     );
 
     this.logger.debug(`createUserClientRolesResponse ${JSON.stringify(createClientRolesResponse)}`);

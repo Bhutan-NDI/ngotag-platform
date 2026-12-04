@@ -113,6 +113,8 @@ export interface InvitationActor {
   id: string;
   email: string | null;
   isEmailVerified: boolean;
+  /** The account's `user.isRootAccount` flag (FLOW-ONB-02 P6), read from the platform's own record. */
+  isRootAccount: boolean;
 }
 
 /** Stable codes, named after FLOW-ONB-02 §6, so Studio can map each to its screen state. */
@@ -134,7 +136,7 @@ export enum InvitationErrorCode {
   NOT_FOUND = 'INVITATION_NOT_FOUND',
   WRONG_STATE = 'INVITATION_WRONG_STATE',
   INVALID_REQUEST = 'INVITATION_INVALID_REQUEST',
-  /** The service can't tell who the root account is (PLATFORM_ADMIN_EMAIL unset): fail closed. */
+  /** The service can't tell who the root account is (no account marked isRootAccount): fail closed. */
   UNAVAILABLE = 'INVITATION_SERVICE_UNAVAILABLE'
 }
 
@@ -190,10 +192,12 @@ export interface OrganisationInvitationStore {
     change: InvitationChange
   ): Promise<OrganisationInvitation | null>;
   /** Members of the platform administration organisation holding the Platform Admin role. */
-  listPlatformAdmins(): Promise<{ id: string; email: string | null }[]>;
+  listPlatformAdmins(): Promise<{ id: string; email: string | null; isRootAccount: boolean }[]>;
   isPlatformAdmin(userId: string): Promise<boolean>;
   /** A display name for step 6 ("who invited them"); never the email of anyone but the invitee. */
   getUserName(userId: string): Promise<string | null>;
+  /** Display names for several users in one query, by user id; a user without a name is left out. */
+  getUserNames(userIds: string[]): Promise<Map<string, string>>;
   /** Adds the user to the platform administration organisation as a Platform Admin (Q7). */
   grantPlatformAdmin(userId: string): Promise<void>;
   /** The Prisma transaction client, for audit-chain append(); throws outside `transaction`. */
@@ -219,9 +223,13 @@ export interface PlatformInvitationFilter {
  * protect the NDI root account and admin organisation".
  */
 export interface RootAccountPolicy {
-  isRootAccount(user: { id: string; email: string | null }): boolean;
-  /** False when this service cannot tell who the root account is: issuing and approving then refuse. */
-  isRootAccountKnown(): boolean;
+  /** Reads the account's `isRootAccount` flag; throws if the caller did not load it. */
+  isRootAccount(user: { isRootAccount?: boolean | null }): boolean;
+  /**
+   * False until an operator marks the root account. The flag is then false for everyone, so the root
+   * account would pass as an ordinary Platform Admin: issuing, approving and the rest refuse instead.
+   */
+  isRootAccountKnown(): Promise<boolean>;
 }
 
 /** P9 / S11: Platform Admins and Kind O / Kind A invitees must have confirmed their identity (ADR-001). */
@@ -274,3 +282,6 @@ export const ROOT_ACCOUNT_POLICY = Symbol('ROOT_ACCOUNT_POLICY');
 export const IDENTITY_CONFIRMATION_CHECK = Symbol('IDENTITY_CONFIRMATION_CHECK');
 export const INVITATION_AUDIT = Symbol('INVITATION_AUDIT');
 export const INVITATION_NOTIFIER = Symbol('INVITATION_NOTIFIER');
+
+/** The root account is a role account: invitees and Platform Admins see this instead of a person's name. */
+export const ROOT_INVITER_NAME = 'The NDI platform team';

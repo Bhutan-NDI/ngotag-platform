@@ -8,11 +8,14 @@ import { IOwnUsersProfile, IUsersProfile } from '../interfaces/user.interface';
  */
 export async function withPlatformAccountFlags(
   profile: IUsersProfile | null,
-  identity: { hasConfirmedIdentity(userId: string): Promise<boolean> }
+  account: { isRootAccount(userId: string): Promise<boolean>; hasConfirmedIdentity(userId: string): Promise<boolean> }
 ): Promise<IOwnUsersProfile | null> {
   if (!profile) {
     return null;
   }
-  const identityConfirmed = await identity.hasConfirmedIdentity(profile.id);
-  return { ...profile, ...platformAccountFlags(profile, identityConfirmed) };
+  const [isRootAccount, identityConfirmed] = await Promise.all([
+    account.isRootAccount(profile.id),
+    account.hasConfirmedIdentity(profile.id)
+  ]);
+  return { ...profile, ...platformAccountFlags(profile, isRootAccount, identityConfirmed) };
 }

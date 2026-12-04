@@ -9,6 +9,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AuditTransaction, MAX_DETAIL_BYTES } from '@credebl/audit-chain';
 import { NormalisedEntry } from '@credebl/audit-chain/entry';
+import { isNdiRootAccount } from '@credebl/common/root-account';
 import { CreateInvitationInput, OrganisationInvitationsService } from '../organisation-invitations.service';
 import { ChainedInvitationAudit } from '../organisation-invitations.adapters';
 import {
@@ -147,8 +148,12 @@ class FakeStore implements OrganisationInvitationStore {
     return { ...row };
   }
 
-  async listPlatformAdmins(): Promise<{ id: string; email: string | null }[]> {
-    return [...this.admins].map((id) => ({ id, email: this.people.get(id)?.email ?? null }));
+  async listPlatformAdmins(): Promise<{ id: string; email: string | null; isRootAccount: boolean }[]> {
+    return [...this.admins].map((id) => ({
+      id,
+      email: this.people.get(id)?.email ?? null,
+      isRootAccount: this.people.get(id)?.isRootAccount ?? false
+    }));
   }
 
   async isPlatformAdmin(userId: string): Promise<boolean> {
@@ -157,6 +162,14 @@ class FakeStore implements OrganisationInvitationStore {
 
   async getUserName(userId: string): Promise<string | null> {
     return this.people.get(userId)?.name ?? null;
+  }
+
+  nameLookups: string[][] = [];
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    this.nameLookups.push(userIds);
+    const names = new Map<string, string>();
+    userIds.forEach((id) => this.people.get(id)?.name && names.set(id, this.people.get(id).name));
+    return names;
   }
 
   async grantPlatformAdmin(userId: string): Promise<void> {
@@ -207,9 +220,12 @@ interface Harness {
   notifier: { invitationSent: jest.Mock; inviterTold: jest.Mock; approverTold: jest.Mock };
   logs: string[];
   confirmed: Set<string>;
-  person: (name: string, opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string }) => Person;
+  person: (
+    name: string,
+    opts?: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string; root?: boolean }
+  ) => Person;
   root: Person;
-  /** Whether the service can tell who the root account is (PLATFORM_ADMIN_EMAIL set). */
+  /** Whether an account is marked isRootAccount. While none is, the flag is false for everyone. */
   rootKnown: { value: boolean };
 }
 
@@ -232,8 +248,8 @@ function setUp(): Harness {
   const service = new OrganisationInvitationsService(
     store,
     {
-      isRootAccount: (u): boolean => rootKnown.value && u.email?.toLowerCase() === ROOT_EMAIL,
-      isRootAccountKnown: (): boolean => rootKnown.value
+      isRootAccount: (u): boolean => rootKnown.value && isNdiRootAccount(u),
+      isRootAccountKnown: async (): Promise<boolean> => rootKnown.value
     },
     { isConfirmed: async (id): Promise<boolean> => confirmed.has(id) },
     {
@@ -248,13 +264,14 @@ function setUp(): Harness {
 
   const person = (
     name: string,
-    opts: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string } = {}
+    opts: { admin?: boolean; confirmed?: boolean; verified?: boolean; email?: string; root?: boolean } = {}
   ): Person => {
     const p: Person = {
       id: randomUUID(),
       name,
       email: opts.email ?? `${name.toLowerCase()}@ndi.bt`,
-      isEmailVerified: opts.verified ?? true
+      isEmailVerified: opts.verified ?? true,
+      isRootAccount: opts.root ?? false
     };
     store.people.set(p.id, p);
     if (opts.admin) {
@@ -266,7 +283,7 @@ function setUp(): Harness {
     return p;
   };
 
-  const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL });
+  const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL, root: true });
   return { store, service, notifier, logs, confirmed, person, root, rootKnown };
 }
 
@@ -462,7 +479,7 @@ describe('OrganisationInvitationsService', () => {
     });
   });
 
-  describe('when the service cannot tell who the root account is (PLATFORM_ADMIN_EMAIL unset)', () => {
+  describe('when the service cannot tell who the root account is (no account marked isRootAccount)', () => {
     it('refuses to issue, approve, reject or ask (fail closed), changes nothing, and logs why', async () => {
       const pending = (await ctx.service.create(dorji, kindA('new.admin@ndi.bt'))).invitation;
       ctx.rootKnown.value = false;
@@ -812,6 +829,31 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.logs.some((l) => l.includes('ROOT_ACCOUNT_USED') && l.includes('listed'))).toBe(true);
     });
 
+    it('names who invited and who asked for more information, looking the names up once per page', async () => {
+      const pending = (await ctx.service.create(dorji, kindA('named@ndi.bt'))).invitation;
+      await ctx.service.requestInformation(pema, pending.id, 'Which division?');
+      await ctx.service.create(pema, kindO('o2@moice.gov.bt'));
+      ctx.store.nameLookups = [];
+
+      const page = await ctx.service.listForPlatform(pema, {});
+
+      expect(page.items.map((i) => [i.createdByName, i.infoRequestedByName])).toEqual([
+        ['Pema', null],
+        ['Dorji', 'Pema']
+      ]);
+      expect(ctx.store.nameLookups).toHaveLength(1);
+    });
+
+    it('names the root account "The NDI platform team", never as a person', async () => {
+      ctx.store.admins.delete(pema.id);
+      await ctx.service.create(ctx.root, { ...kindA('by.root@ndi.bt'), rootCustodians: ['C1'] });
+
+      const page = await ctx.service.listForPlatform(dorji, {});
+
+      expect(page.items.map((i) => i.createdByName)).toEqual(['The NDI platform team']);
+      expect(ctx.store.nameLookups.flat()).not.toContain(ctx.root.id);
+    });
+
     it('refuses anyone who is not a Platform Admin (E1)', async () => {
       const someone = ctx.person('Someone');
       expect(await codeOf(ctx.service.listForPlatform(someone, {}))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
@@ -825,6 +867,29 @@ describe('OrganisationInvitationsService', () => {
       [{ pageNumber: 10_001 }]
     ])('refuses an invalid filter %p (INVALID_REQUEST)', async (query) => {
       expect(await codeOf(ctx.service.listForPlatform(pema, query))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
+  });
+
+  describe('root status (for Studio, before the custodian form)', () => {
+    it('the root account may issue while fewer than two named Platform Admins are active, the E14 count', async () => {
+      expect(await ctx.service.rootStatus(ctx.root)).toEqual({ rootMayIssue: false });
+      expect(await codeOf(ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] }))).toBe(
+        InvitationErrorCode.E14_ROOT_OUTSIDE_S9
+      );
+
+      ctx.store.admins.delete(pema.id);
+      expect(await ctx.service.rootStatus(ctx.root)).toEqual({ rootMayIssue: true });
+      expect((await ctx.service.create(ctx.root, { ...kindA('a@ndi.bt'), rootCustodians: ['C1'] })).created).toBe(true);
+    });
+
+    it('answers a Platform Admin too, and refuses anyone else (E1)', async () => {
+      expect(await ctx.service.rootStatus(dorji)).toEqual({ rootMayIssue: false });
+      expect(await codeOf(ctx.service.rootStatus(ctx.person('Someone')))).toBe(InvitationErrorCode.E1_NOT_AUTHORISED);
+    });
+
+    it('refuses while the root account is unknown, since root could not be told apart', async () => {
+      ctx.rootKnown.value = false;
+      expect(await codeOf(ctx.service.rootStatus(ctx.root))).toBe(InvitationErrorCode.UNAVAILABLE);
     });
   });
 

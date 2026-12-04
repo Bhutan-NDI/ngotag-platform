@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
+import { getNdiRootAccountId, NdiRootAccountNotSetError } from '@credebl/common/root-account';
 import {
   ConfirmationAccount,
   ConfirmationRequest,
@@ -42,6 +43,17 @@ export class PrismaIdentityConfirmationStore implements IdentityConfirmationStor
   async verifierPublicDid(verifierOrgId: string): Promise<string | null> {
     const agent = await this.prisma.org_agents.findFirst({ where: { orgId: verifierOrgId }, select: { orgDid: true } });
     return agent?.orgDid?.trim() || null;
+  }
+
+  async rootAccountId(): Promise<string | null> {
+    try {
+      return await getNdiRootAccountId(this.prisma);
+    } catch (error) {
+      if (error instanceof NdiRootAccountNotSetError) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async countStartedSince(userId: string, since: Date): Promise<number> {

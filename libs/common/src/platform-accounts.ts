@@ -6,28 +6,6 @@ import { CommonConstants } from './common.constant';
  * the backend never disagree.
  */
 
-/**
- * STAND-IN until "Part 2 — Set up and protect the NDI root account and admin organisation" defines the
- * root account. Today the seed creates one platform user from PLATFORM_ADMIN_EMAIL; FLOW-ONB-02 P6
- * makes that the NDI root account (a group mailbox under split custody).
- */
-export function isNdiRootAccountEmail(
-  email: string | null | undefined,
-  rootEmail: string | undefined = process.env.PLATFORM_ADMIN_EMAIL
-): boolean {
-  const root = rootEmail?.trim().toLowerCase();
-  return Boolean(root) && email?.trim().toLowerCase() === root;
-}
-
-/**
- * Whether this service knows the root account at all. Without PLATFORM_ADMIN_EMAIL, the root account
- * would count as an ordinary Platform Admin (it could approve, and count towards S9's two named admins),
- * so the actions that depend on it refuse instead (fail closed) until the setting is fixed.
- */
-export function isNdiRootAccountConfigured(rootEmail: string | undefined = process.env.PLATFORM_ADMIN_EMAIL): boolean {
-  return Boolean(rootEmail?.trim());
-}
-
 export interface PlatformRoleHolding {
   orgRole?: { name?: string | null } | null;
   organisation?: { name?: string | null } | null;
@@ -55,13 +33,14 @@ export interface PlatformAccountFlags {
   isIdentityConfirmed: boolean;
 }
 
+/** `isRootAccount` is the account's `user.isRootAccount` flag (see root-account.ts), read by the caller. */
 export function platformAccountFlags(
-  user: { email?: string | null; userOrgRoles?: PlatformRoleHolding[] | null },
-  identityConfirmed: boolean,
-  rootEmail?: string
+  user: { userOrgRoles?: PlatformRoleHolding[] | null },
+  isRootAccount: boolean,
+  identityConfirmed: boolean
 ): PlatformAccountFlags {
   return {
-    isRootAccount: isNdiRootAccountEmail(user.email, rootEmail ?? process.env.PLATFORM_ADMIN_EMAIL),
+    isRootAccount: Boolean(isRootAccount),
     isPlatformAdmin: holdsPlatformAdminRole(user.userOrgRoles),
     isIdentityConfirmed: Boolean(identityConfirmed)
   };

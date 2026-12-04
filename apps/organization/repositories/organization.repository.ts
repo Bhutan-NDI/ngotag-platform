@@ -37,10 +37,15 @@ import {
 } from '@prisma/client';
 
 import { CreateOrganizationDto } from '../dtos/create-organization.dto';
+import { append } from '@credebl/audit-chain';
+import { memberInvitationAuditEntry } from '../src/member-invitation-audit';
 import { IOrgRoles } from 'libs/org-roles/interfaces/org-roles.interface';
 import { PrismaService } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { UserOrgRolesService } from '@credebl/user-org-roles';
+
+// Above Prisma's 5 s default: an acceptance waits on Keycloak, and a reject or revoke may wait on that acceptance's row lock.
+export const INVITATION_ANSWER_TX_TIMEOUT_MS = 15_000;
 
 @Injectable()
 export class OrganizationRepository {
@@ -320,16 +325,20 @@ export class OrganizationRepository {
     orgRoleId: string[]
   ): Promise<org_invitations> {
     try {
-      return this.prisma.org_invitations.create({
-        data: {
-          email,
-          user: { connect: { id: userId } },
-          organisation: { connect: { id: orgId } },
-          orgRoles: orgRoleId,
-          status: Invitation.PENDING,
-          createdBy: userId,
-          lastChangedBy: userId
-        }
+      return await this.prisma.$transaction(async (tx) => {
+        const created = await tx.org_invitations.create({
+          data: {
+            email,
+            user: { connect: { id: userId } },
+            organisation: { connect: { id: orgId } },
+            orgRoles: orgRoleId,
+            status: Invitation.PENDING,
+            createdBy: userId,
+            lastChangedBy: userId
+          }
+        });
+        await append(tx, memberInvitationAuditEntry('SENT', created, userId, { orgRoleIds: orgRoleId }));
+        return created;
       });
     } catch (error) {
       this.logger.error(`error: ${JSON.stringify(error)}`);
@@ -710,26 +719,63 @@ export class OrganizationRepository {
     }
   }
 
-  /**
-   *
-   * @param queryObject
-   * @param data
-   * @returns Updated org invitation response
-   */
-  async updateOrgInvitation(id: string, data: object): Promise<object> {
-    try {
-      return this.prisma.org_invitations.update({
-        where: {
-          id
-        },
-        data: {
-          ...data
-        }
-      });
-    } catch (error) {
-      this.logger.error(`error: ${JSON.stringify(error)}`);
-      throw new InternalServerErrorException('Unable to update org invitation');
+  /** Moves the invitation on only from the status it was read in, so a concurrent answer is refused. */
+  private async answerOrgInvitation(
+    tx: Prisma.TransactionClient,
+    invitation: org_invitations,
+    status: Invitation,
+    userId: string
+  ): Promise<void> {
+    const { count } = await tx.org_invitations.updateMany({
+      where: { id: invitation.id, status: invitation.status },
+      data: { status, lastChangedBy: userId, lastChangedDateTime: new Date() }
+    });
+    if (1 !== count) {
+      throw new ConflictException(ResponseMessages.organisation.error.invitationAlreadyAnswered);
     }
+  }
+
+  /** Status, member roles, any identity-provider grant and the audit record are saved together or not at all. */
+  async acceptOrgInvitation(
+    invitation: org_invitations,
+    userId: string,
+    roles: { roleId: string; idpRoleId?: string }[],
+    grantIdpRoles?: () => Promise<void>
+  ): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.answerOrgInvitation(tx, invitation, Invitation.ACCEPTED, userId);
+        for (const { roleId, idpRoleId } of roles) {
+          await tx.user_org_roles.create({
+            data: {
+              orgRole: { connect: { id: roleId } },
+              user: { connect: { id: userId } },
+              organisation: { connect: { id: invitation.orgId } },
+              ...(idpRoleId ? { idpRoleId } : {})
+            }
+          });
+        }
+        // After the claim, so a revoked or answered invitation never reaches Keycloak; before append(), which must be last.
+        if (grantIdpRoles) {
+          await grantIdpRoles();
+        }
+        await append(
+          tx,
+          memberInvitationAuditEntry('ACCEPTED', invitation, userId, { orgRoleIds: roles.map((r) => r.roleId) })
+        );
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
+  }
+
+  async rejectOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.answerOrgInvitation(tx, invitation, Invitation.REJECTED, userId);
+        await append(tx, memberInvitationAuditEntry('REJECTED', invitation, userId));
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
   }
 
   async getOrganizations(
@@ -1054,22 +1100,20 @@ export class OrganizationRepository {
     }
   }
 
-  /**
-   *
-   * @param id
-   * @returns Delete Invitation
-   */
-  async deleteOrganizationInvitation(id: string): Promise<org_invitations> {
-    try {
-      return await this.prisma.org_invitations.delete({
-        where: {
-          id
+  /** Deletes a still-pending invitation; the audit record outlives the row. */
+  async revokeOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        const { count } = await tx.org_invitations.deleteMany({
+          where: { id: invitation.id, status: Invitation.PENDING }
+        });
+        if (1 !== count) {
+          throw new ConflictException(ResponseMessages.organisation.error.invitationAlreadyAnswered);
         }
-      });
-    } catch (error) {
-      this.logger.error(`Delete Org Invitation Error: ${JSON.stringify(error)}`);
-      throw error;
-    }
+        await append(tx, memberInvitationAuditEntry('REVOKED', invitation, userId));
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
   }
 
   // eslint-disable-next-line camelcase

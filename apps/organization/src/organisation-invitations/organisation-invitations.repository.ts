@@ -140,13 +140,13 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
     return 1 === count ? this.findById(id) : null;
   }
 
-  async listPlatformAdmins(): Promise<{ id: string; email: string | null }[]> {
+  async listPlatformAdmins(): Promise<{ id: string; email: string | null; isRootAccount: boolean }[]> {
     const roles = await this.db.user_org_roles.findMany({
       where: {
         orgRole: { name: PLATFORM_ADMIN_ROLE },
         organisation: { name: PLATFORM_ADMIN_ORG_NAME }
       },
-      select: { user: { select: { id: true, email: true } } }
+      select: { user: { select: { id: true, email: true, isRootAccount: true } } }
     });
     const byId = new Map(roles.map((r) => [r.user.id, r.user]));
     return [...byId.values()];
@@ -164,14 +164,27 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
   }
 
   async getUserName(userId: string): Promise<string | null> {
-    const user = await this.db.user.findUnique({
-      where: { id: userId },
-      select: { firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
-    });
-    if (!user) {
-      return null;
+    return (await this.getUserNames([userId])).get(userId) ?? null;
+  }
+
+  /** The verified name once confirmed, otherwise the account's first and last name. */
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter(Boolean))];
+    if (!ids.length) {
+      return new Map();
     }
-    return user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null;
+    const users = await this.db.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
+    });
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name = user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ');
+      if (name) {
+        names.set(user.id, name);
+      }
+    }
+    return names;
   }
 
   /**
@@ -236,8 +249,10 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
   async loadActor(userId: string): Promise<InvitationActor | null> {
     const user = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, isEmailVerified: true }
+      select: { id: true, email: true, isEmailVerified: true, isRootAccount: true }
     });
-    return user ? { id: user.id, email: user.email, isEmailVerified: user.isEmailVerified } : null;
+    return user
+      ? { id: user.id, email: user.email, isEmailVerified: user.isEmailVerified, isRootAccount: user.isRootAccount }
+      : null;
   }
 }

@@ -3,7 +3,7 @@ import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { AuditDetail, AuditEntry, MAX_DETAIL_BYTES, append, redactLinks } from '@credebl/audit-chain';
-import { isNdiRootAccountConfigured, isNdiRootAccountEmail } from '@credebl/common/platform-accounts';
+import { getNdiRootAccountId, isNdiRootAccount, NdiRootAccountNotSetError } from '@credebl/common/root-account';
 import {
   IdentityConfirmationCheck,
   InvitationAudit,
@@ -12,22 +12,33 @@ import {
   InvitationNotifier,
   OrganisationInvitation,
   OrganisationInvitationStore,
+  ROOT_INVITER_NAME,
   RootAccountPolicy
 } from './organisation-invitations.types';
 
 /**
- * STAND-IN until "Part 2 — Set up and protect the NDI root account and admin organisation" defines the
- * root account (see isNdiRootAccountEmail). Shared with the user profile flags, so Studio and these
- * rules agree on who the root account is.
+ * The NDI root account is the one user marked `isRootAccount` (FLOW-ONB-02 P6; marked by an operator,
+ * libs/prisma-service/prisma/scripts/mark_ndi_root_account.sh). The user profile flags read the same column, so Studio and
+ * these rules agree on who the root account is.
  */
 @Injectable()
-export class SeededRootAccountPolicy implements RootAccountPolicy {
-  isRootAccount(user: { id: string; email: string | null }): boolean {
-    return isNdiRootAccountEmail(user.email);
+export class MarkedRootAccountPolicy implements RootAccountPolicy {
+  constructor(private readonly prisma: PrismaService) {}
+
+  isRootAccount(user: { isRootAccount?: boolean | null }): boolean {
+    return isNdiRootAccount(user);
   }
 
-  isRootAccountKnown(): boolean {
-    return isNdiRootAccountConfigured();
+  async isRootAccountKnown(): Promise<boolean> {
+    try {
+      await getNdiRootAccountId(this.prisma);
+      return true;
+    } catch (error) {
+      if (error instanceof NdiRootAccountNotSetError) {
+        return false;
+      }
+      throw error;
+    }
   }
 }
 
@@ -143,7 +154,7 @@ export class EmailInvitationNotifier implements InvitationNotifier {
 
   async invitationSent(invitation: OrganisationInvitation): Promise<boolean> {
     const platform = process.env.PLATFORM_NAME ?? 'Bhutan NDI';
-    const inviter = invitation.issuedByRoot ? 'The NDI platform team' : await this.nameOf(invitation.createdBy);
+    const inviter = invitation.issuedByRoot ? ROOT_INVITER_NAME : await this.nameOf(invitation.createdBy);
     // TODO(Studio): the SCR-INV-04 route; agree the path with the screens task.
     const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}`;
     const what =
