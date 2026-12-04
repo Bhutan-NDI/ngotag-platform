@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
+import { AuditTransaction } from '@credebl/audit-chain';
 import { CommonConstants } from '@credebl/common/common.constant';
 import {
   InvitationActor,
@@ -192,6 +193,25 @@ export class PrismaOrganisationInvitationStore implements OrganisationInvitation
     if (!existing) {
       await this.db.user_org_roles.create({ data: { userId, orgRoleId: role.id, orgId: org.id } });
     }
+  }
+
+  transactionClient(): AuditTransaction {
+    if (!this.inTransaction) {
+      throw new Error("The audit record must be written inside the invitation change's transaction");
+    }
+    return this.db as Prisma.TransactionClient;
+  }
+
+  async platformAdminOrganisationId(): Promise<string> {
+    const org = await this.db.organisation.findFirst({
+      where: { name: PLATFORM_ADMIN_ORG_NAME },
+      select: { id: true }
+    });
+    if (!org) {
+      // P6: a deployment precondition. Throwing rolls the change back rather than leaving it unaudited.
+      throw new Error('The platform administration organisation is missing');
+    }
+    return org.id;
   }
 
   async transaction<T>(work: (store: OrganisationInvitationStore) => Promise<T>): Promise<T> {
