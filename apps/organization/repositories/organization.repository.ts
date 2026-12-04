@@ -734,7 +734,8 @@ export class OrganizationRepository {
     try {
       const sortByName = SortValue.DESC;
       // Every organisation when allOrganisations is set (a platform admin), otherwise only those
-      // the user holds a role in. The selected userOrgRoles still list only the user's own roles.
+      // the user holds a role in. The selected userOrgRoles still list only the user's own roles, and the service
+      // trims an organisation the admin holds none in to its directory entry.
       const membership = allOrganisations
         ? {}
         : {
