@@ -20,6 +20,8 @@ async function bootstrap(): Promise<void> {
   });
   app.useLogger(app.get(NestjsLoggerServiceAdapter));
   app.useGlobalFilters(new HttpExceptionFilter());
+  // On SIGTERM (an ECS task stopping), close the queue and then its Redis connections.
+  app.enableShutdownHooks();
 
   await app.listen();
   logger.log('Issuance-Service Microservice is listening to NATS ');
