@@ -157,13 +157,25 @@ export class IdentityConfirmationService {
       );
     }
 
+    // The NDI app checks the request's goal_code (the verifier's public DID) against the Trust Registry and
+    // refuses it otherwise, so a verifier without one is a set-up error: refuse before anything is sent.
+    const verifierDid = await this.store.verifierPublicDid(settings.verifierOrgId);
+    if (!verifierDid) {
+      this.logger.error(
+        `Confirm your identity: the verifier organisation (IDENTITY_VERIFIER_ORG_ID) has no public DID; ` +
+          `proof request not sent for user ${userId}`
+      );
+      throw this.error(ServiceUnavailableException, IdentityConfirmationErrorCode.SERVICE_UNAVAILABLE);
+    }
+
     let sent;
     try {
       sent = await this.verification.sendProofRequest(
         settings.verifierOrgId,
         identityPresentationDefinition(settings, randomUUID()),
         PROOF_REQUEST_LIFETIME_SECONDS,
-        settings.returnUri
+        settings.returnUri,
+        verifierDid
       );
     } catch (error) {
       // Includes a return route missing from Bhutan NDI Studio's allowlist: a set-up error, not the person's.
