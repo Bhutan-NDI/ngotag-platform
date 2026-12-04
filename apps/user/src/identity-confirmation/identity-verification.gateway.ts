@@ -24,7 +24,8 @@ export class NatsIdentityVerificationGateway implements IdentityVerificationGate
     verifierOrgId: string,
     presentationDefinition: object,
     expiresInSeconds: number,
-    redirectUri: string
+    redirectUri: string,
+    verifierDid: string
   ): Promise<SentProofRequest> {
     // The redirect flow: the verification service creates the response_code session and the NDI Hosted
     // Verification page (HVP-SD §5.2), checking redirectUri against the organisation's allowlist.
@@ -40,6 +41,8 @@ export class NatsIdentityVerificationGateway implements IdentityVerificationGate
           type: 'presentationExchange',
           presentationDefinition,
           comment: 'Confirm your identity',
+          // The NDI app takes goal_code as the verifier's public DID and checks it in the Trust Registry.
+          goalCode: verifierDid,
           redirectUri,
           expiresInSeconds
         },
