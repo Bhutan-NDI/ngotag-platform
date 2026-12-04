@@ -764,13 +764,6 @@ export class OrganizationRepository {
     });
   }
 
-  /** The invitee's identity provider refused the roles, so nothing was accepted; the attempt is still recorded. */
-  async recordOrgInvitationAcceptFailed(invitation: org_invitations, userId: string, errorName: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await append(tx, memberInvitationAuditEntry('ACCEPT_FAILED', invitation, userId, { error: errorName }));
-    });
-  }
-
   async getOrganizations(
     queryObject: object,
     filterOptions: object,

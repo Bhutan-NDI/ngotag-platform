@@ -1284,6 +1284,7 @@ export class OrganizationService {
     });
 
     // Keycloak first: the invitation, roles and audit record are saved only once it has the roles.
+    let keycloakRolesGranted = false;
     try {
       await this.clientRegistrationService.createUserClientRole(
         idpId,
@@ -1291,15 +1292,21 @@ export class OrganizationService {
         keycloakUserId,
         rolesPayload.map((role) => ({ id: role.idpRoleId, name: role.name }))
       );
+      keycloakRolesGranted = true;
+      await this.organizationRepository.acceptOrgInvitation(
+        invitation,
+        userId,
+        rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId }))
+      );
     } catch (error) {
-      await this.organizationRepository.recordOrgInvitationAcceptFailed(invitation, userId, errorName(error));
+      // Failed attempts are logged, not audited; keycloakRolesGranted=true marks Keycloak roles left to clean up.
+      this.logger.error(
+        `Accepting org invitation failed: invitationId=${invitation.id} userId=${userId} error=${errorName(
+          error
+        )} keycloakRolesGranted=${keycloakRolesGranted}`
+      );
       throw error;
     }
-    await this.organizationRepository.acceptOrgInvitation(
-      invitation,
-      userId,
-      rolesPayload.map(({ roleId, idpRoleId }) => ({ roleId, idpRoleId }))
-    );
   }
 
   /**

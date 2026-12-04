@@ -1,6 +1,6 @@
 import { AuditDetail, AuditEntry } from '@credebl/audit-chain';
 
-export type MemberInvitationAction = 'SENT' | 'ACCEPTED' | 'REJECTED' | 'REVOKED' | 'ACCEPT_FAILED';
+export type MemberInvitationAction = 'SENT' | 'ACCEPTED' | 'REJECTED' | 'REVOKED';
 
 /** Organisation member invitations go on the inviting organisation's own audit chain. */
 export function memberInvitationAuditEntry(
