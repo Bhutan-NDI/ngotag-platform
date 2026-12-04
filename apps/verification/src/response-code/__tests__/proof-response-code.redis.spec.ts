@@ -1,8 +1,15 @@
-// Runs against a real Redis only when REDIS_TEST_HOST is set (e.g. REDIS_TEST_HOST=localhost);
-// uses REDIS_TEST_DB (default 15) and deletes only the keys it creates.
-import Redis from 'ioredis';
+// Runs against a real Redis only when REDIS_TEST_HOST is set (e.g. REDIS_TEST_HOST=localhost). Uses database 0, the
+// only one a cluster or ElastiCache Serverless has, and deletes only the keys it creates (each test uses new random
+// ids). REDIS_TEST_CLUSTER, REDIS_TEST_TLS, REDIS_TEST_USERNAME and REDIS_TEST_PASSWORD work like the REDIS_* settings,
+// so the same tests run against a cluster: REDIS_TEST_HOST=localhost REDIS_TEST_PORT=7000 REDIS_TEST_CLUSTER=true
+import { RedisClient, createRedisClient, readRedisSettings } from '@credebl/common/redis-connection';
+import { Cluster } from 'ioredis';
 import { randomUUID } from 'crypto';
-import { DEFAULT_RESULT_TTL_SECONDS, ProofResponseCodeService } from '../proof-response-code.service';
+import {
+  DEFAULT_RESULT_TTL_SECONDS,
+  ProofResponseCodeService,
+  VERIFICATION_KEY_PREFIX
+} from '../proof-response-code.service';
 import { ResponseCodeStatus } from '../response-code.interface';
 
 const describeWithRedis = process.env.REDIS_TEST_HOST ? describe : describe.skip;
@@ -10,12 +17,46 @@ const COMPLETED = { state: 'done', presentationId: 'pres-1' };
 const FAILED = { state: 'abandoned' };
 
 describeWithRedis('ProofResponseCodeService against Redis', () => {
-  let client: Redis;
+  let client: RedisClient;
+  let settings: ReturnType<typeof readRedisSettings>;
   let service: ProofResponseCodeService;
   const createdKeys: string[] = [];
 
-  const tokenKey = (token: string): string => `verification:response-code:${token}`;
-  const indexKey = (threadId: string): string => `verification:idx:thread:${threadId}`;
+  const tokenKey = (token: string): string => `verification:{rc}:response-code:${token}`;
+  const indexKey = (threadId: string): string => `verification:{rc}:idx:thread:${threadId}`;
+  const hostedKeys = (hostedId: string, threadId: string, outOfBandId: string, scanToken: string): string[] => [
+    `${VERIFICATION_KEY_PREFIX}hosted:${hostedId}`,
+    `${VERIFICATION_KEY_PREFIX}idx:hosted-thread:${threadId}`,
+    `${VERIFICATION_KEY_PREFIX}idx:hosted-oob:${outOfBandId}`,
+    `${VERIFICATION_KEY_PREFIX}hosted-scan:${scanToken}`,
+    `${VERIFICATION_KEY_PREFIX}hosted-scanned:${hostedId}`,
+    `${VERIFICATION_KEY_PREFIX}rate:hosted:${hostedId}`
+  ];
+
+  async function newHostedSession(
+    ttlSeconds = 600
+  ): Promise<{ hostedId: string; threadId: string; outOfBandId: string; scanToken: string }> {
+    const threadId = `test-${randomUUID()}`;
+    const outOfBandId = `oob-${randomUUID()}`;
+    const scanToken = randomUUID().replace(/-/g, '');
+    const ttlMs = ttlSeconds * 1000;
+    const hostedId = await service.createHostedSession(
+      {
+        orgId: 'org-1',
+        threadId,
+        outOfBandId,
+        proofRequestURL: 'https://short.example/abc',
+        returnUrl: 'https://rp.example.com/return',
+        redirectUri: 'https://rp.example.com/return',
+        returnHost: 'rp.example.com',
+        expiresAt: new Date(Date.now() + ttlMs).toISOString()
+      },
+      ttlSeconds,
+      scanToken
+    );
+    createdKeys.push(...hostedKeys(hostedId, threadId, outOfBandId, scanToken));
+    return { hostedId, threadId, outOfBandId, scanToken };
+  }
 
   async function newSession(): Promise<{ token: string; threadId: string }> {
     const threadId = `test-${randomUUID()}`;
@@ -41,21 +82,27 @@ describeWithRedis('ProofResponseCodeService against Redis', () => {
   }
 
   beforeAll(async () => {
-    client = new Redis({
-      host: process.env.REDIS_TEST_HOST,
-      port: Number(process.env.REDIS_TEST_PORT || 6379),
-      password: process.env.REDIS_TEST_PASSWORD || undefined,
-      db: Number(process.env.REDIS_TEST_DB || 15),
-      enableOfflineQueue: false,
-      maxRetriesPerRequest: 1,
-      lazyConnect: true
+    settings = readRedisSettings({
+      REDIS_HOST: process.env.REDIS_TEST_HOST,
+      REDIS_PORT: process.env.REDIS_TEST_PORT,
+      REDIS_CLUSTER: process.env.REDIS_TEST_CLUSTER,
+      REDIS_TLS: process.env.REDIS_TEST_TLS,
+      REDIS_USERNAME: process.env.REDIS_TEST_USERNAME,
+      REDIS_PASSWORD: process.env.REDIS_TEST_PASSWORD
     });
+    client = createRedisClient(
+      {
+        redis: { enableOfflineQueue: false, maxRetriesPerRequest: 1, lazyConnect: true },
+        cluster: { enableOfflineQueue: false, lazyConnect: true }
+      },
+      settings
+    );
     await client.connect();
   });
 
   beforeEach(() => {
     service = new ProofResponseCodeService();
-    (service as unknown as { client: Redis }).client = client;
+    (service as unknown as { client: RedisClient }).client = client;
   });
 
   afterAll(async () => {
@@ -114,7 +161,7 @@ describeWithRedis('ProofResponseCodeService against Redis', () => {
     await replicaClient.connect();
     try {
       const replica = new ProofResponseCodeService();
-      (replica as unknown as { client: Redis }).client = replicaClient;
+      (replica as unknown as { client: RedisClient }).client = replicaClient;
       const { token, threadId } = await newSession();
 
       await replica.markTerminalByThreadId(threadId, ResponseCodeStatus.COMPLETED, COMPLETED);
@@ -132,6 +179,9 @@ describeWithRedis('ProofResponseCodeService against Redis', () => {
 
   it('fails while disconnected and serves the same state after reconnecting', async () => {
     const { token } = await newSession();
+    // A cluster client's node connections end a little after the client itself does. Reconnecting before they have
+    // ended lets their late `end` events drop the new connections to the same nodes (ioredis), so wait for them.
+    const nodeConnections = client instanceof Cluster ? client.nodes('all') : [];
 
     client.disconnect();
     await expect(service.getSession(token)).rejects.toThrow();
@@ -142,8 +192,53 @@ describeWithRedis('ProofResponseCodeService against Redis', () => {
     if ('end' !== client.status) {
       await new Promise((resolve) => client.once('end', resolve));
     }
+    await Promise.all(
+      nodeConnections.map((node) =>
+        'end' === node.status ? undefined : new Promise((resolve) => node.once('end', resolve))
+      )
+    );
     await client.connect();
     expect(await service.getSession(token)).toMatchObject({ status: ResponseCodeStatus.PENDING });
     await expect(newSession()).resolves.toBeDefined();
+  });
+
+  it('runs every hosted-page flow: create, scan link, scanned flag, outcome and status-read limit', async () => {
+    const { hostedId, threadId, outOfBandId, scanToken } = await newHostedSession();
+
+    expect(await service.resolveHostedScan(scanToken)).toBe(hostedId);
+    expect(await service.markHostedScanned(outOfBandId, 'org-1')).toBe(true);
+    expect(await service.isHostedScanned(hostedId)).toBe(true);
+    await service.recordHostedOutcome(threadId, ResponseCodeStatus.COMPLETED);
+    expect(await service.getHostedSession(hostedId)).toMatchObject({ outcome: ResponseCodeStatus.COMPLETED });
+    expect(await service.countHostedStatusRead(hostedId)).toBe(1);
+    expect(await service.countHostedStatusRead(hostedId)).toBe(2);
+  });
+
+  it('lets the sessions expire', async () => {
+    const { token, threadId } = await newSession();
+    const { hostedId, scanToken } = await newHostedSession(1);
+    await client.pexpire(tokenKey(token), 100);
+    await client.pexpire(indexKey(threadId), 100);
+
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+
+    expect(await service.getSession(token)).toBeNull();
+    expect(await service.responseCodeRemainingMs(token)).toBe(0);
+    await service.markTerminalByThreadId(threadId, ResponseCodeStatus.COMPLETED, COMPLETED);
+    expect(await client.exists(tokenKey(token))).toBe(0);
+    expect(await service.getHostedSession(hostedId)).toBeNull();
+    expect(await service.resolveHostedScan(scanToken)).toBeNull();
+  });
+
+  it('in cluster mode, keeps every key in the one slot of the {rc} hash tag', async () => {
+    if (!settings.cluster) {
+      return;
+    }
+    const { token, threadId } = await newSession();
+    const { hostedId, outOfBandId, scanToken } = await newHostedSession();
+    const keys = [tokenKey(token), indexKey(threadId), ...hostedKeys(hostedId, threadId, outOfBandId, scanToken)];
+    const slots = await Promise.all(keys.map((key) => client.call('CLUSTER', 'KEYSLOT', key)));
+    expect(new Set(slots).size).toBe(1);
+    expect(slots[0]).toBe(await client.call('CLUSTER', 'KEYSLOT', '{rc}'));
   });
 });

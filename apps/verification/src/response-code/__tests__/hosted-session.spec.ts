@@ -90,8 +90,8 @@ describe('hosted verification session', () => {
       expect(result.hostedPageUrl).toMatch(/^https:\/\/id\.bhutanndi\.com\/v\/[A-Za-z0-9_-]{43}$/);
       const hostedId = hostedIdOf(result);
       const ttl = 900 + REQUEST_DEADLINE_GRACE_SECONDS;
-      expect(redis.ttls.get(`verification:hosted:${hostedId}`)).toBe(ttl + REQUEST_DEADLINE_GRACE_SECONDS);
-      expect(redis.ttls.get(`verification:response-code:${codeOf(result.returnUrl)}`)).toBe(ttl);
+      expect(redis.ttls.get(`verification:{rc}:hosted:${hostedId}`)).toBe(ttl + REQUEST_DEADLINE_GRACE_SECONDS);
+      expect(redis.ttls.get(`verification:{rc}:response-code:${codeOf(result.returnUrl)}`)).toBe(ttl);
     });
 
     it('does not create a hosted page without a redirectUri', async () => {
@@ -241,7 +241,7 @@ describe('hosted verification session', () => {
       expect(await service.getHostedStatus(hostedId)).not.toHaveProperty('returnUrlExpiresAt');
 
       await webhook(service, { state: 'done', isVerified: true, presentationId: 'pres-1' });
-      const codeKey = `verification:response-code:${codeOf(result.returnUrl)}`;
+      const codeKey = `verification:{rc}:response-code:${codeOf(result.returnUrl)}`;
       redis.ttls.set(codeKey, 42);
       const now = Date.now();
       jest.spyOn(Date, 'now').mockReturnValue(now);
@@ -265,7 +265,7 @@ describe('hosted verification session', () => {
         await service.getHostedStatus(hostedId);
       }
       expect(rpcStatus(await service.getHostedStatus(hostedId).catch((error) => error))).toBe(429);
-      expect(redis.ttls.get(`verification:rate:hosted:${hostedId}`)).toBe(60);
+      expect(redis.ttls.get(`verification:{rc}:rate:hosted:${hostedId}`)).toBe(60);
     });
   });
 
@@ -277,11 +277,11 @@ describe('hosted verification session', () => {
         .proofResponseCodeService;
       const session = await responseCodes.getHostedSession(hostedId);
       jest.spyOn(responseCodes, 'getHostedSession').mockResolvedValue(session);
-      redis.store.delete(`verification:hosted:${hostedId}`);
+      redis.store.delete(`verification:{rc}:hosted:${hostedId}`);
 
       await responseCodes.recordHostedOutcome(THREAD_ID, ResponseCodeStatus.COMPLETED);
 
-      expect(redis.store.has(`verification:hosted:${hostedId}`)).toBe(false);
+      expect(redis.store.has(`verification:{rc}:hosted:${hostedId}`)).toBe(false);
     });
 
     it('sets the read counter and its window together, and keeps the window on later reads', async () => {
@@ -289,7 +289,7 @@ describe('hosted verification session', () => {
       const hostedId = hostedIdOf(await sendOob(service, { redirectUri: REDIRECT_URI }));
       const responseCodes = (service as unknown as { proofResponseCodeService: ProofResponseCodeService })
         .proofResponseCodeService;
-      const key = `verification:rate:hosted:${hostedId}`;
+      const key = `verification:{rc}:rate:hosted:${hostedId}`;
 
       expect(await responseCodes.countHostedStatusRead(hostedId)).toBe(1);
       expect(redis.ttls.get(key)).toBe(60);

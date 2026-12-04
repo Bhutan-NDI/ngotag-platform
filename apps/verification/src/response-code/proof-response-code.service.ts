@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomBytes } from 'crypto';
-import Redis, { ChainableCommander } from 'ioredis';
+import { ChainableCommander } from 'ioredis';
+import { RedisClient, createRedisClient } from '@credebl/common/redis-connection';
 import {
   IHostedSession,
   IResponseCodeResult,
@@ -9,14 +10,19 @@ import {
   TerminalResponseCodeStatus
 } from './response-code.interface';
 
-const KEY_PREFIX = 'verification:response-code:';
-const THREAD_INDEX_PREFIX = 'verification:idx:thread:';
-const HOSTED_PREFIX = 'verification:hosted:';
-const HOSTED_THREAD_INDEX_PREFIX = 'verification:idx:hosted-thread:';
-const HOSTED_OOB_INDEX_PREFIX = 'verification:idx:hosted-oob:';
-const HOSTED_SCANNED_PREFIX = 'verification:hosted-scanned:';
-const HOSTED_SCAN_PREFIX = 'verification:hosted-scan:';
-const HOSTED_RATE_PREFIX = 'verification:rate:hosted:';
+/**
+ * Every key shares the `{rc}` hash tag, so in cluster mode (ElastiCache Serverless) they all live in one slot: the
+ * MULTI blocks and the Lua script below touch several keys at once, and a cluster refuses those across slots.
+ */
+export const VERIFICATION_KEY_PREFIX = 'verification:{rc}:';
+const KEY_PREFIX = `${VERIFICATION_KEY_PREFIX}response-code:`;
+const THREAD_INDEX_PREFIX = `${VERIFICATION_KEY_PREFIX}idx:thread:`;
+const HOSTED_PREFIX = `${VERIFICATION_KEY_PREFIX}hosted:`;
+const HOSTED_THREAD_INDEX_PREFIX = `${VERIFICATION_KEY_PREFIX}idx:hosted-thread:`;
+const HOSTED_OOB_INDEX_PREFIX = `${VERIFICATION_KEY_PREFIX}idx:hosted-oob:`;
+const HOSTED_SCANNED_PREFIX = `${VERIFICATION_KEY_PREFIX}hosted-scanned:`;
+const HOSTED_SCAN_PREFIX = `${VERIFICATION_KEY_PREFIX}hosted-scan:`;
+const HOSTED_RATE_PREFIX = `${VERIFICATION_KEY_PREFIX}rate:hosted:`;
 /** Window of the per-hostedId read limit on the status endpoint (DL-008). */
 export const HOSTED_RATE_WINDOW_SECONDS = 60;
 
@@ -57,7 +63,7 @@ export function resolveTtlSeconds(value: string | undefined, fallback: number): 
 @Injectable()
 export class ProofResponseCodeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger('ProofResponseCodeService');
-  private client?: Redis;
+  private client?: RedisClient;
   private readonly pendingTtlSeconds = this.ttlFromEnv(
     'PROOF_RESPONSE_CODE_PENDING_TTL_SECONDS',
     DEFAULT_PENDING_TTL_SECONDS
@@ -69,14 +75,12 @@ export class ProofResponseCodeService implements OnModuleInit, OnModuleDestroy {
   );
 
   onModuleInit(): void {
-    this.client = new Redis({
-      host: process.env.REDIS_HOST,
-      port: Number(process.env.REDIS_PORT),
-      password: process.env.REDIS_PASSWORD || undefined,
-      maxRetriesPerRequest: 1,
-      // Fail commands immediately while disconnected instead of queueing them.
-      enableOfflineQueue: false,
-      retryStrategy: (times: number) => Math.min(times * 200, 2000)
+    const retryStrategy = (times: number): number => Math.min(times * 200, 2000);
+    // Fail commands immediately while disconnected instead of queueing them. In cluster mode the cluster client's own
+    // offline queue and retry strategy apply (ioredis overrides them on each node), so they are set there too.
+    this.client = createRedisClient({
+      redis: { maxRetriesPerRequest: 1, enableOfflineQueue: false, retryStrategy },
+      cluster: { enableOfflineQueue: false, clusterRetryStrategy: retryStrategy }
     });
     this.client.on('ready', () => this.logger.log('Redis connection ready for response_code sessions'));
     this.client.on('error', (err: Error) => this.logger.warn(`Redis connection error: ${err?.message}`));
@@ -299,7 +303,7 @@ export class ProofResponseCodeService implements OnModuleInit, OnModuleDestroy {
     return ttl;
   }
 
-  private redis(): Redis {
+  private redis(): RedisClient {
     if (!this.client) {
       throw new Error('Redis client is not initialised');
     }
