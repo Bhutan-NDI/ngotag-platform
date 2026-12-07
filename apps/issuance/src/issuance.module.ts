@@ -1,3 +1,4 @@
+import { BULK_ISSUANCE_JOB_OPTIONS } from './bulk-issuance-job-options';
 import { CommonModule } from '@credebl/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { Logger, Module } from '@nestjs/common';
@@ -9,7 +10,7 @@ import { IssuanceService } from './issuance.service';
 import { getNatsOptions } from '@credebl/common/nats.config';
 import { OutOfBandIssuance } from '../templates/out-of-band-issuance.template';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
-import { BullModule } from '@nestjs/bull';
+import { BullModule, BullRootModuleOptions } from '@nestjs/bull';
 import { CacheModule } from '@nestjs/cache-manager';
 import { IssuanceWorkCoordinator } from './issuance-work.coordinator';
 import { BulkIssuanceProcessor } from './issuance.processor';
@@ -21,6 +22,8 @@ import { ConfigModule as PlatformConfig } from '@credebl/config/config.module';
 import { ContextInterceptorModule } from '@credebl/context/contextInterceptorModule';
 import { GlobalConfigModule } from '@credebl/config/global-config.module';
 import { NATSClient } from '@credebl/common/NATSClient';
+import { BULK_ISSUANCE_PREFIX, BullClientType, IssuanceRedis, IssuanceRedisModule } from './issuance-redis';
+import { RedisClient } from '@credebl/common/redis-connection';
 
 @Module({
   imports: [
@@ -43,15 +46,18 @@ import { NATSClient } from '@credebl/common/NATSClient';
     PlatformConfig,
     ContextInterceptorModule,
     CacheModule.register(),
-    BullModule.forRoot({
-      redis: {
-        host: process.env.REDIS_HOST,
-        port: parseInt(process.env.REDIS_PORT)
-      }
+    IssuanceRedisModule,
+    BullModule.forRootAsync({
+      imports: [IssuanceRedisModule],
+      inject: [IssuanceRedis],
+      useFactory: (redis: IssuanceRedis): BullRootModuleOptions => ({
+        createClient: (type: BullClientType): RedisClient => redis.forBull(type)
+      })
     }),
     BullModule.registerQueue({
       name: 'bulk-issuance',
-      defaultJobOptions: { attempts: 1 },
+      prefix: BULK_ISSUANCE_PREFIX,
+      defaultJobOptions: BULK_ISSUANCE_JOB_OPTIONS,
       settings: { maxStalledCount: 0 }
     })
   ],

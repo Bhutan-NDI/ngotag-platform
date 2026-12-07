@@ -26,9 +26,9 @@ describe('ProofResponseCodeService', () => {
     const token = await service.createSession('org-1', 'thread-1', REDIRECT_URI);
 
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(redis.store.get('verification:idx:thread:thread-1')).toBe(token);
-    expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(DEFAULT_PENDING_TTL_SECONDS);
-    expect(redis.ttls.get('verification:idx:thread:thread-1')).toBe(DEFAULT_PENDING_TTL_SECONDS);
+    expect(redis.store.get('verification:{rc}:idx:thread:thread-1')).toBe(token);
+    expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(DEFAULT_PENDING_TTL_SECONDS);
+    expect(redis.ttls.get('verification:{rc}:idx:thread:thread-1')).toBe(DEFAULT_PENDING_TTL_SECONDS);
     expect(await service.getSession(token)).toMatchObject({
       orgId: 'org-1',
       threadId: 'thread-1',
@@ -43,8 +43,8 @@ describe('ProofResponseCodeService', () => {
     await service.markTerminalByThreadId('thread-1', ResponseCodeStatus.COMPLETED, COMPLETED);
 
     expect(await service.getSession(token)).toMatchObject({ status: ResponseCodeStatus.COMPLETED, result: COMPLETED });
-    expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(DEFAULT_RESULT_TTL_SECONDS);
-    expect(redis.ttls.get('verification:idx:thread:thread-1')).toBe(DEFAULT_RESULT_TTL_SECONDS);
+    expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(DEFAULT_RESULT_TTL_SECONDS);
+    expect(redis.ttls.get('verification:{rc}:idx:thread:thread-1')).toBe(DEFAULT_RESULT_TTL_SECONDS);
   });
 
   it('is a no-op for a proof that has no session', async () => {
@@ -59,12 +59,12 @@ describe('ProofResponseCodeService', () => {
     const { service, redis } = makeService();
     const token = await service.createSession('org-1', 'thread-1', REDIRECT_URI);
     await service.markTerminalByThreadId('thread-1', ResponseCodeStatus.COMPLETED, COMPLETED);
-    redis.ttls.set(`verification:response-code:${token}`, 5);
+    redis.ttls.set(`verification:{rc}:response-code:${token}`, 5);
 
     await service.markTerminalByThreadId('thread-1', ResponseCodeStatus.FAILED, FAILED);
 
     expect(await service.getSession(token)).toMatchObject({ status: ResponseCodeStatus.COMPLETED, result: COMPLETED });
-    expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(5);
+    expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(5);
   });
 
   it('does not resurrect a session consumed between the webhook read and its write', async () => {
@@ -183,7 +183,7 @@ describe('ProofResponseCodeService', () => {
 
       const token = await service.createSession('org-1', 'thread-1', REDIRECT_URI);
 
-      expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(900);
+      expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(900);
     });
 
     it('uses PROOF_RESPONSE_CODE_RESULT_TTL_SECONDS for the post-result window', async () => {
@@ -193,8 +193,8 @@ describe('ProofResponseCodeService', () => {
 
       await service.markTerminalByThreadId('thread-1', ResponseCodeStatus.COMPLETED, COMPLETED);
 
-      expect(redis.ttls.get(`verification:response-code:${token}`)).toBe(180);
-      expect(redis.ttls.get('verification:idx:thread:thread-1')).toBe(180);
+      expect(redis.ttls.get(`verification:{rc}:response-code:${token}`)).toBe(180);
+      expect(redis.ttls.get('verification:{rc}:idx:thread:thread-1')).toBe(180);
     });
   });
 });

@@ -11,9 +11,6 @@ import { firstValueFrom } from 'rxjs';
 import { IssuanceService } from './issuance.service';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn(() => ({ emit: jest.fn() })) }));
-jest.mock('cache-manager-ioredis-yet', () => ({
-  redisStore: jest.fn(async () => ({ del: jest.fn().mockResolvedValue(undefined) }))
-}));
 
 const FROZEN = {
   message: 'ORG_AGENT_MIGRATING: the organization agent is being migrated and is temporarily unavailable',
@@ -59,7 +56,8 @@ const fixture = (): { service: IssuanceService; send: jest.Mock } => {
     {} as never,
     { send } as never,
     {} as never,
-    coordinator as never
+    coordinator as never,
+    { del: jest.fn().mockResolvedValue(undefined) } as never
   );
   return { service, send };
 };

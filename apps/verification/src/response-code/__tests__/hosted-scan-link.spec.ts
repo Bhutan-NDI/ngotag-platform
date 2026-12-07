@@ -140,7 +140,8 @@ describe('hosted page: scan link', () => {
 
     expect(await service.getHostedStatus(hostedIdOf(result))).toEqual({
       status: 'completed',
-      returnUrl: result.returnUrl
+      returnUrl: result.returnUrl,
+      returnUrlExpiresAt: expect.any(String)
     });
   });
 

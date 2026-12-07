@@ -12,9 +12,6 @@ import { FileUploadStatus } from 'apps/api-gateway/src/enum';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn(() => ({ emit: jest.fn() })) }));
-jest.mock('cache-manager-ioredis-yet', () => ({
-  redisStore: jest.fn(async () => ({ del: jest.fn().mockResolvedValue(undefined) }))
-}));
 
 const payload = {
   id: 'row',
@@ -79,7 +76,8 @@ function fixture(): {
     {} as never,
     {} as never,
     emailService as never,
-    coordinator as never
+    coordinator as never,
+    { del: jest.fn().mockResolvedValue(undefined) } as never
   );
   return { service, repository, coordinator, emailData, emailService };
 }
@@ -327,7 +325,7 @@ integration('multi-recipient service requests with real Redis admission', () => 
   let prefix: string;
   beforeEach(async () => {
     process.env.DEEPLINK_DOMAIN = 'synthetic://';
-    prefix = `issuance-recipients-${randomUUID()}`;
+    prefix = `{issuance-recipients-${randomUUID()}}`;
     queue = new Queue('bulk-issuance', { redis: localRedis(), prefix });
     await queue.isReady();
     worker = new IssuanceWorkCoordinator(queue);

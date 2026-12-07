@@ -142,14 +142,14 @@ describe('hosted page: scanned (DL-016)', () => {
       .proofResponseCodeService;
     const read = jest.spyOn(responseCodes, 'getHostedSession');
     read.mockImplementationOnce(async (id) => {
-      const session = JSON.parse(redis.store.get(`verification:hosted:${id}`));
-      redis.store.delete(`verification:hosted:${id}`);
+      const session = JSON.parse(redis.store.get(`verification:{rc}:hosted:${id}`));
+      redis.store.delete(`verification:{rc}:hosted:${id}`);
       return session;
     });
 
     expect(await responseCodes.markHostedScanned(OOB_ID, ORG_ID)).toBe(false);
-    expect(redis.store.has(`verification:hosted:${hostedId}`)).toBe(false);
-    expect(redis.store.has(`verification:hosted-scanned:${hostedId}`)).toBe(false);
+    expect(redis.store.has(`verification:{rc}:hosted:${hostedId}`)).toBe(false);
+    expect(redis.store.has(`verification:{rc}:hosted-scanned:${hostedId}`)).toBe(false);
   });
 
   it('keeps an outcome recorded while the scan is being marked, and expires the flag with the session', async () => {
@@ -161,7 +161,7 @@ describe('hosted page: scanned (DL-016)', () => {
     const read = jest.spyOn(responseCodes, 'getHostedSession');
     // The proof ends after markHostedScanned has read the session but before it writes.
     read.mockImplementationOnce(async (id) => {
-      const session = JSON.parse(redis.store.get(`verification:hosted:${id}`));
+      const session = JSON.parse(redis.store.get(`verification:{rc}:hosted:${id}`));
       await service.webhookProofPresentation({
         orgId: ORG_ID,
         proofPresentationPayload: { threadId: THREAD_ID, state: 'done', isVerified: true } as never
@@ -174,8 +174,8 @@ describe('hosted page: scanned (DL-016)', () => {
     await service.getProofCallbackResult(new URL(returnUrl).searchParams.get('response_code'));
 
     expect(await service.getHostedStatus(hostedId)).toEqual({ status: 'completed' });
-    expect(redis.ttls.get(`verification:hosted-scanned:${hostedId}`)).toBe(
-      redis.ttls.get(`verification:hosted:${hostedId}`)
+    expect(redis.ttls.get(`verification:{rc}:hosted-scanned:${hostedId}`)).toBe(
+      redis.ttls.get(`verification:{rc}:hosted:${hostedId}`)
     );
   });
 
