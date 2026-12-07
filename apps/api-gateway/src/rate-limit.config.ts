@@ -20,6 +20,9 @@ function setting(env: Env, name: string): string | undefined {
  * Defaults to 1, one load balancer, as in every current deployment. Revisit it if another proxy (CloudFront, a WAF)
  * is put in front: too low keys on that proxy's address again; too high lets clients choose their own limiter key.
  * Set 0 when clients connect directly.
+ *
+ * The load balancer must stay IPv4-only: nestjs-rate-limiter 3.1.0 takes the key from an IPv4 match of request.ip, so
+ * every IPv6 client would get the same undefined key and share one limit.
  */
 export function trustedProxyHops(env: Env = process.env): number {
   const raw = setting(env, TRUST_PROXY_HOPS_ENV);
