@@ -66,7 +66,7 @@ describe('Confirm your identity: settings', () => {
 });
 
 describe('Confirm your identity: the proof request', () => {
-  it('asks for the CID and name only, from the configured schema and issuers', () => {
+  it('asks for the CID only, from the configured schema and issuers', () => {
     const definition = identityPresentationDefinition(
       { ...settings, issuerDids: [ISSUER, 'did:ethr:a.b'] },
       'request-1'
@@ -80,7 +80,7 @@ describe('Confirm your identity: the proof request', () => {
       filter?: { pattern: string };
     }[];
     const subject = (attribute: string): string => `$.credentialSubject['${attribute}']`;
-    expect(attributes.path).toEqual([subject('ID Number'), subject('Full Name')]);
+    expect(attributes.path).toEqual([subject('ID Number')]);
     const pattern = new RegExp(issuer.filter.pattern);
     expect(pattern.test(ISSUER)).toBe(true);
     expect(pattern.test('did:ethr:aXb')).toBe(false);
