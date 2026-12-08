@@ -29,7 +29,10 @@ export enum IdentityAnchorErrorCode {
   KEY_UNAVAILABLE = 'IDENTITY_SERVICE_UNAVAILABLE'
 }
 
-/** Attributes revealed by the NDI-wallet proof: CID and name only (ADR-001 Decision 3). */
+/**
+ * What the platform keeps from the NDI-wallet proof: the CID and the name (ADR-001 Decision 3).
+ * The request asks for the CID only; the name is read from the same Foundational ID.
+ */
 export interface VerifiedIdentityAttributes {
   cid: unknown;
   name: unknown;
