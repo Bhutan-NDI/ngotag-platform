@@ -66,7 +66,7 @@ describe('Confirm your identity: settings', () => {
 });
 
 describe('Confirm your identity: the proof request', () => {
-  it('asks for the CID only, from the configured schema and issuers', () => {
+  it('asks for the CID and name as separate fields, from the configured schema and issuers', () => {
     const definition = identityPresentationDefinition(
       { ...settings, issuerDids: [ISSUER, 'did:ethr:a.b'] },
       'request-1'
@@ -75,12 +75,15 @@ describe('Confirm your identity: the proof request', () => {
     expect(definition.id).toBe('request-1');
     expect(definition.input_descriptors).toHaveLength(1);
     expect(definition.input_descriptors[0].schema).toEqual([{ uri: SCHEMA }]);
-    const [attributes, issuer] = definition.input_descriptors[0].constraints.fields as {
+    const [cid, name, issuer, ...others] = definition.input_descriptors[0].constraints.fields as {
       path: string[];
       filter?: { pattern: string };
     }[];
     const subject = (attribute: string): string => `$.credentialSubject['${attribute}']`;
-    expect(attributes.path).toEqual([subject('ID Number')]);
+    // Separate fields, so the credential must hold both: paths in one field are alternatives.
+    expect(cid).toEqual({ path: [subject('ID Number')] });
+    expect(name).toEqual({ path: [subject('Full Name')] });
+    expect(others).toEqual([]);
     const pattern = new RegExp(issuer.filter.pattern);
     expect(pattern.test(ISSUER)).toBe(true);
     expect(pattern.test('did:ethr:aXb')).toBe(false);

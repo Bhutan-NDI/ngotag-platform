@@ -59,9 +59,8 @@ const subjectPath = (attribute: string): string => `$.credentialSubject['${attri
 
 /**
  * The presentation definition: one Foundational ID, from the configured schema and issuers, asking for the
- * CID only. The name is still read from the credential (`readIdentityFromProof`), because the wallet sends
- * the whole credential, as it does for the ID Type. The attribute path follows the platform's convention
- * (in the first field), so the platform's own proof screens can still read it.
+ * CID and name only (ADR-001 Decisions 1 and 3). Each attribute is its own field, so the credential must
+ * hold both: paths listed in one field are alternatives, and any one of them satisfies it.
  */
 export function identityPresentationDefinition(settings: IdentityProofSettings, requestId: string): object {
   return {
@@ -78,6 +77,7 @@ export function identityPresentationDefinition(settings: IdentityProofSettings, 
         constraints: {
           fields: [
             { path: [subjectPath(CID_ATTRIBUTE)] },
+            { path: [subjectPath(NAME_ATTRIBUTE)] },
             {
               path: ['$.issuer.id', '$.issuer'],
               filter: { type: 'string', pattern: `^(${settings.issuerDids.map(escapeRegExp).join('|')})$` }
