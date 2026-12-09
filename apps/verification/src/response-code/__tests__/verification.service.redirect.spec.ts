@@ -165,6 +165,23 @@ describe('VerificationService — DIDComm redirect / response_code', () => {
     expect(await service.getProofCallbackResult(responseCode)).toEqual({ status: ResponseCodeStatus.EXPIRED });
   });
 
+  it('keeps the proof record id from the webhook as the result presentationId', async () => {
+    const { service } = makeService();
+    const responseCode = responseCodeFrom(((await sendOob(service, REDIRECT_URI)) as OobResult).returnUrl);
+
+    // The agent sends the proof record as it is: its id is `id`, and there is no presentationId field.
+    await service.webhookProofPresentation({
+      orgId: ORG_ID,
+      proofPresentationPayload: { id: 'proof-record-1', threadId: THREAD_ID, state: 'done', isVerified: true } as never
+    });
+
+    expect(await service.getProofCallbackResult(responseCode)).toEqual({
+      status: ResponseCodeStatus.COMPLETED,
+      threadId: THREAD_ID,
+      result: { state: 'done', presentationId: 'proof-record-1' }
+    });
+  });
+
   it('reports an abandoned (declined) proof to the relying party as failed with reason declined (DL-020)', async () => {
     const { service } = makeService();
     const { returnUrl } = (await sendOob(service, REDIRECT_URI)) as OobResult;
