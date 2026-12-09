@@ -859,7 +859,9 @@ export class VerificationService {
   }
 
   private async updateResponseCodeSession({ proofPresentationPayload }: IProofPresentation): Promise<void> {
-    const { threadId, state, isVerified, presentationId, errorMessage } = proofPresentationPayload ?? {};
+    // The agent's webhook is its proof record, whose id is `id`; it has no `presentationId` field. The
+    // presentations row stores the same `id` as its presentationId, so both tell a caller the same record.
+    const { id: proofRecordId, threadId, state, isVerified, errorMessage } = proofPresentationPayload ?? {};
     const status = toTerminalResponseCodeStatus(state, isVerified, errorMessage);
     if (!threadId || !status) {
       return;
@@ -867,7 +869,7 @@ export class VerificationService {
     try {
       await this.proofResponseCodeService.markTerminalByThreadId(threadId, status, {
         state,
-        presentationId
+        presentationId: proofRecordId
       });
       await this.proofResponseCodeService.recordHostedOutcome(threadId, status);
     } catch (error) {

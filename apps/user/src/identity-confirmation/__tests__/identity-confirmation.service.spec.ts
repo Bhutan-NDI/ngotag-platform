@@ -5,7 +5,13 @@
  * Constructed directly with an in-memory request table, a fake verification service (with a single-use
  * response_code exchange) and a mocked anchoring service, so it runs without NATS, an agent or a database.
  */
-import { ConflictException, HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Logger,
+  ServiceUnavailableException
+} from '@nestjs/common';
 import { createHash } from 'crypto';
 import { IdentityAnchorErrorCode, IdentityAnchoringService } from '../../identity-anchor/identity-anchoring.service';
 import { IdentityProofSettings } from '../identity-proof';
@@ -519,6 +525,23 @@ describe('Confirm your identity (NDI Hosted Verification)', () => {
         new ConflictException({ code: IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED, message: 'reconfirm' })
       );
       expect((await service.complete('pema', SESSION, code(2), later(10))).status).toBe(ConfirmationStatus.FAILED);
+    });
+
+    it('logs why the identity anchor refused an answer, without the CID or the name', async () => {
+      await service.start('karma', SESSION, T0);
+      answered(1);
+      anchoring.anchorVerifiedIdentity.mockRejectedValueOnce(
+        new BadRequestException({ code: IdentityAnchorErrorCode.INVALID_PROOF, message: 'invalid' })
+      );
+
+      expect((await service.complete('karma', SESSION, code(1), later(10))).status).toBe(ConfirmationStatus.FAILED);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`refused by the identity anchor: ${IdentityAnchorErrorCode.INVALID_PROOF}`)
+      );
+      const logged = JSON.stringify(logger.warn.mock.calls);
+      for (const secret of [CID, NAME]) {
+        expect(logged).not.toContain(secret);
+      }
     });
   });
 
