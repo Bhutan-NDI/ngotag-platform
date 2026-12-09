@@ -14,6 +14,7 @@ import { BullModule, BullRootModuleOptions } from '@nestjs/bull';
 import { CacheModule } from '@nestjs/cache-manager';
 import { IssuanceWorkCoordinator } from './issuance-work.coordinator';
 import { BulkIssuanceProcessor } from './issuance.processor';
+import { BulkIssuanceDrain } from './bulk-issuance-drain';
 import { StorageModule } from '@credebl/storage';
 import { UserActivityRepository } from 'libs/user-activity/repositories';
 import { CommonConstants, MICRO_SERVICE_NAME } from '@credebl/common/common.constant';
@@ -71,6 +72,7 @@ import { RedisClient } from '@credebl/common/redis-connection';
     OutOfBandIssuance,
     EmailDto,
     BulkIssuanceProcessor,
+    BulkIssuanceDrain,
     IssuanceWorkCoordinator,
     NATSClient,
     {
