@@ -410,6 +410,8 @@ export class IdentityConfirmationService {
         IdentityAnchorErrorCode.RECONFIRMATION_REQUIRED === code ||
         IdentityAnchorErrorCode.ACCOUNT_ALREADY_CONFIRMED === code
       ) {
+        // The code only: never the CID or the name.
+        this.logger.warn(`Confirm your identity: scan ${request.id} refused by the identity anchor: ${code}`);
         return this.finish(request, ConfirmationStatus.FAILED, now);
       }
       // The key is unavailable, or something unexpected: nothing was saved and the request stays CHECKING,
