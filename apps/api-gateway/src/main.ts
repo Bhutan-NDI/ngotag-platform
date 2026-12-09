@@ -18,10 +18,13 @@ import { UpdatableValidationPipe } from '@credebl/common/custom-overrideable-val
 import * as useragent from 'express-useragent';
 import { EcosystemSwaggerFilter } from './authz/guards/ecosystem-swagger.filter';
 import { getMaxProofRequestExpiresInSeconds } from '@credebl/common/proof-request-expiry';
+import { hostedPageIpRateLimitPerSecond, trustLoadBalancer } from './rate-limit.config';
 
 dotenv.config();
-// Fail at startup, not on the first proof request, if PROOF_REQUEST_EXPIRY_MAX_SECONDS is invalid.
+// Fail at startup, not on the first request, if PROOF_REQUEST_EXPIRY_MAX_SECONDS or
+// HOSTED_PAGE_IP_RATE_LIMIT_PER_SECOND is invalid.
 getMaxProofRequestExpiresInSeconds();
+hostedPageIpRateLimitPerSecond();
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
@@ -39,6 +42,8 @@ async function bootstrap(): Promise<void> {
 
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.set('x-powered-by', false);
+  // The rate limiters key on request.ip: the client's address from X-Forwarded-For, not the load balancer's.
+  trustLoadBalancer(app);
   app.use(express.json({ limit: '100mb' }));
   app.use(express.urlencoded({ limit: '100mb', extended: true }));
   app.use(cookieParser());
