@@ -62,12 +62,21 @@ import { MarketplaceEntitlementGuard } from '../marketplace/guards/marketplace-e
 import { MarketplaceService } from '../marketplace/marketplace.service';
 import { RateLimit } from 'nestjs-rate-limiter';
 import { isMarketplaceMeteringEnabled } from '../marketplace/utils/marketplace-config.util';
+import { hostedPageIpRateLimitPerSecond } from '../rate-limit.config';
 
 /**
  * The global limit is per IP, and many citizens share one carrier or office IP; the real limit for these routes is per
- * hostedId, in the verification service (DL-008). This only replaces the global per-IP ceiling with a looser one.
+ * hostedId, in the verification service (DL-008). This only replaces the global per-IP ceiling with a looser one,
+ * HOSTED_PAGE_IP_RATE_LIMIT_PER_SECOND (default 500). It is read when the limiter is first used, not at import,
+ * because main.ts loads .env after its modules are imported.
  */
-export const HOSTED_PAGE_IP_RATE_LIMIT = { keyPrefix: 'verification-hosted', points: 500, duration: 1 };
+export const HOSTED_PAGE_IP_RATE_LIMIT = {
+  keyPrefix: 'verification-hosted',
+  duration: 1,
+  get points(): number {
+    return hostedPageIpRateLimitPerSecond();
+  }
+};
 
 /** A scan token is 32 random bytes in hex (64 characters); anything else is reported as not found. */
 function checkedScanToken(scanToken: string): string {
