@@ -30,7 +30,8 @@ await verifyChain(prisma, 'ORGANISATION', adminOrgId); // { ok: true, rows, head
   password, secret, link, url, cid or anchor, and values that look like a link, are refused. It is a guard, not a
   guarantee: never pass those values in. Text that people write (a reason, a question) can contain a link, which
   `append()` refuses and so rolls the whole transaction back: pass `detail` through `redactLinks()` first, which
-  replaces every link with `[link removed]` and leaves everything else alone.
+  replaces every link, with or without a scheme (`https://…`, `www.example.bt/a`, `example.bt/a?x=1`, `mailto:…`, an IP address or `localhost` with a path), with `[link removed]` and leaves everything else alone. A value shaped like `host.tld/path` is
+  treated as a link even if it is not one (for example a registration number `REG.NO/2024/0012`): the audit record keeps `[link removed]`, and the source row keeps the real value.
 - The database refuses UPDATE, DELETE and TRUNCATE on `audit_event` through triggers. They only hold if the role the
   app connects as is not a superuser, owns none of the table, its schema or the database, and is not a member of a
   role that does: separate `NOLOGIN` roles own them, and the app has `SELECT` and `INSERT` on the table. Otherwise it
