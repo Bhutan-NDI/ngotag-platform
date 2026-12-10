@@ -16,9 +16,13 @@ const MAX_SUBJECT_ID = 64;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTION = /^[A-Z][A-Z0-9_]*$/;
-const LINK_START = '(?<![a-z])[a-z][a-z0-9+.-]*:\\/\\/';
-const URL_SCHEME = new RegExp(LINK_START, 'i');
-const LINK = new RegExp(`${LINK_START}\\S*`, 'gi');
+const SCHEME_LINK = '(?<![a-z])[a-z][a-z0-9+.-]*:\\/\\/';
+const HOST_LINK = '(?<![a-z0-9.@-])(?:[a-z0-9-]+\\.)+[a-z][a-z0-9-]+(?::\\d+)?(?=[/?#])';
+const WWW_LINK = '(?<![a-z0-9.@-])www\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)*';
+const MAILTO_LINK = 'mailto:';
+const LINK_SOURCE = [SCHEME_LINK, HOST_LINK, WWW_LINK, MAILTO_LINK].map((part) => `(?:${part})`).join('|');
+const URL_SCHEME = new RegExp(LINK_SOURCE, 'i');
+const LINK = new RegExp(`(?:${LINK_SOURCE})\\S*`, 'gi');
 const LINK_REMOVED = '[link removed]';
 const FORBIDDEN_WORDS = new Set(['token', 'password', 'secret', 'link', 'url', 'cid', 'anchor']);
 

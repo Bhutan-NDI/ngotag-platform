@@ -79,6 +79,23 @@ describe('audit entry validation', () => {
     expect(() => normaliseEntry({ ...valid, subjectId: 'https://example.test' })).toThrow('link');
   });
 
+  it('never stores a link without a scheme, or a mailto: address', () => {
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'see www.moe.gov.bt/invite?token=abc' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'example.bt/a?token=1' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { list: ['ok', 'example.bt?token=1'] } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'write to mailto:a@b.bt' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, subjectId: 'www.example.bt' })).toThrow('link');
+  });
+
+  it('keeps ordinary text, email addresses and version numbers', () => {
+    expect(() =>
+      normaliseEntry({
+        ...valid,
+        detail: { note: 'Approved. See notes. Mail a@b.bt, v1.2.3, 3.5/5, N/A, notes.pdf, src/a.ts' }
+      })
+    ).not.toThrow();
+  });
+
   it('refuses detail that cannot be hashed the same way twice', () => {
     expect(() => normaliseEntry({ ...valid, detail: { amount: 1.5 } })).toThrow('safe integer');
     expect(() => normaliseEntry({ ...valid, detail: { when: new Date() as never } })).toThrow('JSON value');
@@ -114,6 +131,33 @@ describe('redactLinks', () => {
     expect(redactLinks('xhttps://a.test')).toBe('[link removed]');
   });
 
+  it('removes a link without a scheme, with a path, a query or a port', () => {
+    expect(redactLinks('see www.moe.gov.bt/invite?token=abc and registry.example.bt/agency/12 now')).toBe(
+      'see [link removed] and [link removed] now'
+    );
+    expect(redactLinks('example.bt/a?token=1')).toBe('[link removed]');
+    expect(redactLinks('open example.bt?token=1 or example.bt:8080/a')).toBe('open [link removed] or [link removed]');
+    expect(redactLinks('Example.BT/Accept')).toBe('[link removed]');
+  });
+
+  it('removes a www. address with no path, and a scheme-less link that follows other characters', () => {
+    expect(redactLinks('visit www.moe.gov.bt')).toBe('visit [link removed]');
+    expect(redactLinks('ref_www.x.bt/a?t=1 and (x.bt/a)')).toBe('ref_[link removed] and ([link removed]');
+    expect(redactLinks('1www.x.bt/a')).toBe('[link removed]');
+  });
+
+  it('removes a mailto: address and leaves a plain email address', () => {
+    expect(redactLinks('write to mailto:a@b.bt now')).toBe('write to [link removed] now');
+    expect(redactLinks('MAILTO:a@b.bt')).toBe('[link removed]');
+    expect(redactLinks('write to a@b.bt or john.doe@moe.gov.bt')).toBe('write to a@b.bt or john.doe@moe.gov.bt');
+  });
+
+  it('leaves ordinary text, version numbers, file names and phone numbers alone', () => {
+    const text =
+      'Approved. See notes. v1.2.3, 3.5/5, ID 12/34, and/or, N/A, notes.pdf, src/a.ts, e.g. this, +975 17 12 34 56';
+    expect(redactLinks(text)).toBe(text);
+  });
+
   it('reaches strings inside arrays and nested objects, and leaves keys and other values alone', () => {
     const detail = {
       reason: 'see http://a.test',
@@ -138,10 +182,11 @@ describe('redactLinks', () => {
       'see https://registry.example.bt/agency/12',
       'http://a.test https://b.test ftp://c.test',
       'mailto://x@y.bt, custom+scheme.v2://host/path?x=1',
+      'www.moe.gov.bt/invite?token=abc, example.bt/a?token=1 and mailto:a@b.bt',
       'no link at all'
     ];
     for (const text of texts) {
-      if (text.includes('://')) {
+      if ('no link at all' !== text) {
         expect(() => normaliseEntry({ ...valid, detail: { reason: text } })).toThrow('link');
       }
       expect(() => normaliseEntry({ ...valid, detail: redactLinks({ reason: text }) })).not.toThrow();
