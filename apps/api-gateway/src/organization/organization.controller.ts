@@ -529,7 +529,7 @@ export class OrganizationController {
    * @returns Success message
    */
   @Put('/:orgId/primary-did')
-  @Roles(OrgRoles.OWNER, OrgRoles.ADMIN, OrgRoles.ISSUER, OrgRoles.VERIFIER, OrgRoles.MEMBER)
+  @Roles(OrgRoles.OWNER, OrgRoles.ADMIN)
   @ApiOperation({ summary: 'Set primary DID', description: 'Set the primary DID for a specific organization.' })
   @ApiResponse({ status: HttpStatus.CREATED, description: 'Success', type: ApiResponseDto })
   @UseGuards(AuthGuard('jwt'), OrgRolesGuard)
