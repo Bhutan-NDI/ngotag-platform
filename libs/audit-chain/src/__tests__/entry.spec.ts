@@ -140,6 +140,29 @@ describe('redactLinks', () => {
     expect(redactLinks('Example.BT/Accept')).toBe('[link removed]');
   });
 
+  it('removes a link with userinfo, an IP address or localhost as its host', () => {
+    expect(redactLinks('a@moe.gov.bt/invite?token=abc')).toBe('a@[link removed]');
+    expect(redactLinks('user:pw@moe.gov.bt/invite?token=abc')).toBe('user:pw@[link removed]');
+    expect(redactLinks('10.0.0.12/invite?token=abc')).toBe('[link removed]');
+    expect(redactLinks('192.168.1.10:8080/invite?token=abc')).toBe('[link removed]');
+    expect(redactLinks('localhost:3000/invite?token=abc')).toBe('[link removed]');
+    expect(() => normaliseEntry({ ...valid, detail: { note: '10.0.0.12/invite?token=abc' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'localhost:3000/invite?token=abc' } })).toThrow('link');
+    expect(() => normaliseEntry({ ...valid, detail: { note: 'a@moe.gov.bt/invite?token=abc' } })).toThrow('link');
+  });
+
+  it('leaves a sentence ending in a question mark alone', () => {
+    for (const text of ['is it config.json?', 'Approved.Why?', 'a@b.bt?', 'see localhost?', 'v1.2.3.4?']) {
+      expect(redactLinks(text)).toBe(text);
+    }
+  });
+
+  it('removes a registration number or name shaped like host/path, which the invitation row keeps', () => {
+    expect(redactLinks('REG.NO/2024/0012')).toBe('[link removed]');
+    expect(redactLinks('Sr.Engineer/IT')).toBe('[link removed]');
+    expect(redactLinks('REG-2024/0012 and 12/34/2024')).toBe('REG-2024/0012 and 12/34/2024');
+  });
+
   it('removes a www. address with no path, and a scheme-less link that follows other characters', () => {
     expect(redactLinks('visit www.moe.gov.bt')).toBe('visit [link removed]');
     expect(redactLinks('ref_www.x.bt/a?t=1 and (x.bt/a)')).toBe('ref_[link removed] and ([link removed]');

@@ -17,7 +17,8 @@ const MAX_SUBJECT_ID = 64;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTION = /^[A-Z][A-Z0-9_]*$/;
 const SCHEME_LINK = '(?<![a-z])[a-z][a-z0-9+.-]*:\\/\\/';
-const HOST_LINK = '(?<![a-z0-9.@-])(?:[a-z0-9-]+\\.)+[a-z][a-z0-9-]+(?::\\d+)?(?=[/?#])';
+const HOST_LINK =
+  '(?<![a-z0-9.-])(?:(?:[a-z0-9-]+\\.)+[a-z][a-z0-9-]+|(?:\\d{1,3}\\.){3}\\d{1,3}|localhost)(?::\\d+)?(?=[/#]|\\?\\S)';
 const WWW_LINK = '(?<![a-z0-9.@-])www\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)*';
 const MAILTO_LINK = 'mailto:';
 const LINK_SOURCE = [SCHEME_LINK, HOST_LINK, WWW_LINK, MAILTO_LINK].map((part) => `(?:${part})`).join('|');
