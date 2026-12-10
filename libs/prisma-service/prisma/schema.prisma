@@ -50,6 +50,10 @@ model user {
   organisationInvitationsInfoRequested organisation_invitations[] @relation("organisation_invitations_infoRequestedBy")
   organisationInvitationsAccepted organisation_invitations[] @relation("organisation_invitations_acceptedBy")
   organisationInvitationsRevoked  organisation_invitations[] @relation("organisation_invitations_revokedBy")
+  designationsProposed            designations[] @relation("designations_createdBy")
+  designationsApproved            designations[] @relation("designations_approvedBy")
+  designationsAccepted            designations[] @relation("designations_acceptedBy")
+  designationsWithdrawn           designations[] @relation("designations_withdrawnBy")
 }
 
 model account {
@@ -192,6 +196,7 @@ model organisation {
   marketplaceUsageEvents    marketplace_usage_event[]
   billingUsageEvents        billing_usage_event[]
   registeredByInvitation    organisation_invitations[]
+  designations              designations[]
 }
 
 model org_invitations {
@@ -276,6 +281,63 @@ model organisation_invitations {
   @@index([status, approvalDeadline])
   @@index([createdBy, status])
   @@index([email, status])
+}
+
+/// The designation register — EW-FLOW5-SD §4.1. Rows are never deleted or overwritten: each is permanent
+/// control evidence, so every foreign key is ON DELETE RESTRICT. The status rules, the one-ACTIVE-per-entity-type
+/// rule and the CHECK constraints are added by hand in the migration.
+model designations {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  /// The proposer.
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  /// Null until a Kind N organisation is registered; set once.
+  orgId               String?   @db.Uuid
+  /// The statutory or executive basis relied on: free text with a reference.
+  legalBasis          String
+  /// PENDING · ACTIVE · WITHDRAWN
+  status              String    @default("PENDING")
+  approvedBy          String?   @db.Uuid
+  approvedAt          DateTime? @db.Timestamptz(6)
+  acceptedBy          String?   @db.Uuid
+  acceptedAt          DateTime? @db.Timestamptz(6)
+  /// The authority's primary DID when activated, and its method.
+  publishingDid         String?
+  didMethodAtActivation String?
+  effectiveFrom       DateTime? @db.Timestamptz(6)
+  effectiveTo         DateTime? @db.Timestamptz(6)
+  activatedAt         DateTime? @db.Timestamptz(6)
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+  /// Null when the system withdraws it, for example INVITATION_EXPIRED.
+  withdrawnBy         String?   @db.Uuid
+  reason              String?
+
+  proposer     user         @relation("designations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  approver     user?        @relation("designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  acceptor     user?        @relation("designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
+  withdrawer   user?        @relation("designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+  organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  scope        designation_scope_items[]
+
+  @@index([status])
+  @@index([orgId])
+}
+
+/// One (entity type, credential type) pair of a designation's scope. Added while the designation is PENDING;
+/// never updated or deleted (EW-FLOW5-SD D6).
+model designation_scope_items {
+  id             String   @id @default(uuid()) @db.Uuid
+  createDateTime DateTime @default(now()) @db.Timestamptz(6)
+  designationId  String   @db.Uuid
+  entityType     String
+  credentialType String
+
+  designation designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+
+  @@unique([designationId, entityType, credentialType])
+  @@index([entityType])
 }
 
 model user_devices {
