@@ -21,12 +21,22 @@ import { verifyChain } from '@credebl/audit-chain';
 import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
-  MarkedRootAccountPolicy
+  MarkedRootAccountPolicy,
+  PrismaInvitationDesignations
 } from '../organisation-invitations.adapters';
 import { InvitationActor, InvitationKind, InvitationStatus } from '../organisation-invitations.types';
 
 const url = process.env.ORGANISATION_INVITATIONS_TEST_DB_URL;
 const ROOT_EMAIL = 'root@ndi.bt';
+
+/** What a FOUNDATIONAL_ISSUER invitation brings (EW-FLOW5-SD §3.1). */
+const DESIGNATION = {
+  legalBasis: 'Companies Act of Bhutan 2016, section 4',
+  scope: [
+    { entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' },
+    { entityType: 'PUBLIC_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }
+  ]
+};
 
 (url ? describe : describe.skip)('organisation invitations — PostgreSQL', () => {
   let prisma: PrismaClient;
@@ -52,7 +62,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "organisation_invitations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+      'TRUNCATE "organisation_invitations", "designation_scope_items", "designations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -86,6 +96,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
         inviterTold: async (): Promise<void> => undefined,
         approverTold: async (): Promise<void> => undefined
       },
+      new PrismaInvitationDesignations(prisma as unknown as PrismaService),
       { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
     );
   });
@@ -178,7 +189,8 @@ const ROOT_EMAIL = 'root@ndi.bt';
       kind: InvitationKind.ORGANISATION,
       email: 'registrar@moice.gov.bt',
       orgName: 'Registrar of Companies',
-      purpose: 'FOUNDATIONAL_ISSUER' as never
+      purpose: 'FOUNDATIONAL_ISSUER' as never,
+      ...DESIGNATION
     });
     await service.reject(await actor(ids.pema), invitation.id, 'Wrong agency');
 
@@ -214,6 +226,7 @@ const ROOT_EMAIL = 'root@ndi.bt';
         inviterTold: told,
         approverTold: async (): Promise<void> => undefined
       },
+      new PrismaInvitationDesignations(prisma as unknown as PrismaService),
       { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
     );
     const [first, second] = await Promise.all([job.expireOverdue(new Date()), job.expireOverdue(new Date())]);
@@ -303,5 +316,90 @@ const ROOT_EMAIL = 'root@ndi.bt';
         select: { registeredOrgId: true }
       })
     ).toEqual({ registeredOrgId: agency });
+  });
+  describe('a foundational-issuer invitation and its designation (Kind N, EW-FLOW5-SD §3.1)', () => {
+    const designationOf = async (invitationId: string): Promise<Record<string, unknown>> => {
+      const { designationId } = await prisma.organisation_invitations.findUniqueOrThrow({
+        where: { id: invitationId },
+        select: { designationId: true }
+      });
+      return prisma.designations.findUniqueOrThrow({
+        where: { id: designationId },
+        include: { scope: { select: { entityType: true, credentialType: true }, orderBy: { entityType: 'asc' } } }
+      });
+    };
+    const issue = async (email: string): Promise<string> =>
+      (
+        await service.create(await actor(ids.dorji), {
+          kind: InvitationKind.ORGANISATION,
+          email,
+          orgName: 'Office of the Registrar of Companies',
+          purpose: 'FOUNDATIONAL_ISSUER' as never,
+          ...DESIGNATION
+        })
+      ).invitation.id;
+
+    it('issue, approve and accept write the designation through its own tables, PENDING to the end', async () => {
+      const id = await issue('Name@Agency.gov.bt');
+      expect(await designationOf(id)).toMatchObject({
+        status: 'PENDING',
+        createdBy: ids.dorji,
+        legalBasis: DESIGNATION.legalBasis,
+        scope: DESIGNATION.scope,
+        approvedBy: null
+      });
+
+      await service.approve(await actor(ids.pema), id);
+      expect(await designationOf(id)).toMatchObject({ status: 'PENDING', approvedBy: ids.pema, acceptedBy: null });
+
+      await service.accept(await actor(ids.invitee), id);
+      expect(await designationOf(id)).toMatchObject({
+        status: 'PENDING',
+        approvedBy: ids.pema,
+        acceptedBy: ids.invitee,
+        approvedAt: expect.any(Date),
+        acceptedAt: expect.any(Date)
+      });
+    });
+
+    it('a refusal withdraws it with the reason and who refused, and the table then refuses any change', async () => {
+      const id = await issue('refused@cra.gov.bt');
+      await service.reject(await actor(ids.pema), id, 'Wrong agency');
+
+      const designation = await designationOf(id);
+      expect(designation).toMatchObject({ status: 'WITHDRAWN', reason: 'INVITATION_REJECTED', withdrawnBy: ids.pema });
+      await expect(
+        prisma.designations.update({ where: { id: designation.id as string }, data: { status: 'PENDING' } })
+      ).rejects.toThrow(/withdrawn and cannot change/);
+    });
+
+    it('an expiry withdraws it by no one, reason INVITATION_EXPIRED (D18)', async () => {
+      const id = await issue('expired@cra.gov.bt');
+      await prisma.organisation_invitations.update({
+        where: { id },
+        data: { approvalDeadline: new Date(Date.now() - 1000) }
+      });
+      await service.expireOverdue(new Date());
+
+      expect(await designationOf(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        reason: 'INVITATION_EXPIRED',
+        withdrawnBy: null,
+        lastChangedBy: ids.dorji
+      });
+    });
+
+    it('the foreign key refuses a designation id that names nothing, and one designation has one invitation', async () => {
+      const first = await issue('first@cra.gov.bt');
+      const second = await issue('second@cra.gov.bt');
+      const { designationId } = await prisma.organisation_invitations.findUniqueOrThrow({ where: { id: first } });
+
+      await expect(
+        prisma.organisation_invitations.update({ where: { id: second }, data: { designationId: randomUUID() } })
+      ).rejects.toThrow(/designationId_fkey|Foreign key/i);
+      await expect(
+        prisma.organisation_invitations.update({ where: { id: second }, data: { designationId } })
+      ).rejects.toThrow(/Unique constraint/i);
+    });
   });
 });

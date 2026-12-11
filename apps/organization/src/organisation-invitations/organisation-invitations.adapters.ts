@@ -1,13 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { AuditDetail, AuditEntry, MAX_DETAIL_BYTES, append, redactLinks } from '@credebl/audit-chain';
 import { getNdiRootAccountId, isNdiRootAccount, NdiRootAccountNotSetError } from '@credebl/common/root-account';
 import {
+  DesignationScopeItem,
+  DesignationSummary,
+  DesignationWithdrawalReason,
   IdentityConfirmationCheck,
   InvitationAudit,
   InvitationAuditEvent,
+  InvitationDesignations,
   InvitationKind,
   InvitationNotifier,
   OrganisationInvitation,
@@ -262,5 +267,97 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     return user
       ? user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null
       : null;
+  }
+}
+
+/**
+ * The designation register for Kind N invitations (EW-FLOW5-SD §3.1), on the designations tables of
+ * migration 20261210010000_designations. Interim: "Part 1 — Build the designation register" owns the
+ * register's service, and these calls move to it once it is merged. The tables' triggers hold the lifecycle
+ * either way: PENDING to ACTIVE or WITHDRAWN, WITHDRAWN terminal, and the scope fixed once it leaves PENDING.
+ */
+@Injectable()
+export class PrismaInvitationDesignations implements InvitationDesignations {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async propose(
+    store: OrganisationInvitationStore,
+    proposal: { proposedBy: string; legalBasis: string; scope: DesignationScopeItem[] }
+  ): Promise<string> {
+    const { id } = await this.tx(store).designations.create({
+      data: {
+        createdBy: proposal.proposedBy,
+        lastChangedBy: proposal.proposedBy,
+        legalBasis: proposal.legalBasis,
+        status: 'PENDING',
+        scope: { create: proposal.scope.map(({ entityType, credentialType }) => ({ entityType, credentialType })) }
+      },
+      select: { id: true }
+    });
+    return id;
+  }
+
+  async recordApproval(store: OrganisationInvitationStore, id: string, approvedBy: string, at: Date): Promise<boolean> {
+    const { count } = await this.tx(store).designations.updateMany({
+      where: { id, status: 'PENDING', approvedBy: null },
+      data: { approvedBy, approvedAt: at, lastChangedBy: approvedBy, lastChangedDateTime: at }
+    });
+    return 1 === count;
+  }
+
+  async recordAcceptance(
+    store: OrganisationInvitationStore,
+    id: string,
+    acceptedBy: string,
+    at: Date
+  ): Promise<boolean> {
+    const { count } = await this.tx(store).designations.updateMany({
+      where: { id, status: 'PENDING', acceptedBy: null },
+      data: { acceptedBy, acceptedAt: at, lastChangedBy: acceptedBy, lastChangedDateTime: at }
+    });
+    return 1 === count;
+  }
+
+  async withdraw(
+    store: OrganisationInvitationStore,
+    id: string,
+    withdrawal: { reason: DesignationWithdrawalReason; withdrawnBy: string | null; changedBy: string; at: Date }
+  ): Promise<void> {
+    await this.tx(store).designations.updateMany({
+      where: { id, status: 'PENDING' },
+      data: {
+        status: 'WITHDRAWN',
+        withdrawnAt: withdrawal.at,
+        withdrawnBy: withdrawal.withdrawnBy,
+        reason: withdrawal.reason,
+        lastChangedBy: withdrawal.changedBy,
+        lastChangedDateTime: withdrawal.at
+      }
+    });
+  }
+
+  async describe(store: OrganisationInvitationStore | null, ids: string[]): Promise<Map<string, DesignationSummary>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) {
+      return new Map();
+    }
+    const rows = await (store ? this.tx(store) : this.prisma).designations.findMany({
+      where: { id: { in: unique } },
+      select: {
+        id: true,
+        status: true,
+        legalBasis: true,
+        scope: {
+          select: { entityType: true, credentialType: true },
+          orderBy: [{ entityType: 'asc' }, { credentialType: 'asc' }]
+        }
+      }
+    });
+    return new Map(rows.map((row) => [row.id, row]));
+  }
+
+  /** The invitation change's own transaction: every write here commits or rolls back with it. */
+  private tx(store: OrganisationInvitationStore): Prisma.TransactionClient {
+    return store.transactionClient() as unknown as Prisma.TransactionClient;
   }
 }

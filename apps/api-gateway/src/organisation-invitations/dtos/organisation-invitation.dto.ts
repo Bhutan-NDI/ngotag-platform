@@ -1,7 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsEmail,
   IsIn,
@@ -9,10 +10,10 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
   Max,
   MaxLength,
-  Min
+  Min,
+  ValidateNested
 } from 'class-validator';
 
 /** A query number: absent stays absent; anything else must be a whole number, or the request is refused. */
@@ -29,6 +30,21 @@ const INVITATION_STATUSES = [
   'REVOKED',
   'VOID'
 ] as const;
+
+/** One (entity type, credential type) pair of a designation's scope (EW-FLOW5-SD D6). */
+export class DesignationScopeItemDto {
+  @ApiProperty({ example: 'PRIVATE_LIMITED_COMPANY' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  entityType: string;
+
+  @ApiProperty({ example: 'CompanyRegistration' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  credentialType: string;
+}
 
 /** Kind O (agency official) or Kind A (platform administrator) — FLOW-ONB-02 §1.1, step 1. */
 export class CreateOrganisationInvitationDto {
@@ -64,10 +80,27 @@ export class CreateOrganisationInvitationDto {
   @MaxLength(2000)
   purposeNote?: string;
 
-  @ApiPropertyOptional({ description: 'FOUNDATIONAL_ISSUER: the designation it brings on' })
+  @ApiPropertyOptional({
+    description:
+      'FOUNDATIONAL_ISSUER, and required there: the (entity type, credential type) pairs the designation covers. ' +
+      'The invitation creates the designation, so its scope is approved with it (EW-FLOW5-SD §3.1).',
+    type: [DesignationScopeItemDto]
+  })
   @IsOptional()
-  @IsUUID()
-  designationId?: string;
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => DesignationScopeItemDto)
+  scope?: DesignationScopeItemDto[];
+
+  @ApiPropertyOptional({
+    description: 'FOUNDATIONAL_ISSUER, and required there: the statutory or executive basis relied on, with a reference'
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  legalBasis?: string;
 
   @ApiPropertyOptional({ description: 'Root-issued Kind A only: the custodians present (S9, S10)', type: [String] })
   @IsOptional()

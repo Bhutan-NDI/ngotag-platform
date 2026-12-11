@@ -237,8 +237,8 @@ model organisation_invitations {
   /// Kind O: FOUNDATIONAL_ISSUER · ACCREDITATION · BUSINESS_REGISTRATION
   purpose             String?
   purposeNote         String?
-  /// No foreign key until the designation table exists (Annex C.4).
-  designationId       String?   @db.Uuid
+  /// FOUNDATIONAL_ISSUER: the designation this invitation created (EW-FLOW5-SD §3.1); one invitation each.
+  designationId       String?   @unique @db.Uuid
   /// No foreign key until the accreditation table exists (Annex C.4).
   accreditationId     String?   @db.Uuid
   registeredOrgId     String?   @db.Uuid
@@ -276,6 +276,7 @@ model organisation_invitations {
   acceptor      user?         @relation("organisation_invitations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
   revoker       user?         @relation("organisation_invitations_revokedBy", fields: [revokedBy], references: [id], onDelete: Restrict)
   registeredOrg organisation? @relation(fields: [registeredOrgId], references: [id], onDelete: Restrict)
+  designation   designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
 
   @@index([status, expiresAt])
   @@index([status, approvalDeadline])
@@ -320,6 +321,8 @@ model designations {
   withdrawer   user?        @relation("designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
   organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
   scope        designation_scope_items[]
+  /// Kind N: the Kind O invitation that created it.
+  invitation   organisation_invitations?
 
   @@index([status])
   @@index([orgId])
