@@ -147,22 +147,43 @@ describe('VerificationService — DIDComm redirect / response_code', () => {
     // Polling while pending must not consume the token.
     expect(await service.getProofCallbackResult(responseCode)).toEqual({ status: ResponseCodeStatus.PENDING });
 
+    // Shaped like the agent controller's webhook: the proof record itself, whose id is `id`.
     await service.webhookProofPresentation({
       orgId: ORG_ID,
       proofPresentationPayload: {
+        id: 'proof-record-1',
         threadId: THREAD_ID,
         state: 'done',
-        isVerified: true,
-        presentationId: 'pres-1'
+        isVerified: true
       } as never
     });
 
     expect(await service.getProofCallbackResult(responseCode)).toEqual({
       status: ResponseCodeStatus.COMPLETED,
       threadId: THREAD_ID,
-      result: { state: 'done', presentationId: 'pres-1' }
+      result: { state: 'done', presentationId: 'proof-record-1' }
     });
     expect(await service.getProofCallbackResult(responseCode)).toEqual({ status: ResponseCodeStatus.EXPIRED });
+  });
+
+  it('reports the agent proof record id as presentationId, the id the presentations row stores', async () => {
+    const { service } = makeService();
+    const { returnUrl } = (await sendOob(service, REDIRECT_URI)) as OobResult;
+
+    // A stray presentationId in the payload must not replace the record id: callers look the proof up by it.
+    await service.webhookProofPresentation({
+      orgId: ORG_ID,
+      proofPresentationPayload: {
+        id: 'proof-record-1',
+        presentationId: 'something-else',
+        threadId: THREAD_ID,
+        state: 'done',
+        isVerified: true
+      } as never
+    });
+
+    const result = await service.getProofCallbackResult(responseCodeFrom(returnUrl));
+    expect(result.result).toEqual({ state: 'done', presentationId: 'proof-record-1' });
   });
 
   it('reports an abandoned (declined) proof to the relying party as failed with reason declined (DL-020)', async () => {

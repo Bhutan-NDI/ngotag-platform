@@ -11,7 +11,6 @@ import { InMemoryTransport } from '../test/in-memory-transport';
 import { ResponseMessages } from '@credebl/common/response-messages';
 
 jest.mock('socket.io-client', () => ({ io: jest.fn(() => ({ emit: jest.fn() })) }));
-jest.mock('cache-manager-ioredis-yet', () => ({ redisStore: jest.fn() }));
 jest.mock('../../api-gateway/src/helper-files/file-operation.helper', () => ({
   createFile: jest.fn().mockResolvedValue(undefined),
   checkIfFileOrDirectoryExists: jest.fn().mockReturnValue(true)
@@ -158,7 +157,8 @@ async function start(agent: Agent, rows: TemplateRow[]): Promise<Fixture> {
     {} as never,
     {} as never,
     {} as never,
-    coordinator as never
+    coordinator as never,
+    { del: jest.fn().mockResolvedValue(undefined) } as never
   );
   // Template rows for every URL in the offer, whichever org owns them (ledger service lookup).
   jest.spyOn(service, '_getSchemaDetails').mockResolvedValue(rows as never);
