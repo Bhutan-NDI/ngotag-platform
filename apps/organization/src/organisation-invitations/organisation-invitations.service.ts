@@ -2,8 +2,12 @@ import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/c
 import { redactLinks } from '@credebl/audit-chain';
 import {
   APPROVAL_WINDOW_MS,
+  DesignationScopeItem,
+  DesignationSummary,
+  DesignationWithdrawalReason,
   IDENTITY_CONFIRMATION_CHECK,
   INVITATION_AUDIT,
+  INVITATION_DESIGNATIONS,
   INVITATION_LIFETIME_MS,
   INVITATION_MESSAGES,
   INVITATION_NOTIFIER,
@@ -11,6 +15,7 @@ import {
   InvitationActor,
   InvitationAudit,
   InvitationAuditEvent,
+  InvitationDesignations,
   InvitationErrorCode,
   InvitationKind,
   InvitationNotifier,
@@ -68,6 +73,11 @@ const MAX_REGISTRATION_NUMBER = 100;
 const MAX_EMAIL = 500;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** A FOUNDATIONAL_ISSUER invitation's designation: its legal basis and its (entity type, credential type) pairs. */
+const MAX_LEGAL_BASIS = 2000;
+const MAX_SCOPE_ITEMS = 20;
+const MAX_SCOPE_TEXT = 100;
+
 export interface CreateInvitationInput {
   kind: InvitationKind;
   email: string;
@@ -76,7 +86,12 @@ export interface CreateInvitationInput {
   registrationNumber?: string;
   purpose?: InvitationPurpose;
   purposeNote?: string;
-  designationId?: string;
+  /**
+   * FOUNDATIONAL_ISSUER only, and required there: the designation the invitation creates (EW-FLOW5-SD §3.1).
+   * Its scope and legal basis are two-person approved with the invitation, before any organisation exists.
+   */
+  scope?: DesignationScopeItem[];
+  legalBasis?: string;
   /** Root-issued Kind A only (S9, S10). */
   rootCustodians?: string[];
   rootReason?: string;
@@ -92,6 +107,8 @@ export interface InviteeView {
   purpose: InvitationPurpose | null;
   purposeNote: string | null;
   expiresAt: Date | null;
+  /** FOUNDATIONAL_ISSUER: what accepting makes the organisation answerable for; otherwise null. */
+  designation: DesignationSummary | null;
 }
 
 /** Query for the Platform Admins' list; every field optional. Unknown values are refused (INVALID_REQUEST). */
@@ -108,6 +125,8 @@ export interface PlatformInvitationItem extends OrganisationInvitation {
   createdByName: string | null;
   /** Who asked the inviter for more information, if anyone did. */
   infoRequestedByName: string | null;
+  /** FOUNDATIONAL_ISSUER: the scope and legal basis the approver approves with it (FLOW-ORG-02 P1); otherwise null. */
+  designation: DesignationSummary | null;
 }
 
 export interface PlatformInvitationPage {
@@ -188,6 +207,31 @@ function optionalText(raw: unknown, max?: number): string | null {
   return requiredText(raw, max);
 }
 
+/** Callers used to pass designationId; it is now created with the invitation, so one in a request is refused. */
+function hasDesignationId(input: unknown): boolean {
+  const { designationId } = (input ?? {}) as { designationId?: unknown };
+  return designationId !== undefined && null !== designationId;
+}
+
+/**
+ * At least one (entity type, credential type) pair, each named, and no pair twice (EW-FLOW5-SD D6). The
+ * database refuses a repeated pair too; checking here gives the caller INVALID_REQUEST instead of a failure.
+ */
+function designationScope(raw: unknown): DesignationScopeItem[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_SCOPE_ITEMS) {
+    throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+  }
+  const scope = raw.map((item) => ({
+    entityType: requiredText(item?.entityType, MAX_SCOPE_TEXT),
+    credentialType: requiredText(item?.credentialType, MAX_SCOPE_TEXT)
+  }));
+  const pairs = new Set(scope.map(({ entityType, credentialType }) => JSON.stringify([entityType, credentialType])));
+  if (pairs.size !== scope.length) {
+    throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+  }
+  return scope;
+}
+
 /**
  * Kind O and Kind A invitations (FLOW-ONB-02). Kind M stays in OrganizationService / org_invitations.
  *
@@ -203,6 +247,7 @@ export class OrganisationInvitationsService {
     @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck,
     @Inject(INVITATION_AUDIT) private readonly audit: InvitationAudit,
     @Inject(INVITATION_NOTIFIER) private readonly notifier: InvitationNotifier,
+    @Inject(INVITATION_DESIGNATIONS) private readonly designations: InvitationDesignations,
     private readonly logger: Logger
   ) {}
 
@@ -270,6 +315,11 @@ export class OrganisationInvitationsService {
     let invitation: OrganisationInvitation;
     try {
       invitation = await this.store.transaction(async (tx) => {
+        // Kind N: the invitation creates the designation, PENDING, so its scope and legal basis are approved
+        // with the invitation (EW-FLOW5-SD §3.1, D2). A refused create rolls both back.
+        const designationId = target.designation
+          ? await this.designations.propose(tx, { proposedBy: actor.id, ...target.designation })
+          : null;
         const created = await tx.create({
           createdBy: actor.id,
           lastChangedBy: actor.id,
@@ -280,7 +330,7 @@ export class OrganisationInvitationsService {
           registrationNumber: target.registrationNumber,
           purpose: target.purpose,
           purposeNote: target.purposeNote,
-          designationId: target.designationId,
+          designationId,
           requiresApproval,
           approvalDeadline: requiresApproval ? new Date(now.getTime() + APPROVAL_WINDOW_MS) : null,
           issuedByRoot,
@@ -297,6 +347,7 @@ export class OrganisationInvitationsService {
           registrationNumber: created.registrationNumber,
           purposeNote: created.purposeNote,
           designationId: created.designationId,
+          ...(target.designation ? target.designation : {}),
           requiresApproval: created.requiresApproval,
           ...(issuedByRoot ? { issuedByRoot, rootCustodians, rootReason } : {})
         });
@@ -347,6 +398,14 @@ export class OrganisationInvitationsService {
       if (!updated) {
         throw invitationError(InvitationErrorCode.WRONG_STATE);
       }
+      // D2: the invitation's second approval is the designation's. One withdrawn meanwhile (FLOW-ORG-02 A3)
+      // can't be approved, so the invitation isn't sent either.
+      if (
+        updated.designationId &&
+        !(await this.designations.recordApproval(tx, updated.designationId, actor.id, now))
+      ) {
+        throw invitationError(InvitationErrorCode.WRONG_STATE);
+      }
       await this.record(tx, 'APPROVED', updated, actor.id);
       return updated;
     });
@@ -372,6 +431,7 @@ export class OrganisationInvitationsService {
       if (!updated) {
         throw invitationError(InvitationErrorCode.WRONG_STATE);
       }
+      await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_REJECTED, actor.id, now);
       await this.record(tx, 'REJECTED', updated, actor.id, { reason: rejectReason });
       return updated;
     });
@@ -470,9 +530,12 @@ export class OrganisationInvitationsService {
       take: pageSize
     });
     // One query for the page's names, not one per row.
-    const names = await this.store.getUserNames(
-      items.flatMap((item) => [item.issuedByRoot ? null : item.createdBy, item.infoRequestedBy]).filter(Boolean)
-    );
+    const [names, designations] = await Promise.all([
+      this.store.getUserNames(
+        items.flatMap((item) => [item.issuedByRoot ? null : item.createdBy, item.infoRequestedBy]).filter(Boolean)
+      ),
+      this.designationsOf(items)
+    ]);
     return {
       totalItems: total,
       pageNumber,
@@ -480,7 +543,8 @@ export class OrganisationInvitationsService {
       items: items.map((item) => ({
         ...item,
         createdByName: item.issuedByRoot ? ROOT_INVITER_NAME : (names.get(item.createdBy) ?? null),
-        infoRequestedByName: item.infoRequestedBy ? (names.get(item.infoRequestedBy) ?? null) : null
+        infoRequestedByName: item.infoRequestedBy ? (names.get(item.infoRequestedBy) ?? null) : null,
+        designation: designations.get(item.designationId) ?? null
       }))
     };
   }
@@ -588,6 +652,7 @@ export class OrganisationInvitationsService {
         lastChangedDateTime: now
       });
       if (updated) {
+        await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_REVOKED, actor.id, now);
         await this.record(tx, 'REVOKED', updated, actor.id, revokeReason ? { reason: revokeReason } : undefined);
       }
       return updated;
@@ -618,8 +683,9 @@ export class OrganisationInvitationsService {
 
   async listForInvitee(actor: InvitationActor): Promise<InviteeView[]> {
     const email = this.inviteeEmail(actor);
-    const invitations = await this.store.listForEmail(email);
-    return Promise.all(invitations.filter((i) => !wasNeverSent(i)).map((i) => this.view(i)));
+    const invitations = (await this.store.listForEmail(email)).filter((i) => !wasNeverSent(i));
+    const designations = await this.designationsOf(invitations);
+    return Promise.all(invitations.map((i) => this.view(i, designations)));
   }
 
   async readForInvitee(actor: InvitationActor, invitationId: string): Promise<InviteeView> {
@@ -639,6 +705,7 @@ export class OrganisationInvitationsService {
       if (!updated) {
         throw invitationError(InvitationErrorCode.WRONG_STATE);
       }
+      await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_DECLINED, actor.id, now);
       await this.record(tx, 'DECLINED', updated, actor.id);
       return updated;
     });
@@ -677,6 +744,8 @@ export class OrganisationInvitationsService {
             lastChangedDateTime: now
           });
           if (voided) {
+            // Ended by the system, not by the invitee, so the designation records no one as withdrawing it.
+            await this.withdrawDesignation(tx, voided, DesignationWithdrawalReason.INVITATION_VOID, null, now);
             await this.record(tx, 'VOIDED', voided, actor.id, { reason: voidReason });
           }
           return { voided: true };
@@ -693,6 +762,14 @@ export class OrganisationInvitationsService {
         }
         if (InvitationKind.PLATFORM_ADMIN === accepted.kind) {
           await tx.grantPlatformAdmin(actor.id); // Q7
+        }
+        // Kind N: accepting the invitation is the authority's acceptance of the designation (EW-FLOW5-SD D4).
+        // The re-check above saw it PENDING; losing it since is a concurrent withdrawal, so nothing is accepted.
+        if (
+          accepted.designationId &&
+          !(await this.designations.recordAcceptance(tx, accepted.designationId, actor.id, now))
+        ) {
+          throw invitationError(InvitationErrorCode.WRONG_STATE);
         }
         // Kind O: the ACCEPTED record is the invitee's authorisation to register the organisation,
         // which FLOW-ORG-02 consumes (Q5); it sets registeredOrgId.
@@ -745,7 +822,7 @@ export class OrganisationInvitationsService {
     registrationNumber: string | null;
     purpose: InvitationPurpose;
     purposeNote: string | null;
-    designationId: string | null;
+    designation: { legalBasis: string; scope: DesignationScopeItem[] } | null;
   } {
     const purpose = input?.purpose;
     if (
@@ -760,8 +837,18 @@ export class OrganisationInvitationsService {
     if (InvitationPurpose.ACCREDITATION === purpose) {
       throw invitationError(InvitationErrorCode.INVALID_REQUEST);
     }
-    const designationId = optionalText(input?.designationId);
-    if (designationId && InvitationPurpose.FOUNDATIONAL_ISSUER !== purpose) {
+    // The designation is created here, never named by the caller: an id from the request would let an
+    // invitation claim a designation two admins never approved with it.
+    if (hasDesignationId(input)) {
+      throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+    }
+    let designation: { legalBasis: string; scope: DesignationScopeItem[] } | null = null;
+    if (InvitationPurpose.FOUNDATIONAL_ISSUER === purpose) {
+      designation = {
+        legalBasis: requiredText(input?.legalBasis, MAX_LEGAL_BASIS),
+        scope: designationScope(input?.scope)
+      };
+    } else if (input?.legalBasis !== undefined || input?.scope !== undefined) {
       throw invitationError(InvitationErrorCode.INVALID_REQUEST);
     }
     return {
@@ -769,7 +856,7 @@ export class OrganisationInvitationsService {
       registrationNumber: optionalText(input?.registrationNumber, MAX_REGISTRATION_NUMBER),
       purpose,
       purposeNote: optionalText(input?.purposeNote),
-      designationId
+      designation
     };
   }
 
@@ -778,13 +865,20 @@ export class OrganisationInvitationsService {
     registrationNumber: null;
     purpose: null;
     purposeNote: null;
-    designationId: null;
+    designation: null;
   } {
     // Kind A names no organisation: the platform administration organisation and role are implied.
-    if (input?.orgName || input?.registrationNumber || input?.purpose || input?.designationId) {
+    if (
+      input?.orgName ||
+      input?.registrationNumber ||
+      input?.purpose ||
+      hasDesignationId(input) ||
+      input?.legalBasis !== undefined ||
+      input?.scope !== undefined
+    ) {
       throw invitationError(InvitationErrorCode.INVALID_REQUEST);
     }
-    return { orgName: null, registrationNumber: null, purpose: null, purposeNote: null, designationId: null };
+    return { orgName: null, registrationNumber: null, purpose: null, purposeNote: null, designation: null };
   }
 
   /** P7: named (not the root account) Platform Admins. The platform records no locked or suspended state. */
@@ -901,6 +995,15 @@ export class OrganisationInvitationsService {
     tx: OrganisationInvitationStore,
     invitation: OrganisationInvitation
   ): Promise<string | null> {
+    if (invitation.designationId) {
+      // NDI may withdraw a pending designation on its own (FLOW-ORG-02 A3); its invitation then grants nothing.
+      const designation = (await this.designations.describe(tx, [invitation.designationId])).get(
+        invitation.designationId
+      );
+      if ('PENDING' !== designation?.status) {
+        return 'The designation this invitation brings on is no longer pending';
+      }
+    }
     if (invitation.issuedByRoot) {
       // S9: once two named admins are active, a still-pending root-issued invitation is void (E6, AC-16).
       const admins = await tx.listPlatformAdmins();
@@ -924,10 +1027,30 @@ export class OrganisationInvitationsService {
         lastChangedDateTime: now
       });
       if (updated) {
+        // D18: a Kind N designation has no timer of its own; it ends with its invitation.
+        await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_EXPIRED, null, now);
         await this.record(tx, 'EXPIRED', updated, invitation.createdBy, { unsent: !invitation.sentAt });
       }
       return updated;
     });
+  }
+
+  /** Kind N: the designation ends with its invitation (EW-FLOW5-SD §5.1), in the same transaction. */
+  private async withdrawDesignation(
+    tx: OrganisationInvitationStore,
+    invitation: OrganisationInvitation,
+    reason: DesignationWithdrawalReason,
+    withdrawnBy: string | null,
+    at: Date
+  ): Promise<void> {
+    if (invitation.designationId) {
+      await this.designations.withdraw(tx, invitation.designationId, {
+        reason,
+        withdrawnBy,
+        changedBy: invitation.lastChangedBy,
+        at
+      });
+    }
   }
 
   private async loadOrNotFound(invitationId: string): Promise<OrganisationInvitation> {
@@ -986,7 +1109,17 @@ export class OrganisationInvitationsService {
     await this.audit.record(tx, { action, invitationId: invitation.id, kind: invitation.kind, actorId, detail });
   }
 
-  private async view(invitation: OrganisationInvitation): Promise<InviteeView> {
+  /** The designations of these invitations, in one read; an invitation without one has no entry. */
+  private async designationsOf(invitations: OrganisationInvitation[]): Promise<Map<string, DesignationSummary>> {
+    const ids = invitations.map((invitation) => invitation.designationId).filter(Boolean);
+    return ids.length ? this.designations.describe(null, ids) : new Map();
+  }
+
+  private async view(
+    invitation: OrganisationInvitation,
+    designations?: Map<string, DesignationSummary>
+  ): Promise<InviteeView> {
+    const known = designations ?? (await this.designationsOf([invitation]));
     return {
       id: invitation.id,
       kind: invitation.kind,
@@ -996,7 +1129,8 @@ export class OrganisationInvitationsService {
       registrationNumber: invitation.registrationNumber,
       purpose: invitation.purpose,
       purposeNote: invitation.purposeNote,
-      expiresAt: invitation.expiresAt
+      expiresAt: invitation.expiresAt,
+      designation: known.get(invitation.designationId) ?? null
     };
   }
 }

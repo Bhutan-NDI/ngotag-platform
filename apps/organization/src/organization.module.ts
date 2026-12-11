@@ -34,11 +34,13 @@ import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
   EmailInvitationNotifier,
-  MarkedRootAccountPolicy
+  MarkedRootAccountPolicy,
+  PrismaInvitationDesignations
 } from './organisation-invitations/organisation-invitations.adapters';
 import {
   IDENTITY_CONFIRMATION_CHECK,
   INVITATION_AUDIT,
+  INVITATION_DESIGNATIONS,
   INVITATION_NOTIFIER,
   ORGANISATION_INVITATION_STORE,
   ROOT_ACCOUNT_POLICY
@@ -94,7 +96,8 @@ import {
     { provide: ROOT_ACCOUNT_POLICY, useClass: MarkedRootAccountPolicy },
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
-    { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier }
+    { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier },
+    { provide: INVITATION_DESIGNATIONS, useClass: PrismaInvitationDesignations }
   ],
   exports: [OrganizationRepository]
 })

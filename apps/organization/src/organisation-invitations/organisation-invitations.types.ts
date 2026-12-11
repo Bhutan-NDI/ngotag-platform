@@ -270,6 +270,72 @@ export interface InvitationNotifier {
   approverTold(invitation: OrganisationInvitation, event: 'INFO_RESPONDED'): Promise<void>;
 }
 
+/** One (entity type, credential type) pair of a designation's scope (EW-FLOW5-SD §4.1, D6). */
+export interface DesignationScopeItem {
+  entityType: string;
+  credentialType: string;
+}
+
+/** What the approver and the invitee are shown of a FOUNDATIONAL_ISSUER invitation's designation (FLOW-ORG-02 P1). */
+export interface DesignationSummary {
+  id: string;
+  /** PENDING · ACTIVE · WITHDRAWN (EW-FLOW5-SD §5.1). */
+  status: string;
+  legalBasis: string;
+  scope: DesignationScopeItem[];
+}
+
+/**
+ * Why a Kind N designation ended with its Kind O invitation (EW-FLOW5-SD §5.1, D18). Recorded as the
+ * designation's `reason`; the invitation keeps the person's own words (rejectReason, revokeReason).
+ */
+export enum DesignationWithdrawalReason {
+  INVITATION_EXPIRED = 'INVITATION_EXPIRED',
+  INVITATION_REJECTED = 'INVITATION_REJECTED',
+  INVITATION_REVOKED = 'INVITATION_REVOKED',
+  INVITATION_DECLINED = 'INVITATION_DECLINED',
+  INVITATION_VOID = 'INVITATION_VOID'
+}
+
+/**
+ * The designation register, as a Kind O FOUNDATIONAL_ISSUER invitation uses it (EW-FLOW5-SD §3.1, D2): the
+ * invitation creates the designation, and its second-admin approval, acceptance and end are the
+ * designation's. Writes take the invitation change's store, so both records change in one transaction.
+ * Owned by "Part 1 — Build the designation register"; this module only calls it.
+ */
+export interface InvitationDesignations {
+  /** A PENDING designation with this scope and legal basis, proposed by the inviter. Returns its id. */
+  propose(
+    tx: OrganisationInvitationStore,
+    proposal: { proposedBy: string; legalBasis: string; scope: DesignationScopeItem[] }
+  ): Promise<string>;
+  /** Sets approvedBy on a PENDING designation; false if it is no longer PENDING. */
+  recordApproval(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    approvedBy: string,
+    at: Date
+  ): Promise<boolean>;
+  /** Sets acceptedBy on a PENDING designation; false if it is no longer PENDING. */
+  recordAcceptance(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    acceptedBy: string,
+    at: Date
+  ): Promise<boolean>;
+  /**
+   * Moves a PENDING designation to WITHDRAWN. `withdrawnBy` is null when the system ends it (an expiry or a
+   * void); `changedBy` is who the invitation records as changing it. One no longer PENDING is left as it is.
+   */
+  withdraw(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    withdrawal: { reason: DesignationWithdrawalReason; withdrawnBy: string | null; changedBy: string; at: Date }
+  ): Promise<void>;
+  /** Status, legal basis and scope by designation id; an unknown id is left out. */
+  describe(tx: OrganisationInvitationStore | null, designationIds: string[]): Promise<Map<string, DesignationSummary>>;
+}
+
 export class LiveInvitationExistsError extends Error {
   constructor() {
     super('A live invitation already exists for this address');
@@ -282,6 +348,7 @@ export const ROOT_ACCOUNT_POLICY = Symbol('ROOT_ACCOUNT_POLICY');
 export const IDENTITY_CONFIRMATION_CHECK = Symbol('IDENTITY_CONFIRMATION_CHECK');
 export const INVITATION_AUDIT = Symbol('INVITATION_AUDIT');
 export const INVITATION_NOTIFIER = Symbol('INVITATION_NOTIFIER');
+export const INVITATION_DESIGNATIONS = Symbol('INVITATION_DESIGNATIONS');
 
 /** The root account is a role account: invitees and Platform Admins see this instead of a person's name. */
 export const ROOT_INVITER_NAME = 'The NDI platform team';
