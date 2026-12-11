@@ -1120,6 +1120,33 @@ describe('OrganisationInvitationsService', () => {
       expect(designationOf(sent)).toMatchObject({ reason: 'Withdrawn by a Platform Admin', acceptedBy: null });
     });
 
+    it('one with no designation (issued before this release, or by an older service) is not approved', async () => {
+      const invitation = await issue();
+      ctx.store.rows.get(invitation.id).designationId = null;
+
+      expect(await codeOf(ctx.service.approve(pema, invitation.id))).toBe(InvitationErrorCode.WRONG_STATE);
+      expect(ctx.store.rows.get(invitation.id)).toMatchObject({
+        status: InvitationStatus.PENDING_APPROVAL,
+        approvedBy: null
+      });
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+    });
+
+    it('one sent with no designation is VOID at acceptance and grants nothing', async () => {
+      const sent = await issueAndApprove();
+      const designation = designationOf(sent);
+      ctx.store.rows.get(sent.id).designationId = null;
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({
+        status: InvitationStatus.VOID,
+        acceptedBy: null,
+        voidReason: 'This foundational-issuer invitation has no designation to bring on'
+      });
+      // Unlinked, the other designation is not touched.
+      expect(designation).toMatchObject({ status: 'PENDING', acceptedBy: null });
+    });
+
     it('an acceptance that loses a race with a withdrawal is refused, and leaves the invitation PENDING', async () => {
       const sent = await issueAndApprove();
       jest.spyOn(ctx.designations, 'recordAcceptance').mockResolvedValueOnce(false);

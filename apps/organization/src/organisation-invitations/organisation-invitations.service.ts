@@ -207,6 +207,15 @@ function optionalText(raw: unknown, max?: number): string | null {
   return requiredText(raw, max);
 }
 
+/**
+ * A FOUNDATIONAL_ISSUER invitation with no designation: still open from before designations were created
+ * with the invitation, or created by an older service during a release. Accepting it would register the
+ * organisation with no designation to activate, so it is never approved and is void at acceptance.
+ */
+function lacksDesignation(invitation: OrganisationInvitation): boolean {
+  return InvitationPurpose.FOUNDATIONAL_ISSUER === invitation.purpose && !invitation.designationId;
+}
+
 /** Callers used to pass designationId; it is now created with the invitation, so one in a request is refused. */
 function hasDesignationId(input: unknown): boolean {
   const { designationId } = (input ?? {}) as { designationId?: unknown };
@@ -383,6 +392,10 @@ export class OrganisationInvitationsService {
 
   async approve(actor: InvitationActor, invitationId: string): Promise<CreateInvitationResult> {
     const invitation = await this.loadForDecision(actor, invitationId, 'approve');
+    if (lacksDesignation(invitation)) {
+      // One issued before designations were created with it, or by an older service: there is nothing to approve.
+      throw invitationError(InvitationErrorCode.WRONG_STATE);
+    }
     const now = new Date();
     const approved = await this.store.transaction(async (tx) => {
       const updated = await tx.updateIfStatus(invitation.id, InvitationStatus.PENDING_APPROVAL, {
@@ -1003,6 +1016,8 @@ export class OrganisationInvitationsService {
       if ('PENDING' !== designation?.status) {
         return 'The designation this invitation brings on is no longer pending';
       }
+    } else if (lacksDesignation(invitation)) {
+      return 'This foundational-issuer invitation has no designation to bring on';
     }
     if (invitation.issuedByRoot) {
       // S9: once two named admins are active, a still-pending root-issued invitation is void (E6, AC-16).
