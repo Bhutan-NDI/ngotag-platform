@@ -238,7 +238,6 @@ model organisation_invitations {
   /// Kind O: FOUNDATIONAL_ISSUER · ACCREDITATION · BUSINESS_REGISTRATION
   purpose             String?
   purposeNote         String?
-  /// No foreign key until the designation table exists (Annex C.4).
   designationId       String?   @db.Uuid
   /// No foreign key until the accreditation table exists (Annex C.4).
   accreditationId     String?   @db.Uuid
@@ -270,6 +269,7 @@ model organisation_invitations {
   voidedAt            DateTime? @db.Timestamptz(6)
   voidReason          String?
 
+  designation   foundational_designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
   creator       user          @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
   approver      user?         @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
   rejecter      user?         @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
@@ -328,6 +328,7 @@ model foundational_designations {
   withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
   organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
   scope        foundational_designation_scopes[]
+  invitations  organisation_invitations[]
 
   @@unique([id, status])
   @@index([status])

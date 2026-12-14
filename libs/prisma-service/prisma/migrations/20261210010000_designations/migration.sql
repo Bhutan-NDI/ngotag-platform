@@ -116,8 +116,9 @@ ALTER TABLE "foundational_designations"
   ADD CONSTRAINT "foundational_designations_withdrawal_check"
     CHECK ("status" <> 'WITHDRAWN'
            OR ("withdrawnAt" IS NOT NULL AND "withdrawReason" IS NOT NULL
-               AND "withdrawReason" IN ('REFUSED', 'DECLINED', 'HANDOVER_DECLINED', 'INVITATION_EXPIRED', 'WITHDRAWN_BY_NDI')
-               AND ("withdrawReason" = 'INVITATION_EXPIRED' OR "withdrawnBy" IS NOT NULL)
+               AND "withdrawReason" IN ('REFUSED', 'DECLINED', 'HANDOVER_DECLINED', 'INVITATION_EXPIRED',
+                                        'INVITATION_REVOKED', 'INVITATION_DECLINED', 'INVITATION_VOID', 'WITHDRAWN_BY_NDI')
+               AND ("withdrawReason" IN ('INVITATION_EXPIRED', 'INVITATION_VOID') OR "withdrawnBy" IS NOT NULL)
                AND ("withdrawReason" NOT IN ('REFUSED', 'DECLINED', 'WITHDRAWN_BY_NDI')
                     OR coalesce(btrim("reason"), '') <> ''))),
   ADD CONSTRAINT "foundational_designations_pending_check"
@@ -132,9 +133,18 @@ ALTER TABLE "foundational_designation_scopes"
   ADD CONSTRAINT "foundational_designation_scopes_credential_type_check"
     CHECK ("credentialType" = btrim("credentialType") AND "credentialType" <> '');
 
--- D5: at most one ACTIVE designation per entity type. Activating takes a lock per entity type in scope and
+-- D5: at most one ACTIVE designation per entity type, by exclusion: another designation cannot share an entity type
+-- while ACTIVE, but one designation may hold several credential types for it. Unlike the lock below, this holds
+-- under REPEATABLE READ.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+ALTER TABLE "foundational_designation_scopes"
+  ADD CONSTRAINT "foundational_designation_scopes_one_active_per_entity_type"
+    EXCLUDE USING gist ("entityType" WITH =, "designationId" WITH <>) WHERE ("designationStatus" = 'ACTIVE');
+
+-- Activating takes a lock per entity type in scope and
 -- refuses when another designation is ACTIVE for any of them (E5), naming it, so two concurrent activations
--- cannot both succeed. Also: WITHDRAWN is terminal, ACTIVE never goes back to PENDING, nothing is deleted, and
+-- cannot both succeed, and the error names the incumbent. Also: WITHDRAWN is terminal, ACTIVE never goes back to PENDING, nothing is deleted, and
 -- who proposed, approved and accepted it, its kind, organisation and legal basis are never overwritten.
 CREATE OR REPLACE FUNCTION foundational_designations_guard()
 RETURNS trigger AS $$
@@ -143,6 +153,13 @@ DECLARE
     incumbent_type text;
     scope_type text;
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW."status" <> 'PENDING' THEN
+            RAISE EXCEPTION 'Designation % must start PENDING, not %', NEW."id", NEW."status" USING ERRCODE = 'restrict_violation';
+        END IF;
+        RETURN NEW;
+    END IF;
+
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'Designation % is permanent evidence and cannot be deleted', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
@@ -173,6 +190,15 @@ BEGIN
         RAISE EXCEPTION 'Designation %: what activation recorded cannot be changed', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
 
+    IF OLD."status" = 'PENDING' AND NEW."status" = 'WITHDRAWN'
+       AND (NEW."publishingDid" IS DISTINCT FROM OLD."publishingDid"
+            OR NEW."didMethodAtActivation" IS DISTINCT FROM OLD."didMethodAtActivation"
+            OR NEW."trustRegistryEntryId" IS DISTINCT FROM OLD."trustRegistryEntryId"
+            OR NEW."effectiveFrom" IS DISTINCT FROM OLD."effectiveFrom"
+            OR NEW."activatedAt" IS DISTINCT FROM OLD."activatedAt") THEN
+        RAISE EXCEPTION 'Designation %: a designation that was never activated cannot record activation', OLD."id" USING ERRCODE = 'restrict_violation';
+    END IF;
+
     IF OLD."status" = 'PENDING' AND NEW."status" = 'ACTIVE' THEN
         IF NOT EXISTS (SELECT 1 FROM "foundational_designation_scopes" WHERE "designationId" = NEW."id") THEN
             RAISE EXCEPTION 'Designation % has no scope and cannot be activated', NEW."id" USING ERRCODE = 'restrict_violation';
@@ -196,6 +222,11 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER foundational_designations_guard_insert
+BEFORE INSERT ON "foundational_designations"
+FOR EACH ROW
+EXECUTE FUNCTION foundational_designations_guard();
 
 CREATE TRIGGER foundational_designations_guard_update
 BEFORE UPDATE ON "foundational_designations"
@@ -232,3 +263,7 @@ CREATE TRIGGER foundational_designation_scopes_guard
 BEFORE INSERT OR UPDATE OR DELETE ON "foundational_designation_scopes"
 FOR EACH ROW
 EXECUTE FUNCTION foundational_designation_scopes_guard();
+
+-- FLOW-ONB-02 C.4 item 4: the invitation's designationId now points at a real designation. NOT VALID enforces it
+-- for new and changed rows without touching rows written before the table existed, whose ids could not match.
+ALTER TABLE "organisation_invitations" ADD CONSTRAINT "organisation_invitations_designationId_fkey" FOREIGN KEY ("designationId") REFERENCES "foundational_designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID;
