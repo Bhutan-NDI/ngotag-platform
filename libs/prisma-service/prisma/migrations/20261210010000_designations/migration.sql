@@ -1,120 +1,142 @@
--- Flow 5 Part 1 — the designation register. EW-FLOW5-SD §4.1.
+-- Flow 5 Part 1 — the designation register. EW-FLOW5-SD Annex A.1, A.2 and A.6.
 -- Rows are never deleted or overwritten: each is permanent control evidence, so every foreign key is RESTRICT.
 
 -- CreateTable
-CREATE TABLE "designations" (
+CREATE TABLE "foundational_designations" (
     "id" UUID NOT NULL,
     "createDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "createdBy" UUID NOT NULL,
     "lastChangedDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "lastChangedBy" UUID NOT NULL,
+    "kind" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'PENDING',
     "orgId" UUID,
     "legalBasis" TEXT NOT NULL,
-    "status" TEXT NOT NULL DEFAULT 'PENDING',
     "approvedBy" UUID,
     "approvedAt" TIMESTAMPTZ(6),
     "acceptedBy" UUID,
     "acceptedAt" TIMESTAMPTZ(6),
-    "publishingDid" TEXT,
-    "didMethodAtActivation" TEXT,
+    "publishingDid" VARCHAR,
+    "didMethodAtActivation" VARCHAR,
+    "trustRegistryEntryId" INTEGER,
+    "activatedAt" TIMESTAMPTZ(6),
     "effectiveFrom" TIMESTAMPTZ(6),
     "effectiveTo" TIMESTAMPTZ(6),
-    "activatedAt" TIMESTAMPTZ(6),
-    "withdrawnAt" TIMESTAMPTZ(6),
     "withdrawnBy" UUID,
+    "withdrawnAt" TIMESTAMPTZ(6),
+    "withdrawReason" TEXT,
     "reason" TEXT,
 
-    CONSTRAINT "designations_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "foundational_designations_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
-CREATE TABLE "designation_scope_items" (
+CREATE TABLE "foundational_designation_scopes" (
     "id" UUID NOT NULL,
     "createDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdBy" UUID NOT NULL,
     "designationId" UUID NOT NULL,
-    "entityType" TEXT NOT NULL,
-    "credentialType" TEXT NOT NULL,
+    "designationStatus" TEXT NOT NULL DEFAULT 'PENDING',
+    "entityType" VARCHAR NOT NULL,
+    "credentialType" VARCHAR NOT NULL,
 
-    CONSTRAINT "designation_scope_items_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "foundational_designation_scopes_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
-CREATE INDEX "designations_status_idx" ON "designations"("status");
+CREATE INDEX "foundational_designations_status_idx" ON "foundational_designations"("status");
 
 -- CreateIndex
-CREATE INDEX "designations_orgId_idx" ON "designations"("orgId");
+CREATE INDEX "foundational_designations_orgId_status_idx" ON "foundational_designations"("orgId", "status");
 
 -- CreateIndex
-CREATE INDEX "designation_scope_items_entityType_idx" ON "designation_scope_items"("entityType");
+CREATE UNIQUE INDEX "foundational_designations_id_status_key" ON "foundational_designations"("id", "status");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "designation_scope_items_designationId_entityType_credential_key" ON "designation_scope_items"("designationId", "entityType", "credentialType");
+CREATE INDEX "foundational_designation_scopes_entityType_idx" ON "foundational_designation_scopes"("entityType");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "foundational_designation_scopes_designationId_entityType_cr_key" ON "foundational_designation_scopes"("designationId", "entityType", "credentialType");
 
 -- AddForeignKey
-ALTER TABLE "designations" ADD CONSTRAINT "designations_createdBy_fkey" FOREIGN KEY ("createdBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designations_createdBy_fkey" FOREIGN KEY ("createdBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "designations" ADD CONSTRAINT "designations_approvedBy_fkey" FOREIGN KEY ("approvedBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designations_approvedBy_fkey" FOREIGN KEY ("approvedBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "designations" ADD CONSTRAINT "designations_acceptedBy_fkey" FOREIGN KEY ("acceptedBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designations_acceptedBy_fkey" FOREIGN KEY ("acceptedBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "designations" ADD CONSTRAINT "designations_withdrawnBy_fkey" FOREIGN KEY ("withdrawnBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designations_withdrawnBy_fkey" FOREIGN KEY ("withdrawnBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "designations" ADD CONSTRAINT "designations_orgId_fkey" FOREIGN KEY ("orgId") REFERENCES "organisation"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designations_orgId_fkey" FOREIGN KEY ("orgId") REFERENCES "organisation"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "designation_scope_items" ADD CONSTRAINT "designation_scope_items_designationId_fkey" FOREIGN KEY ("designationId") REFERENCES "designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "foundational_designation_scopes" ADD CONSTRAINT "foundational_designation_scopes_designationId_designationS_fkey" FOREIGN KEY ("designationId", "designationStatus") REFERENCES "foundational_designations"("id", "status") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "foundational_designation_scopes" ADD CONSTRAINT "foundational_designation_scopes_createdBy_fkey" FOREIGN KEY ("createdBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 
 -- ---------------------------------------------------------------------------------------------
 -- Rules the database enforces, added by hand: Prisma's schema language cannot express CHECK
 -- constraints or triggers. The service checks each rule first to return the right error; these
 -- are the backstop. Not enforced here, because each needs state outside this row: the approver
--- is a Platform Admin and not the root account, the activation checks (E1–E4), and that the
--- primary DID is a did:ethr.
+-- and the withdrawer are active Platform Admins and not the root account, the activation checks
+-- (P1-P8), and that the primary DID is a did:ethr.
 -- ---------------------------------------------------------------------------------------------
 
-ALTER TABLE "designations"
-  ADD CONSTRAINT "designations_status_check"
+ALTER TABLE "foundational_designations"
+  ADD CONSTRAINT "foundational_designations_kind_check"
+    CHECK ("kind" IN ('NEW_ORGANISATION', 'EXISTING_ORGANISATION')),
+  ADD CONSTRAINT "foundational_designations_status_check"
     CHECK ("status" IN ('PENDING', 'ACTIVE', 'WITHDRAWN')),
-  ADD CONSTRAINT "designations_legal_basis_check"
+  ADD CONSTRAINT "foundational_designations_legal_basis_check"
     CHECK (btrim("legalBasis") <> ''),
+  -- Kind E names its organisation at the proposal; Kind N gets it when the organisation is registered
+  ADD CONSTRAINT "foundational_designations_kind_org_check"
+    CHECK ("kind" = 'NEW_ORGANISATION' OR "orgId" IS NOT NULL),
   -- S2: proposer and approver are distinct
-  ADD CONSTRAINT "designations_distinct_approver_check"
+  ADD CONSTRAINT "foundational_designations_distinct_approver_check"
     CHECK ("approvedBy" IS NULL OR "approvedBy" <> "createdBy"),
-  ADD CONSTRAINT "designations_approval_pair_check"
+  ADD CONSTRAINT "foundational_designations_approval_pair_check"
     CHECK (("approvedBy" IS NULL) = ("approvedAt" IS NULL)),
-  ADD CONSTRAINT "designations_acceptance_pair_check"
+  ADD CONSTRAINT "foundational_designations_acceptance_pair_check"
     CHECK (("acceptedBy" IS NULL) = ("acceptedAt" IS NULL)),
-  -- ACTIVE carries everything the activation recorded (FLOW-ORG-02 step 5)
-  ADD CONSTRAINT "designations_active_check"
+  -- Nothing is ACTIVE without approval, acceptance and what activation recorded
+  ADD CONSTRAINT "foundational_designations_active_check"
     CHECK ("status" <> 'ACTIVE'
            OR ("orgId" IS NOT NULL AND "approvedBy" IS NOT NULL AND "acceptedBy" IS NOT NULL
                AND "publishingDid" IS NOT NULL AND "didMethodAtActivation" IS NOT NULL
-               AND "activatedAt" IS NOT NULL AND "effectiveFrom" IS NOT NULL AND "withdrawnAt" IS NULL)),
-  -- WITHDRAWN names a time and a reason; PENDING has neither activated nor withdrawn
-  ADD CONSTRAINT "designations_withdrawn_check"
-    CHECK ("status" <> 'WITHDRAWN' OR ("withdrawnAt" IS NOT NULL AND btrim(coalesce("reason", '')) <> '')),
-  ADD CONSTRAINT "designations_pending_check"
+               AND "trustRegistryEntryId" IS NOT NULL AND "activatedAt" IS NOT NULL
+               AND "effectiveFrom" IS NOT NULL AND "withdrawnAt" IS NULL)),
+  -- §5.1: a withdrawal names its path; the people's paths name who and why
+  ADD CONSTRAINT "foundational_designations_withdrawal_check"
+    CHECK ("status" <> 'WITHDRAWN'
+           OR ("withdrawnAt" IS NOT NULL AND "withdrawReason" IS NOT NULL
+               AND "withdrawReason" IN ('REFUSED', 'DECLINED', 'HANDOVER_DECLINED', 'INVITATION_EXPIRED', 'WITHDRAWN_BY_NDI')
+               AND ("withdrawReason" = 'INVITATION_EXPIRED' OR "withdrawnBy" IS NOT NULL)
+               AND ("withdrawReason" NOT IN ('REFUSED', 'DECLINED', 'WITHDRAWN_BY_NDI')
+                    OR coalesce(btrim("reason"), '') <> ''))),
+  ADD CONSTRAINT "foundational_designations_pending_check"
     CHECK ("status" <> 'PENDING'
            OR ("activatedAt" IS NULL AND "withdrawnAt" IS NULL AND "effectiveFrom" IS NULL AND "effectiveTo" IS NULL)),
-  ADD CONSTRAINT "designations_effective_check"
+  ADD CONSTRAINT "foundational_designations_effective_check"
     CHECK ("effectiveTo" IS NULL OR ("effectiveFrom" IS NOT NULL AND "effectiveTo" >= "effectiveFrom"));
 
-ALTER TABLE "designation_scope_items"
-  ADD CONSTRAINT "designation_scope_items_entity_type_check"
+ALTER TABLE "foundational_designation_scopes"
+  ADD CONSTRAINT "foundational_designation_scopes_entity_type_check"
     CHECK ("entityType" = btrim("entityType") AND "entityType" <> ''),
-  ADD CONSTRAINT "designation_scope_items_credential_type_check"
+  ADD CONSTRAINT "foundational_designation_scopes_credential_type_check"
     CHECK ("credentialType" = btrim("credentialType") AND "credentialType" <> '');
 
--- The register's lifecycle: PENDING -> ACTIVE or WITHDRAWN, ACTIVE -> WITHDRAWN, WITHDRAWN is terminal.
--- Who proposed, approved and accepted, the organisation, the legal basis and what activation recorded are
--- never overwritten. Activating takes a lock per entity type in scope and refuses when another designation
--- is ACTIVE for any of them (D5, E5), so two concurrent activations cannot both succeed.
-CREATE OR REPLACE FUNCTION designations_guard()
+-- D5: at most one ACTIVE designation per entity type. Activating takes a lock per entity type in scope and
+-- refuses when another designation is ACTIVE for any of them (E5), naming it, so two concurrent activations
+-- cannot both succeed. Also: WITHDRAWN is terminal, ACTIVE never goes back to PENDING, nothing is deleted, and
+-- who proposed, approved and accepted it, its kind, organisation and legal basis are never overwritten.
+CREATE OR REPLACE FUNCTION foundational_designations_guard()
 RETURNS trigger AS $$
 DECLARE
     incumbent_id uuid;
@@ -134,35 +156,37 @@ BEGIN
 
     IF NEW."id" IS DISTINCT FROM OLD."id"
        OR NEW."createdBy" IS DISTINCT FROM OLD."createdBy"
+       OR NEW."kind" IS DISTINCT FROM OLD."kind"
        OR NEW."legalBasis" IS DISTINCT FROM OLD."legalBasis"
        OR (OLD."orgId" IS NOT NULL AND NEW."orgId" IS DISTINCT FROM OLD."orgId")
        OR (OLD."approvedBy" IS NOT NULL AND (NEW."approvedBy" IS DISTINCT FROM OLD."approvedBy" OR NEW."approvedAt" IS DISTINCT FROM OLD."approvedAt"))
        OR (OLD."acceptedBy" IS NOT NULL AND (NEW."acceptedBy" IS DISTINCT FROM OLD."acceptedBy" OR NEW."acceptedAt" IS DISTINCT FROM OLD."acceptedAt")) THEN
-        RAISE EXCEPTION 'Designation %: who proposed, approved and accepted it, its organisation and its legal basis cannot be changed', OLD."id" USING ERRCODE = 'restrict_violation';
+        RAISE EXCEPTION 'Designation %: who proposed, approved and accepted it, its kind, organisation and legal basis cannot be changed', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
 
     IF OLD."status" = 'ACTIVE'
        AND (NEW."publishingDid" IS DISTINCT FROM OLD."publishingDid"
             OR NEW."didMethodAtActivation" IS DISTINCT FROM OLD."didMethodAtActivation"
+            OR NEW."trustRegistryEntryId" IS DISTINCT FROM OLD."trustRegistryEntryId"
             OR NEW."effectiveFrom" IS DISTINCT FROM OLD."effectiveFrom"
             OR NEW."activatedAt" IS DISTINCT FROM OLD."activatedAt") THEN
         RAISE EXCEPTION 'Designation %: what activation recorded cannot be changed', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
 
     IF OLD."status" = 'PENDING' AND NEW."status" = 'ACTIVE' THEN
-        IF NOT EXISTS (SELECT 1 FROM "designation_scope_items" WHERE "designationId" = NEW."id") THEN
+        IF NOT EXISTS (SELECT 1 FROM "foundational_designation_scopes" WHERE "designationId" = NEW."id") THEN
             RAISE EXCEPTION 'Designation % has no scope and cannot be activated', NEW."id" USING ERRCODE = 'restrict_violation';
         END IF;
         FOR scope_type IN
-            SELECT DISTINCT "entityType" FROM "designation_scope_items" WHERE "designationId" = NEW."id" ORDER BY 1
+            SELECT DISTINCT "entityType" FROM "foundational_designation_scopes" WHERE "designationId" = NEW."id" ORDER BY 1
         LOOP
             PERFORM pg_advisory_xact_lock(hashtextextended('designation_active_entity_type:' || scope_type, 0));
         END LOOP;
         SELECT d."id", s."entityType" INTO incumbent_id, incumbent_type
-        FROM "designations" d
-        JOIN "designation_scope_items" s ON s."designationId" = d."id"
+        FROM "foundational_designations" d
+        JOIN "foundational_designation_scopes" s ON s."designationId" = d."id"
         WHERE d."status" = 'ACTIVE' AND d."id" <> NEW."id"
-          AND s."entityType" IN (SELECT "entityType" FROM "designation_scope_items" WHERE "designationId" = NEW."id")
+          AND s."entityType" IN (SELECT "entityType" FROM "foundational_designation_scopes" WHERE "designationId" = NEW."id")
         ORDER BY d."id" LIMIT 1;
         IF incumbent_id IS NOT NULL THEN
             RAISE EXCEPTION 'Designation % is already ACTIVE for entity type %', incumbent_id, incumbent_type USING ERRCODE = 'restrict_violation';
@@ -173,34 +197,38 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER designations_guard_update
-BEFORE UPDATE ON "designations"
+CREATE TRIGGER foundational_designations_guard_update
+BEFORE UPDATE ON "foundational_designations"
 FOR EACH ROW
-EXECUTE FUNCTION designations_guard();
+EXECUTE FUNCTION foundational_designations_guard();
 
-CREATE TRIGGER designations_guard_delete
-BEFORE DELETE ON "designations"
+CREATE TRIGGER foundational_designations_guard_delete
+BEFORE DELETE ON "foundational_designations"
 FOR EACH ROW
-EXECUTE FUNCTION designations_guard();
+EXECUTE FUNCTION foundational_designations_guard();
 
--- The scope is added while the designation is PENDING, and never updated or deleted (D6, S3).
-CREATE OR REPLACE FUNCTION designation_scope_items_guard()
+-- A.2, D6: a scope pair is written with the proposal and never changed. Only the copy of the designation's
+-- status moves, through the composite foreign key. A pair cannot be added once the designation has left PENDING.
+CREATE OR REPLACE FUNCTION foundational_designation_scopes_guard()
 RETURNS trigger AS $$
-DECLARE
-    parent_status text;
 BEGIN
-    IF TG_OP <> 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'A designation''s scope cannot be changed or removed' USING ERRCODE = 'restrict_violation';
     END IF;
-    SELECT "status" INTO parent_status FROM "designations" WHERE "id" = NEW."designationId" FOR SHARE;
-    IF parent_status IS DISTINCT FROM 'PENDING' THEN
-        RAISE EXCEPTION 'The scope of designation % cannot be added to once it is %', NEW."designationId", parent_status USING ERRCODE = 'restrict_violation';
+    IF TG_OP = 'UPDATE' THEN
+        IF (to_jsonb(NEW) - 'designationStatus') IS DISTINCT FROM (to_jsonb(OLD) - 'designationStatus') THEN
+            RAISE EXCEPTION 'A designation''s scope cannot be changed or removed' USING ERRCODE = 'restrict_violation';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW."designationStatus" <> 'PENDING' THEN
+        RAISE EXCEPTION 'The scope of designation % cannot be added to once it is %', NEW."designationId", NEW."designationStatus" USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER designation_scope_items_guard
-BEFORE INSERT OR UPDATE OR DELETE ON "designation_scope_items"
+CREATE TRIGGER foundational_designation_scopes_guard
+BEFORE INSERT OR UPDATE OR DELETE ON "foundational_designation_scopes"
 FOR EACH ROW
-EXECUTE FUNCTION designation_scope_items_guard();
+EXECUTE FUNCTION foundational_designation_scopes_guard();
