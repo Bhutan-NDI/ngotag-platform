@@ -286,14 +286,19 @@ export interface DesignationSummary {
 }
 
 /**
- * Why a Kind N designation ended with its Kind O invitation (EW-FLOW5-SD §5.1, D18). Recorded as the
- * designation's `reason`; the invitation keeps the person's own words (rejectReason, revokeReason).
+ * Why a Kind N designation ended with its Kind O invitation: the designation's `withdrawReason`
+ * (EW-FLOW5-SD Annex A.1, §5.1, D18). The person's own words, where there are any, go in its `reason`.
  */
 export enum DesignationWithdrawalReason {
+  /** E12: the second Platform Admin refused the invitation. Needs a reason. */
+  REFUSED = 'REFUSED',
+  /** E6, D18: the invitation expired. Withdrawn by no one. */
   INVITATION_EXPIRED = 'INVITATION_EXPIRED',
-  INVITATION_REJECTED = 'INVITATION_REJECTED',
+  /** A Platform Admin revoked the invitation. */
   INVITATION_REVOKED = 'INVITATION_REVOKED',
+  /** The official declined the invitation. */
   INVITATION_DECLINED = 'INVITATION_DECLINED',
+  /** The invitation was void at acceptance (step 8 re-check). Withdrawn by no one. */
   INVITATION_VOID = 'INVITATION_VOID'
 }
 
@@ -330,7 +335,14 @@ export interface InvitationDesignations {
   withdraw(
     tx: OrganisationInvitationStore,
     designationId: string,
-    withdrawal: { reason: DesignationWithdrawalReason; withdrawnBy: string | null; changedBy: string; at: Date }
+    withdrawal: {
+      withdrawReason: DesignationWithdrawalReason;
+      /** The person's own words, or null. */
+      reason: string | null;
+      withdrawnBy: string | null;
+      changedBy: string;
+      at: Date;
+    }
   ): Promise<void>;
   /** Status, legal basis and scope by designation id; an unknown id is left out. */
   describe(tx: OrganisationInvitationStore | null, designationIds: string[]): Promise<Map<string, DesignationSummary>>;

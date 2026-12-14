@@ -444,7 +444,7 @@ export class OrganisationInvitationsService {
       if (!updated) {
         throw invitationError(InvitationErrorCode.WRONG_STATE);
       }
-      await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_REJECTED, actor.id, now);
+      await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.REFUSED, actor.id, now, rejectReason);
       await this.record(tx, 'REJECTED', updated, actor.id, { reason: rejectReason });
       return updated;
     });
@@ -665,7 +665,14 @@ export class OrganisationInvitationsService {
         lastChangedDateTime: now
       });
       if (updated) {
-        await this.withdrawDesignation(tx, updated, DesignationWithdrawalReason.INVITATION_REVOKED, actor.id, now);
+        await this.withdrawDesignation(
+          tx,
+          updated,
+          DesignationWithdrawalReason.INVITATION_REVOKED,
+          actor.id,
+          now,
+          revokeReason
+        );
         await this.record(tx, 'REVOKED', updated, actor.id, revokeReason ? { reason: revokeReason } : undefined);
       }
       return updated;
@@ -1054,12 +1061,14 @@ export class OrganisationInvitationsService {
   private async withdrawDesignation(
     tx: OrganisationInvitationStore,
     invitation: OrganisationInvitation,
-    reason: DesignationWithdrawalReason,
+    withdrawReason: DesignationWithdrawalReason,
     withdrawnBy: string | null,
-    at: Date
+    at: Date,
+    reason: string | null = null
   ): Promise<void> {
     if (invitation.designationId) {
       await this.designations.withdraw(tx, invitation.designationId, {
+        withdrawReason,
         reason,
         withdrawnBy,
         changedBy: invitation.lastChangedBy,

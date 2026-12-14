@@ -24,7 +24,12 @@ import {
   MarkedRootAccountPolicy,
   PrismaInvitationDesignations
 } from '../organisation-invitations.adapters';
-import { InvitationActor, InvitationKind, InvitationStatus } from '../organisation-invitations.types';
+import {
+  InvitationActor,
+  InvitationErrorCode,
+  InvitationKind,
+  InvitationStatus
+} from '../organisation-invitations.types';
 
 const url = process.env.ORGANISATION_INVITATIONS_TEST_DB_URL;
 const ROOT_EMAIL = 'root@ndi.bt';
@@ -62,7 +67,7 @@ const DESIGNATION = {
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "organisation_invitations", "designation_scope_items", "designations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+      'TRUNCATE "organisation_invitations", "foundational_designation_scopes", "foundational_designations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -323,7 +328,7 @@ const DESIGNATION = {
         where: { id: invitationId },
         select: { designationId: true }
       });
-      return prisma.designations.findUniqueOrThrow({
+      return prisma.foundational_designations.findUniqueOrThrow({
         where: { id: designationId },
         include: { scope: { select: { entityType: true, credentialType: true }, orderBy: { entityType: 'asc' } } }
       });
@@ -342,6 +347,7 @@ const DESIGNATION = {
     it('issue, approve and accept write the designation through its own tables, PENDING to the end', async () => {
       const id = await issue('Name@Agency.gov.bt');
       expect(await designationOf(id)).toMatchObject({
+        kind: 'NEW_ORGANISATION',
         status: 'PENDING',
         createdBy: ids.dorji,
         legalBasis: DESIGNATION.legalBasis,
@@ -362,14 +368,22 @@ const DESIGNATION = {
       });
     });
 
-    it('a refusal withdraws it with the reason and who refused, and the table then refuses any change', async () => {
+    it('a refusal withdraws it as REFUSED, with the reason and who refused, and the table then refuses any change', async () => {
       const id = await issue('refused@cra.gov.bt');
       await service.reject(await actor(ids.pema), id, 'Wrong agency');
 
       const designation = await designationOf(id);
-      expect(designation).toMatchObject({ status: 'WITHDRAWN', reason: 'INVITATION_REJECTED', withdrawnBy: ids.pema });
+      expect(designation).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'REFUSED',
+        reason: 'Wrong agency',
+        withdrawnBy: ids.pema
+      });
       await expect(
-        prisma.designations.update({ where: { id: designation.id as string }, data: { status: 'PENDING' } })
+        prisma.foundational_designations.update({
+          where: { id: designation.id as string },
+          data: { status: 'PENDING' }
+        })
       ).rejects.toThrow(/withdrawn and cannot change/);
     });
 
@@ -383,10 +397,74 @@ const DESIGNATION = {
 
       expect(await designationOf(id)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: 'INVITATION_EXPIRED',
+        withdrawReason: 'INVITATION_EXPIRED',
+        reason: null,
         withdrawnBy: null,
         lastChangedBy: ids.dorji
       });
+    });
+
+    it('a revoke with no reason given withdraws it as INVITATION_REVOKED, by the admin who revoked', async () => {
+      const id = await issue('revoked@cra.gov.bt');
+      await service.revoke(await actor(ids.dorji), id, undefined);
+
+      expect(await designationOf(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'INVITATION_REVOKED',
+        reason: null,
+        withdrawnBy: ids.dorji
+      });
+    });
+
+    it('a decline withdraws it as INVITATION_DECLINED, by the official, with no reason asked', async () => {
+      const id = await issue('Name@Agency.gov.bt');
+      await service.approve(await actor(ids.pema), id);
+      await service.decline(await actor(ids.invitee), id);
+
+      expect(await designationOf(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'INVITATION_DECLINED',
+        reason: null,
+        withdrawnBy: ids.invitee
+      });
+    });
+
+    it('an invitation void at acceptance withdraws it as INVITATION_VOID, by no one', async () => {
+      const id = await issue('Name@Agency.gov.bt');
+      await service.approve(await actor(ids.pema), id);
+      await prisma.user_org_roles.deleteMany({ where: { userId: ids.dorji, orgId: ids.adminOrg } });
+      try {
+        await expect(service.accept(await actor(ids.invitee), id)).rejects.toMatchObject({
+          response: { code: InvitationErrorCode.E6_VOID }
+        });
+      } finally {
+        await prisma.user_org_roles.create({
+          data: { userId: ids.dorji, orgRoleId: ids.adminRole, orgId: ids.adminOrg }
+        });
+      }
+
+      expect(await designationOf(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'INVITATION_VOID',
+        reason: null,
+        withdrawnBy: null,
+        acceptedBy: null
+      });
+    });
+
+    it('deleting an official named only on a designation (they declined) is refused with a clear error', async () => {
+      const official = randomUUID();
+      await prisma.user.create({ data: { id: official, email: 'decliner@cra.gov.bt', isEmailVerified: true } });
+      await prisma.user_identity_anchor.create({ data: anchored(official) });
+      const id = await issue('decliner@cra.gov.bt');
+      await service.approve(await actor(ids.pema), id);
+      await service.decline(await actor(official), id);
+      const users = new UserRepository(prisma as unknown as PrismaService, { error: jest.fn() } as unknown as Logger);
+
+      const refusal = await users.deleteUserAndRelatedData(official).catch((error) => error);
+      expect(refusal).toBeInstanceOf(ConflictException);
+      expect(refusal.message).toMatch(/foundational-issuer designation/);
+      expect(await prisma.user.count({ where: { id: official } })).toBe(1);
     });
 
     it('the foreign key refuses a designation id that names nothing, and one designation has one invitation', async () => {

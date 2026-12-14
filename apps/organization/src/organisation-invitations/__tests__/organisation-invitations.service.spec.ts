@@ -54,6 +54,7 @@ interface Person extends InvitationActor {
 /** A designation row, as the register's tables hold it (migration 20261210010000_designations). */
 interface FakeDesignation {
   id: string;
+  kind: 'NEW_ORGANISATION' | 'EXISTING_ORGANISATION';
   createdBy: string;
   lastChangedBy: string;
   legalBasis: string;
@@ -63,8 +64,13 @@ interface FakeDesignation {
   acceptedBy: string | null;
   withdrawnBy: string | null;
   withdrawnAt: Date | null;
+  withdrawReason: string | null;
   reason: string | null;
 }
+
+/** EW-FLOW5-SD Annex A.1's withdrawal check, as the table enforces it. */
+const REASON_REQUIRED = new Set(['REFUSED', 'DECLINED', 'WITHDRAWN_BY_NDI']);
+const WITHDRAWN_BY_NO_ONE = new Set(['INVITATION_EXPIRED', 'INVITATION_VOID']);
 
 class FakeStore implements OrganisationInvitationStore {
   rows = new Map<string, OrganisationInvitation>();
@@ -257,6 +263,7 @@ class FakeDesignations implements InvitationDesignations {
     const id = randomUUID();
     store.designations.set(id, {
       id,
+      kind: 'NEW_ORGANISATION',
       createdBy: proposal.proposedBy,
       lastChangedBy: proposal.proposedBy,
       legalBasis: proposal.legalBasis,
@@ -266,6 +273,7 @@ class FakeDesignations implements InvitationDesignations {
       acceptedBy: null,
       withdrawnBy: null,
       withdrawnAt: null,
+      withdrawReason: null,
       reason: null
     });
     return id;
@@ -295,15 +303,29 @@ class FakeDesignations implements InvitationDesignations {
   async withdraw(
     tx: OrganisationInvitationStore,
     id: string,
-    withdrawal: { reason: DesignationWithdrawalReason; withdrawnBy: string | null; changedBy: string; at: Date }
+    withdrawal: {
+      withdrawReason: DesignationWithdrawalReason;
+      reason: string | null;
+      withdrawnBy: string | null;
+      changedBy: string;
+      at: Date;
+    }
   ): Promise<void> {
     const row = this.inTransaction(tx).designations.get(id);
     if ('PENDING' === row?.status) {
+      const { withdrawReason, reason, withdrawnBy } = withdrawal;
+      if (
+        (REASON_REQUIRED.has(withdrawReason) && !reason?.trim()) ||
+        (!WITHDRAWN_BY_NO_ONE.has(withdrawReason) && !withdrawnBy)
+      ) {
+        throw new Error('foundational_designations_withdrawal_check'); // the table's CHECK
+      }
       Object.assign(row, {
         status: 'WITHDRAWN',
-        withdrawnBy: withdrawal.withdrawnBy,
+        withdrawnBy,
         withdrawnAt: withdrawal.at,
-        reason: withdrawal.reason,
+        withdrawReason,
+        reason,
         lastChangedBy: withdrawal.changedBy
       });
     }
@@ -939,6 +961,11 @@ describe('OrganisationInvitationsService', () => {
     beforeEach(() => {
       official = ctx.person('Official', { email: 'registrar@cra.gov.bt' });
     });
+    const WITHDRAWN_BY_NDI = {
+      status: 'WITHDRAWN',
+      withdrawReason: 'WITHDRAWN_BY_NDI',
+      reason: 'Withdrawn by a Platform Admin'
+    };
     const designationOf = (invitation: OrganisationInvitation): FakeDesignation =>
       ctx.store.designations.get(ctx.store.rows.get(invitation.id)?.designationId);
     const issue = async (): Promise<OrganisationInvitation> =>
@@ -995,14 +1022,14 @@ describe('OrganisationInvitationsService', () => {
 
     it('a designation withdrawn by NDI meanwhile (FLOW-ORG-02 A3) cannot be approved: nothing changes, nothing is sent', async () => {
       const invitation = await issue();
-      Object.assign(designationOf(invitation), { status: 'WITHDRAWN', reason: 'Withdrawn by a Platform Admin' });
+      Object.assign(designationOf(invitation), WITHDRAWN_BY_NDI);
 
       expect(await codeOf(ctx.service.approve(pema, invitation.id))).toBe(InvitationErrorCode.WRONG_STATE);
       expect(ctx.store.rows.get(invitation.id)).toMatchObject({
         status: InvitationStatus.PENDING_APPROVAL,
         approvedBy: null
       });
-      expect(designationOf(invitation)).toMatchObject({ approvedBy: null, reason: 'Withdrawn by a Platform Admin' });
+      expect(designationOf(invitation)).toMatchObject({ approvedBy: null, ...WITHDRAWN_BY_NDI });
       expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
     });
 
@@ -1010,22 +1037,39 @@ describe('OrganisationInvitationsService', () => {
       [
         'refused by the second admin',
         async (i: OrganisationInvitation): Promise<unknown> => ctx.service.reject(pema, i.id, 'Not this authority'),
-        DesignationWithdrawalReason.INVITATION_REJECTED,
+        DesignationWithdrawalReason.REFUSED,
+        'Not this authority',
         (): string => pema.id
       ],
       [
         'withdrawn by its inviter before approval',
         async (i: OrganisationInvitation): Promise<unknown> => ctx.service.revoke(dorji, i.id, 'Wrong address'),
         DesignationWithdrawalReason.INVITATION_REVOKED,
+        'Wrong address',
+        (): string => dorji.id
+      ],
+      [
+        'withdrawn by its inviter with no reason given',
+        async (i: OrganisationInvitation): Promise<unknown> => ctx.service.revoke(dorji, i.id, undefined),
+        DesignationWithdrawalReason.INVITATION_REVOKED,
+        null,
         (): string => dorji.id
       ]
-    ])('awaiting approval, %s: the designation is WITHDRAWN with it', async (_label, end, reason, by) => {
-      const invitation = await issue();
-      await end(invitation);
+    ])(
+      'awaiting approval, %s: the designation is WITHDRAWN with it',
+      async (_label, end, withdrawReason, reason, by) => {
+        const invitation = await issue();
+        await end(invitation);
 
-      expect(designationOf(invitation)).toMatchObject({ status: 'WITHDRAWN', reason, withdrawnBy: by() });
-      expect(designationOf(invitation).withdrawnAt).toBeInstanceOf(Date);
-    });
+        expect(designationOf(invitation)).toMatchObject({
+          status: 'WITHDRAWN',
+          withdrawReason,
+          reason,
+          withdrawnBy: by()
+        });
+        expect(designationOf(invitation).withdrawnAt).toBeInstanceOf(Date);
+      }
+    );
 
     it('E6 / D18: never approved, it expires and the designation is WITHDRAWN, reason INVITATION_EXPIRED, by no one', async () => {
       const invitation = await issue();
@@ -1034,7 +1078,7 @@ describe('OrganisationInvitationsService', () => {
       expect(ctx.store.rows.get(invitation.id)?.status).toBe(InvitationStatus.EXPIRED);
       expect(designationOf(invitation)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
         withdrawnBy: null,
         lastChangedBy: dorji.id
       });
@@ -1046,7 +1090,7 @@ describe('OrganisationInvitationsService', () => {
 
       expect(designationOf(sent)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
         withdrawnBy: null,
         approvedBy: pema.id
       });
@@ -1059,7 +1103,7 @@ describe('OrganisationInvitationsService', () => {
       expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E4_EXPIRED);
       expect(designationOf(sent)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_EXPIRED
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED
       });
     });
 
@@ -1069,7 +1113,8 @@ describe('OrganisationInvitationsService', () => {
 
       expect(designationOf(sent)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_REVOKED,
+        withdrawReason: DesignationWithdrawalReason.INVITATION_REVOKED,
+        reason: 'Superseded',
         withdrawnBy: pema.id
       });
     });
@@ -1080,7 +1125,8 @@ describe('OrganisationInvitationsService', () => {
 
       expect(designationOf(sent)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_DECLINED,
+        withdrawReason: DesignationWithdrawalReason.INVITATION_DECLINED,
+        reason: null,
         withdrawnBy: official.id
       });
     });
@@ -1104,7 +1150,8 @@ describe('OrganisationInvitationsService', () => {
       expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
       expect(designationOf(sent)).toMatchObject({
         status: 'WITHDRAWN',
-        reason: DesignationWithdrawalReason.INVITATION_VOID,
+        withdrawReason: DesignationWithdrawalReason.INVITATION_VOID,
+        reason: null,
         withdrawnBy: null,
         acceptedBy: null
       });
@@ -1112,12 +1159,12 @@ describe('OrganisationInvitationsService', () => {
 
     it('a designation withdrawn by NDI before acceptance (FLOW-ORG-02 A3): the invitation is VOID and grants nothing', async () => {
       const sent = await issueAndApprove();
-      Object.assign(designationOf(sent), { status: 'WITHDRAWN', reason: 'Withdrawn by a Platform Admin' });
+      Object.assign(designationOf(sent), WITHDRAWN_BY_NDI);
 
       expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
       expect(ctx.store.rows.get(sent.id)).toMatchObject({ status: InvitationStatus.VOID, acceptedBy: null });
       // NDI's own withdrawal stands: the void does not overwrite its reason.
-      expect(designationOf(sent)).toMatchObject({ reason: 'Withdrawn by a Platform Admin', acceptedBy: null });
+      expect(designationOf(sent)).toMatchObject({ ...WITHDRAWN_BY_NDI, acceptedBy: null });
     });
 
     it('one with no designation (issued before this release, or by an older service) is not approved', async () => {

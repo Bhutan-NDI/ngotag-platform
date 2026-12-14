@@ -284,13 +284,20 @@ export class PrismaInvitationDesignations implements InvitationDesignations {
     store: OrganisationInvitationStore,
     proposal: { proposedBy: string; legalBasis: string; scope: DesignationScopeItem[] }
   ): Promise<string> {
-    const { id } = await this.tx(store).designations.create({
+    const { id } = await this.tx(store).foundational_designations.create({
       data: {
+        kind: 'NEW_ORGANISATION',
         createdBy: proposal.proposedBy,
         lastChangedBy: proposal.proposedBy,
         legalBasis: proposal.legalBasis,
         status: 'PENDING',
-        scope: { create: proposal.scope.map(({ entityType, credentialType }) => ({ entityType, credentialType })) }
+        scope: {
+          create: proposal.scope.map(({ entityType, credentialType }) => ({
+            entityType,
+            credentialType,
+            createdBy: proposal.proposedBy
+          }))
+        }
       },
       select: { id: true }
     });
@@ -298,7 +305,7 @@ export class PrismaInvitationDesignations implements InvitationDesignations {
   }
 
   async recordApproval(store: OrganisationInvitationStore, id: string, approvedBy: string, at: Date): Promise<boolean> {
-    const { count } = await this.tx(store).designations.updateMany({
+    const { count } = await this.tx(store).foundational_designations.updateMany({
       where: { id, status: 'PENDING', approvedBy: null },
       data: { approvedBy, approvedAt: at, lastChangedBy: approvedBy, lastChangedDateTime: at }
     });
@@ -311,7 +318,7 @@ export class PrismaInvitationDesignations implements InvitationDesignations {
     acceptedBy: string,
     at: Date
   ): Promise<boolean> {
-    const { count } = await this.tx(store).designations.updateMany({
+    const { count } = await this.tx(store).foundational_designations.updateMany({
       where: { id, status: 'PENDING', acceptedBy: null },
       data: { acceptedBy, acceptedAt: at, lastChangedBy: acceptedBy, lastChangedDateTime: at }
     });
@@ -321,14 +328,21 @@ export class PrismaInvitationDesignations implements InvitationDesignations {
   async withdraw(
     store: OrganisationInvitationStore,
     id: string,
-    withdrawal: { reason: DesignationWithdrawalReason; withdrawnBy: string | null; changedBy: string; at: Date }
+    withdrawal: {
+      withdrawReason: DesignationWithdrawalReason;
+      reason: string | null;
+      withdrawnBy: string | null;
+      changedBy: string;
+      at: Date;
+    }
   ): Promise<void> {
-    await this.tx(store).designations.updateMany({
+    await this.tx(store).foundational_designations.updateMany({
       where: { id, status: 'PENDING' },
       data: {
         status: 'WITHDRAWN',
         withdrawnAt: withdrawal.at,
         withdrawnBy: withdrawal.withdrawnBy,
+        withdrawReason: withdrawal.withdrawReason,
         reason: withdrawal.reason,
         lastChangedBy: withdrawal.changedBy,
         lastChangedDateTime: withdrawal.at
@@ -341,7 +355,7 @@ export class PrismaInvitationDesignations implements InvitationDesignations {
     if (!unique.length) {
       return new Map();
     }
-    const rows = await (store ? this.tx(store) : this.prisma).designations.findMany({
+    const rows = await (store ? this.tx(store) : this.prisma).foundational_designations.findMany({
       where: { id: { in: unique } },
       select: {
         id: true,

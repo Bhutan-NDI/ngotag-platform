@@ -10,7 +10,7 @@ UPDATE "organisation_invitations" SET "designationId" = NULL WHERE "designationI
 -- RESTRICT, as every other key on both tables: neither record is ever deleted.
 ALTER TABLE "organisation_invitations"
   ADD CONSTRAINT "organisation_invitations_designationId_fkey"
-    FOREIGN KEY ("designationId") REFERENCES "designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+    FOREIGN KEY ("designationId") REFERENCES "foundational_designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- One invitation per designation: the invitation's approval, acceptance and end are the designation's.
 CREATE UNIQUE INDEX "organisation_invitations_designationId_key"
