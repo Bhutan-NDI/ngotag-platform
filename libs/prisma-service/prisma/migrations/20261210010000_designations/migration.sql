@@ -239,9 +239,13 @@ FOR EACH ROW
 EXECUTE FUNCTION foundational_designations_guard();
 
 -- A.2, D6: a scope pair is written with the proposal and never changed. Only the copy of the designation's
--- status moves, through the composite foreign key. A pair cannot be added once the designation has left PENDING.
+-- status moves, through the composite foreign key. A pair cannot be added once the designation has left PENDING
+-- or has its second approval: the operating scope stays the two-person-approved scope. The parent row is locked
+-- FOR SHARE so an approval and an insert cannot cross.
 CREATE OR REPLACE FUNCTION foundational_designation_scopes_guard()
 RETURNS trigger AS $$
+DECLARE
+    approver uuid;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'A designation''s scope cannot be changed or removed' USING ERRCODE = 'restrict_violation';
@@ -254,6 +258,10 @@ BEGIN
     END IF;
     IF NEW."designationStatus" <> 'PENDING' THEN
         RAISE EXCEPTION 'The scope of designation % cannot be added to once it is %', NEW."designationId", NEW."designationStatus" USING ERRCODE = 'restrict_violation';
+    END IF;
+    SELECT "approvedBy" INTO approver FROM "foundational_designations" WHERE "id" = NEW."designationId" FOR SHARE;
+    IF approver IS NOT NULL THEN
+        RAISE EXCEPTION 'The scope of designation % cannot be added to once it is approved', NEW."designationId" USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN NEW;
 END;

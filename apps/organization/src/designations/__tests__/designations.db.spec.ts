@@ -31,7 +31,17 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       data: { designationId, designationStatus, createdBy: ids.proposer, entityType, credentialType }
     });
 
-  async function pending(entityTypes: string[], extra: Record<string, unknown> = {}): Promise<string> {
+  const approval = (): Record<string, unknown> => ({
+    approvedBy: ids.approver,
+    approvedAt: new Date(),
+    acceptedBy: ids.officer,
+    acceptedAt: new Date()
+  });
+
+  const approve = (id: string): Promise<unknown> =>
+    prisma.foundational_designations.update({ where: { id }, data: approval() });
+
+  async function unapproved(entityTypes: string[], extra: Record<string, unknown> = {}): Promise<string> {
     const id = randomUUID();
     await prisma.foundational_designations.create({
       data: {
@@ -41,16 +51,21 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         kind: 'NEW_ORGANISATION',
         legalBasis: 'Act 12, section 3',
         orgId: ids.authority,
-        approvedBy: ids.approver,
-        approvedAt: new Date(),
-        acceptedBy: ids.officer,
-        acceptedAt: new Date(),
         ...extra
       }
     });
     for (const entityType of entityTypes) {
       await addPair(id, entityType, 'FOUNDATIONAL');
     }
+    return id;
+  }
+
+  async function pending(entityTypes: string[], extra: Record<string, unknown> = {}): Promise<string> {
+    if (['approvedBy', 'approvedAt', 'acceptedBy', 'acceptedAt'].some((key) => key in extra)) {
+      return unapproved(entityTypes, { ...approval(), ...extra });
+    }
+    const id = await unapproved(entityTypes, extra);
+    await approve(id);
     return id;
   }
 
@@ -155,7 +170,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
 
     it('refuses a blank or untrimmed scope value', async () => {
-      const id = await pending([]);
+      const id = await unapproved([]);
       for (const [entityType, credentialType] of [
         [' ', 'FOUNDATIONAL'],
         ['registered_company ', 'FOUNDATIONAL'],
@@ -168,13 +183,14 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
 
     it('refuses the same pair twice in one designation', async () => {
-      const id = await pending(['registered_company']);
+      const id = await unapproved(['registered_company']);
       await expect(addPair(id, 'registered_company', 'FOUNDATIONAL')).rejects.toThrow(/Unique constraint/);
     });
 
     it('allows two credential types for one entity type', async () => {
-      const id = await pending(['registered_company']);
+      const id = await unapproved(['registered_company']);
       await expect(addPair(id, 'registered_company', 'LICENCE')).resolves.toBeTruthy();
+      await approve(id);
       await expect(activate(id)).resolves.toBeTruthy();
     });
   });
@@ -333,10 +349,70 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       );
     });
 
-    it('must carry the real status of the designation', async () => {
+    it('cannot be added with a stale PENDING status once the designation is ACTIVE', async () => {
       const id = await pending(['registered_company']);
       await activate(id);
-      await expect(addPair(id, 'ngo', 'FOUNDATIONAL', 'PENDING')).rejects.toThrow(/Foreign key constraint/);
+      await expect(addPair(id, 'ngo', 'FOUNDATIONAL', 'PENDING')).rejects.toThrow(
+        /cannot be added to once it is approved/
+      );
+    });
+
+    it('can be added until the second approval, and not after', async () => {
+      const id = await unapproved(['registered_company']);
+      await expect(addPair(id, 'ngo', 'FOUNDATIONAL')).resolves.toBeTruthy();
+      await approve(id);
+      await expect(addPair(id, 'charity', 'FOUNDATIONAL')).rejects.toThrow(/cannot be added to once it is approved/);
+      await expect(activate(id)).resolves.toBeTruthy();
+      const pairs = await prisma.foundational_designation_scopes.findMany({ where: { designationId: id } });
+      expect(pairs.map((p) => p.entityType).sort()).toEqual(['ngo', 'registered_company']);
+    });
+
+    it('cannot be added by a transaction that started before an approval committed', async () => {
+      const id = await unapproved(['registered_company']);
+      const [a, b] = [client(), client()];
+      let release: () => void = () => undefined;
+      let holding: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const held = new Promise<void>((resolve) => (holding = resolve));
+      try {
+        const approving = a.$transaction(
+          async (tx) => {
+            await tx.foundational_designations.update({ where: { id }, data: approval() });
+            holding();
+            await gate;
+          },
+          { timeout: 20000 }
+        );
+        await held;
+        const inserting = b.foundational_designation_scopes
+          .create({
+            data: {
+              designationId: id,
+              designationStatus: 'PENDING',
+              createdBy: ids.proposer,
+              entityType: 'ngo',
+              credentialType: 'FOUNDATIONAL'
+            }
+          })
+          .then(
+            () => 'inserted',
+            (error: Error) => String(error)
+          );
+        for (let attempt = 0; 100 > attempt; attempt++) {
+          const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+            SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted`;
+          if (0 < waiting) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        release();
+        await approving;
+        expect(await inserting).toMatch(/cannot be added to once it is approved/);
+      } finally {
+        release();
+        await Promise.all([a.$disconnect(), b.$disconnect()]);
+      }
     });
 
     it('is needed to activate', async () => {
