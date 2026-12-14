@@ -7,6 +7,7 @@ import {
   Post,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
   Body,
   HttpStatus,
   Res,
@@ -40,6 +41,7 @@ import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler
 import { Roles } from '../authz/decorators/roles.decorator';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { orgRoleNames } from '../authz/org-role-names';
 import { Validator } from '@credebl/common/validator';
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { CreateNewDidDto } from './dto/create-new-did.dto';
@@ -327,6 +329,16 @@ export class AgentController {
     @Res() res: Response
   ): Promise<Response> {
     Validator.validateDid(createDidDto);
+
+    if (
+      createDidDto.isPrimaryDid &&
+      ![OrgRoles.OWNER, OrgRoles.ADMIN].some((role) => orgRoleNames(user, orgId).includes(role))
+    ) {
+      throw new ForbiddenException(ResponseMessages.organisation.error.roleNotMatch, {
+        cause: new Error(),
+        description: ResponseMessages.errorMessages.forbidden
+      });
+    }
 
     if (createDidDto.seed && seedLength !== createDidDto.seed.length) {
       this.logger.error(`seed must be at most 32 characters.`);
