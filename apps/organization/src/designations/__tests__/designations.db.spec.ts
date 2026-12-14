@@ -9,7 +9,7 @@
  *     POOL_DATABASE_URL=$DATABASE_URL npx prisma migrate deploy --schema libs/prisma-service/prisma/schema.prisma
  *   DESIGNATIONS_TEST_DB_URL=$DATABASE_URL npx jest --runInBand designations.db
  */
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
@@ -114,7 +114,6 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
     it.each([
       ['an unknown kind', { kind: 'OTHER' }, 'foundational_designations_kind_check'],
-      ['an unknown status', { status: 'SUSPENDED' }, 'foundational_designations_status_check'],
       ['a blank legal basis', { legalBasis: '  ' }, 'foundational_designations_legal_basis_check'],
       [
         'Kind E with no organisation',
@@ -124,6 +123,13 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ['the proposer as approver', { approvedBy: ids.proposer }, 'foundational_designations_distinct_approver_check'],
       ['an approver without a time', { approvedAt: null }, 'foundational_designations_approval_pair_check'],
       ['an acceptor without a time', { acceptedAt: null }, 'foundational_designations_acceptance_pair_check'],
+      ['PENDING with an activation time', { activatedAt: new Date() }, 'foundational_designations_pending_check']
+    ])('refuses %s', async (_name, change, constraint) => {
+      await expect(pending([], change)).rejects.toThrow(constraint);
+    });
+
+    it.each([
+      ['an unknown status', { status: 'SUSPENDED' }, 'foundational_designations_status_check'],
       ['ACTIVE with nothing recorded by activation', { status: 'ACTIVE' }, 'foundational_designations_active_check'],
       [
         'ACTIVE without a Trust Registry entry',
@@ -134,10 +140,18 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         'WITHDRAWN with no reason',
         { status: 'WITHDRAWN', withdrawnAt: new Date() },
         'foundational_designations_withdrawal_check'
-      ],
-      ['PENDING with an activation time', { activatedAt: new Date() }, 'foundational_designations_pending_check']
-    ])('refuses %s', async (_name, change, constraint) => {
-      await expect(pending([], change)).rejects.toThrow(constraint);
+      ]
+    ])('refuses an update to %s', async (_name, change, constraint) => {
+      const id = await pending(['registered_company']);
+      await expect(prisma.foundational_designations.update({ where: { id }, data: change })).rejects.toThrow(
+        constraint
+      );
+    });
+
+    it.each(['ACTIVE', 'WITHDRAWN'])('refuses a designation inserted as %s', async (status) => {
+      await expect(
+        pending([], { status, ...activation(), withdrawnAt: new Date(), withdrawReason: 'REFUSED' })
+      ).rejects.toThrow(/must start PENDING/);
     });
 
     it('refuses a blank or untrimmed scope value', async () => {
@@ -171,7 +185,10 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ['DECLINED', { withdrawnBy: ids.officer, reason: 'We decline' }],
       ['HANDOVER_DECLINED', { withdrawnBy: ids.officer, reason: null }],
       ['WITHDRAWN_BY_NDI', { withdrawnBy: ids.approver, reason: 'Withdrawn' }],
-      ['INVITATION_EXPIRED', { withdrawnBy: null, reason: null }]
+      ['INVITATION_EXPIRED', { withdrawnBy: null, reason: null }],
+      ['INVITATION_REVOKED', { withdrawnBy: ids.approver, reason: null }],
+      ['INVITATION_DECLINED', { withdrawnBy: ids.officer, reason: null }],
+      ['INVITATION_VOID', { withdrawnBy: null, reason: null }]
     ])('accepts %s with who and why it needs', async (withdrawReason, extra) => {
       const id = await pending(['registered_company']);
       await expect(withdraw(id, { withdrawReason, ...extra })).resolves.toBeTruthy();
@@ -181,6 +198,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ['an unknown reason', { withdrawReason: 'BORED' }],
       ['no reason code', { withdrawReason: null }],
       ['a person-ended withdrawal that names nobody', { withdrawReason: 'REFUSED', withdrawnBy: null }],
+      ['a revocation that names nobody', { withdrawReason: 'INVITATION_REVOKED', withdrawnBy: null, reason: null }],
       ['REFUSED without a written reason', { withdrawReason: 'REFUSED', reason: ' ' }],
       ['WITHDRAWN_BY_NDI without a written reason', { withdrawReason: 'WITHDRAWN_BY_NDI', reason: null }]
     ])('refuses %s', async (_name, extra) => {
@@ -206,6 +224,17 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       expect(await statuses()).toEqual(['ACTIVE']);
       await withdraw(id);
       expect(await statuses()).toEqual(['WITHDRAWN']);
+    });
+
+    it.each([
+      ['publishingDid', { publishingDid: DID }],
+      ['didMethodAtActivation', { didMethodAtActivation: 'ethr' }],
+      ['trustRegistryEntryId', { trustRegistryEntryId: 7 }],
+      ['activatedAt', { activatedAt: new Date() }],
+      ['effectiveFrom', { effectiveFrom: new Date() }]
+    ])('does not let a PENDING designation withdrawn record %s', async (_name, extra) => {
+      const id = await pending(['registered_company']);
+      await expect(withdraw(id, extra)).rejects.toThrow(/never activated cannot record activation/);
     });
 
     it('never moves back from ACTIVE to PENDING', async () => {
@@ -342,24 +371,108 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       await expect(activate(next)).resolves.toBeTruthy();
     });
 
-    it('lets only one of two simultaneous activations succeed', async () => {
-      const first = await pending(['registered_company']);
-      const second = await pending(['registered_company']);
-      const [a, b] = [client(), client()];
-      try {
-        const results = await Promise.allSettled([activate(first, a), activate(second, b)]);
-        expect(results.filter((r) => 'fulfilled' === r.status)).toHaveLength(1);
-        const refused = results.find((r) => 'rejected' === r.status) as PromiseRejectedResult;
-        expect(String(refused.reason)).toMatch(/is already ACTIVE for entity type registered_company/);
-        expect(await prisma.foundational_designations.count({ where: { status: 'ACTIVE' } })).toBe(1);
-      } finally {
-        await Promise.all([a.$disconnect(), b.$disconnect()]);
+    describe('two activations at once', () => {
+      const blockedOnLock = async (): Promise<void> => {
+        for (let attempt = 0; 100 > attempt; attempt++) {
+          const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+            SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`;
+          if (0 < waiting) {
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error('the second activation never waited for the lock');
+      };
+
+      async function race(isolationLevel: Prisma.TransactionIsolationLevel): Promise<PromiseSettledResult<unknown>[]> {
+        const first = await pending(['registered_company']);
+        const second = await pending(['registered_company']);
+        const [a, b] = [client(), client()];
+        let release: () => void = () => undefined;
+        let holding: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const held = new Promise<void>((resolve) => (holding = resolve));
+        try {
+          const firstTx = a.$transaction(
+            async (tx) => {
+              await tx.foundational_designations.update({ where: { id: first }, data: activation() });
+              holding();
+              await gate;
+            },
+            { isolationLevel, timeout: 20000 }
+          );
+          await held;
+          const secondTx = b.$transaction(
+            async (tx) => {
+              await tx.$queryRaw`SELECT 1`;
+              await tx.foundational_designations.update({ where: { id: second }, data: activation() });
+            },
+            { isolationLevel, timeout: 20000 }
+          );
+          await blockedOnLock();
+          release();
+          return await Promise.allSettled([firstTx, secondTx]);
+        } finally {
+          release();
+          await Promise.all([a.$disconnect(), b.$disconnect()]);
+        }
       }
+
+      it('lets only one succeed, and names the incumbent to the other', async () => {
+        const [first, second] = await race(Prisma.TransactionIsolationLevel.ReadCommitted);
+        expect(first.status).toBe('fulfilled');
+        expect(second.status).toBe('rejected');
+        expect(String((second as PromiseRejectedResult).reason)).toMatch(
+          /is already ACTIVE for entity type registered_company/
+        );
+        expect(await prisma.foundational_designations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+      });
+
+      it('still lets only one succeed under REPEATABLE READ, where the lock alone does not hold', async () => {
+        const results = await race(Prisma.TransactionIsolationLevel.RepeatableRead);
+        expect(results.filter((r) => 'fulfilled' === r.status)).toHaveLength(1);
+        expect(String((results.find((r) => 'rejected' === r.status) as PromiseRejectedResult).reason)).toMatch(
+          /exclusion|could not serialize|already ACTIVE/
+        );
+        expect(await prisma.foundational_designations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+      });
     });
   });
 
   it('keeps the people it names: a proposer cannot be deleted', async () => {
     await pending([]);
     await expect(prisma.user.delete({ where: { id: ids.proposer } })).rejects.toThrow();
+  });
+
+  describe('the invitation foreign key', () => {
+    const invitation = (designationId: string | null): Promise<unknown> =>
+      prisma.organisation_invitations.create({
+        data: {
+          createdBy: ids.proposer,
+          lastChangedBy: ids.proposer,
+          kind: 'ORGANISATION',
+          email: `agency-${randomUUID()}@agency.bt`,
+          status: 'PENDING_APPROVAL',
+          orgName: 'Agency',
+          purpose: 'FOUNDATIONAL_ISSUER',
+          requiresApproval: true,
+          approvalDeadline: new Date(Date.now() + 86400000),
+          designationId
+        }
+      });
+
+    beforeEach(async () => {
+      await prisma.$executeRawUnsafe('TRUNCATE "organisation_invitations" CASCADE');
+    });
+
+    it('refuses an invitation that points at no designation', async () => {
+      await expect(invitation(randomUUID())).rejects.toThrow(/organisation_invitations_designationId_fkey|Foreign key/);
+    });
+
+    it('accepts one that points at a designation, or at none', async () => {
+      const id = await pending(['registered_company']);
+      await expect(invitation(id)).resolves.toBeTruthy();
+      await expect(invitation(null)).resolves.toBeTruthy();
+    });
   });
 });
