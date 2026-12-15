@@ -50,6 +50,11 @@ model user {
   organisationInvitationsInfoRequested organisation_invitations[] @relation("organisation_invitations_infoRequestedBy")
   organisationInvitationsAccepted organisation_invitations[] @relation("organisation_invitations_acceptedBy")
   organisationInvitationsRevoked  organisation_invitations[] @relation("organisation_invitations_revokedBy")
+  designationsProposed            foundational_designations[] @relation("foundational_designations_createdBy")
+  designationsApproved            foundational_designations[] @relation("foundational_designations_approvedBy")
+  designationsAccepted            foundational_designations[] @relation("foundational_designations_acceptedBy")
+  designationsWithdrawn           foundational_designations[] @relation("foundational_designations_withdrawnBy")
+  designationScopesCreated        foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
 }
 
 model account {
@@ -192,6 +197,7 @@ model organisation {
   marketplaceUsageEvents    marketplace_usage_event[]
   billingUsageEvents        billing_usage_event[]
   registeredByInvitation    organisation_invitations[]
+  designations              foundational_designations[]
 }
 
 model org_invitations {
@@ -232,7 +238,6 @@ model organisation_invitations {
   /// Kind O: FOUNDATIONAL_ISSUER · ACCREDITATION · BUSINESS_REGISTRATION
   purpose             String?
   purposeNote         String?
-  /// No foreign key until the designation table exists (Annex C.4).
   designationId       String?   @db.Uuid
   /// No foreign key until the accreditation table exists (Annex C.4).
   accreditationId     String?   @db.Uuid
@@ -264,6 +269,7 @@ model organisation_invitations {
   voidedAt            DateTime? @db.Timestamptz(6)
   voidReason          String?
 
+  designation   foundational_designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
   creator       user          @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
   approver      user?         @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
   rejecter      user?         @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
@@ -276,6 +282,75 @@ model organisation_invitations {
   @@index([status, approvalDeadline])
   @@index([createdBy, status])
   @@index([email, status])
+}
+
+/// The designation register — EW-FLOW5-SD Annex A.1. Rows are never deleted or overwritten: each is permanent
+/// control evidence, so every foreign key is ON DELETE RESTRICT. The status rules, the one-ACTIVE-per-entity-type
+/// rule and the CHECK constraints are added by hand in the migration.
+model foundational_designations {
+  id                    String    @id @default(uuid()) @db.Uuid
+  createDateTime        DateTime  @default(now()) @db.Timestamptz(6)
+  /// The proposer.
+  createdBy             String    @db.Uuid
+  lastChangedDateTime   DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy         String    @db.Uuid
+  /// NEW_ORGANISATION (Kind N) · EXISTING_ORGANISATION (Kind E)
+  kind                  String
+  /// PENDING · ACTIVE · WITHDRAWN
+  status                String    @default("PENDING")
+  /// Kind N: null until the organisation is registered, then set once. Kind E: set at the proposal.
+  orgId                 String?   @db.Uuid
+  /// The statutory or executive basis relied on: free text with a reference.
+  legalBasis            String
+  approvedBy            String?   @db.Uuid
+  approvedAt            DateTime? @db.Timestamptz(6)
+  acceptedBy            String?   @db.Uuid
+  acceptedAt            DateTime? @db.Timestamptz(6)
+  /// The authority's primary DID when activated, and its method.
+  publishingDid         String?   @db.VarChar
+  didMethodAtActivation String?   @db.VarChar
+  /// The authority's NDI Trust Registry entry, set before activation.
+  trustRegistryEntryId  Int?
+  activatedAt           DateTime? @db.Timestamptz(6)
+  effectiveFrom         DateTime? @db.Timestamptz(6)
+  effectiveTo           DateTime? @db.Timestamptz(6)
+  /// Null only when the system ends it with its invitation (INVITATION_EXPIRED).
+  withdrawnBy           String?   @db.Uuid
+  withdrawnAt           DateTime? @db.Timestamptz(6)
+  /// REFUSED · DECLINED · HANDOVER_DECLINED · INVITATION_EXPIRED · WITHDRAWN_BY_NDI
+  withdrawReason        String?
+  /// The person's own words.
+  reason                String?
+
+  proposer     user          @relation("foundational_designations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  approver     user?         @relation("foundational_designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  acceptor     user?         @relation("foundational_designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
+  withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+  organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  scope        foundational_designation_scopes[]
+  invitations  organisation_invitations[]
+
+  @@unique([id, status])
+  @@index([status])
+  @@index([orgId, status])
+}
+
+/// One (entity type, credential type) pair of a designation's scope (D6). Written with the proposal and never
+/// changed; designationStatus is a copy of the designation's status, kept in step by the composite foreign key.
+model foundational_designation_scopes {
+  id                String   @id @default(uuid()) @db.Uuid
+  createDateTime    DateTime @default(now()) @db.Timestamptz(6)
+  createdBy         String   @db.Uuid
+  designationId     String   @db.Uuid
+  designationStatus String   @default("PENDING")
+  entityType        String   @db.VarChar
+  credentialType    String   @db.VarChar
+
+  designation foundational_designations @relation(fields: [designationId, designationStatus], references: [id, status], onDelete: Restrict, onUpdate: Cascade)
+  creator     user                      @relation("foundational_designation_scopes_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@unique([designationId, entityType, credentialType])
+  @@index([entityType])
 }
 
 model user_devices {
