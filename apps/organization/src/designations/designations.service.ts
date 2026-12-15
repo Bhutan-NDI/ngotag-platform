@@ -1,6 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
+  IDENTITY_CONFIRMATION_CHECK,
+  IdentityConfirmationCheck
+} from '../organisation-invitations/organisation-invitations.types';
+import {
   ActivationInput,
   DEFAULT_PAGE_SIZE,
   DESIGNATION_STORE,
@@ -92,7 +96,10 @@ const cut = (text: string | null): string | null =>
  */
 @Injectable()
 export class DesignationsService {
-  constructor(@Inject(DESIGNATION_STORE) private readonly store: DesignationStore) {}
+  constructor(
+    @Inject(DESIGNATION_STORE) private readonly store: DesignationStore,
+    @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck
+  ) {}
 
   async propose(input: ProposeDesignationInput, join: Joined = {}): Promise<Designation> {
     const legalBasis = cleanText(input.legalBasis, 'The legal basis', MAX_LEGAL_BASIS);
@@ -109,6 +116,7 @@ export class DesignationsService {
     }
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
+      await this.requireAnchored(input.proposedBy);
       const created = await store.create({ kind: input.kind, proposedBy: input.proposedBy, legalBasis, scope, orgId });
       await store.appendAudit({
         actorType: 'USER',
@@ -131,6 +139,7 @@ export class DesignationsService {
         if (admin.isRootAccount) {
           throw new DesignationError(E.ROOT_CANNOT_APPROVE, 'The NDI root account cannot approve a designation.');
         }
+        await this.requireAnchored(approvedBy);
         if (found.createdBy === approvedBy) {
           throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must approve this.');
         }
@@ -151,8 +160,8 @@ export class DesignationsService {
         return this.reload(store, id);
       });
     } catch (error) {
-      if (error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
-        // Logged as a control failure (AC-06), in its own transaction because the refused one rolls back.
+      if (!join.tx && error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
+        // AC-06, in its own transaction because the refused one rolls back; not when joined, where it would wait on the caller's audit lock.
         await this.store.transaction((store) =>
           store.appendAudit({
             actorType: 'USER',
@@ -183,6 +192,7 @@ export class DesignationsService {
       if (!(await store.isOwner(acceptedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
+      await this.requireAnchored(acceptedBy);
       if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
       }
@@ -303,15 +313,13 @@ export class DesignationsService {
       if (!found) {
         throw new DesignationError(E.NOT_FOUND, 'No such designation.');
       }
-      if (DesignationWithdrawReason.WITHDRAWN_BY_NDI === withdrawReason) {
-        await this.requirePlatformAdmin(store, withdrawnBy as string);
-      }
       if (DesignationStatus.PENDING !== found.status) {
         throw new DesignationError(
           E.WRONG_STATE,
           `This designation is ${found.status} and can no longer be withdrawn here.`
         );
       }
+      await this.requireWithdrawer(store, found, withdrawReason, withdrawnBy);
       const at = new Date();
       const withdrawn = await store.withdraw(id, {
         withdrawReason,
@@ -354,6 +362,44 @@ export class DesignationsService {
 
   private run<T>(join: Joined, work: (store: DesignationStore) => Promise<T>): Promise<T> {
     return (join.tx ? this.store.using(join.tx) : this.store).transaction(work);
+  }
+
+  /** Who may end a designation, by how it ends. The invitation paths name their own actors, which the caller has checked. */
+  private async requireWithdrawer(
+    store: DesignationStore,
+    found: Designation,
+    withdrawReason: DesignationWithdrawReason,
+    by: string | null
+  ): Promise<void> {
+    if (!by) {
+      return;
+    }
+    if (DesignationWithdrawReason.WITHDRAWN_BY_NDI === withdrawReason) {
+      await this.requirePlatformAdmin(store, by);
+    } else if (DesignationWithdrawReason.REFUSED === withdrawReason) {
+      // E12: the second administrator refuses, so not the proposer and not the root account.
+      const admin = await this.requirePlatformAdmin(store, by);
+      if (admin.isRootAccount) {
+        throw new DesignationError(E.ROOT_CANNOT_APPROVE, 'The NDI root account cannot refuse a designation.');
+      }
+      if (found.createdBy === by) {
+        throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must refuse this.');
+      }
+    } else if (DesignationWithdrawReason.DECLINED === withdrawReason) {
+      // A2: the authority's OWNER declines.
+      if (!found.orgId || !(await store.isOwner(by, found.orgId))) {
+        throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
+      }
+    }
+  }
+
+  private async requireAnchored(userId: string): Promise<void> {
+    if (!(await this.identity.isConfirmed(userId))) {
+      throw new DesignationError(
+        E.IDENTITY_NOT_CONFIRMED,
+        'Confirm your identity with your NDI wallet before you continue.'
+      );
+    }
   }
 
   private async pending(store: DesignationStore, id: string): Promise<Designation> {

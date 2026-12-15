@@ -210,6 +210,8 @@ export enum DesignationErrorCode {
   NOT_ACCEPTED = 'NOT_ACCEPTED',
   NOT_APPROVED = 'NOT_APPROVED',
   NOT_AN_OWNER = 'NOT_AN_OWNER',
+  /** ADR-001: the account has not confirmed its identity with the NDI wallet. */
+  IDENTITY_NOT_CONFIRMED = 'IDENTITY_NOT_CONFIRMED',
   ORGANISATION_REQUIRED = 'ORGANISATION_REQUIRED',
   /** E5: another designation is ACTIVE for an entity type in scope. */
   ALREADY_ACTIVE = 'ALREADY_ACTIVE'
@@ -227,6 +229,7 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.NOT_ACCEPTED]: HttpStatus.CONFLICT,
   [DesignationErrorCode.NOT_APPROVED]: HttpStatus.CONFLICT,
   [DesignationErrorCode.NOT_AN_OWNER]: HttpStatus.FORBIDDEN,
+  [DesignationErrorCode.IDENTITY_NOT_CONFIRMED]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ORGANISATION_REQUIRED]: HttpStatus.CONFLICT,
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT
 };

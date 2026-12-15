@@ -6,7 +6,8 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import {
@@ -33,6 +34,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     dorji: randomUUID(),
     pema: randomUUID(),
     outsider: randomUUID(),
+    bare: randomUUID(),
+    newOwner: randomUUID(),
     officer: randomUUID(),
     member: randomUUID(),
     adminRole: randomUUID(),
@@ -59,15 +62,21 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         SELECT "action" FROM "audit_event" WHERE "subjectId" = ${subjectId} ORDER BY "seq"`
     ).map((row) => row.action);
 
-  const propose = (extra: Record<string, unknown> = {}): ReturnType<DesignationsService['propose']> =>
-    service.propose({
-      kind: DesignationKind.EXISTING_ORGANISATION,
-      proposedBy: ids.dorji,
-      legalBasis: 'Companies Act of Bhutan 2016, section 4',
-      scope: SCOPE,
-      orgId: ids.authority,
-      ...extra
-    });
+  const propose = (
+    extra?: Record<string, unknown>,
+    join?: Parameters<DesignationsService['propose']>[1]
+  ): ReturnType<DesignationsService['propose']> =>
+    service.propose(
+      {
+        kind: DesignationKind.EXISTING_ORGANISATION,
+        proposedBy: ids.dorji,
+        legalBasis: 'Companies Act of Bhutan 2016, section 4',
+        scope: SCOPE,
+        orgId: ids.authority,
+        ...(extra ?? {})
+      },
+      join
+    );
 
   const accepted = async (extra: Record<string, unknown> = {}): Promise<string> => {
     const { id } = await propose(extra);
@@ -79,7 +88,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "user_identity_anchor", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -88,8 +97,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true },
         { id: ids.outsider, email: 'outsider@ndi.bt', isEmailVerified: true },
         { id: ids.officer, email: 'officer@agency.bt', isEmailVerified: true },
-        { id: ids.member, email: 'member@agency.bt', isEmailVerified: true }
+        { id: ids.member, email: 'member@agency.bt', isEmailVerified: true },
+        { id: ids.bare, email: 'bare@ndi.bt', isEmailVerified: true },
+        { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true }
       ]
+    });
+    await prisma.user_identity_anchor.createMany({
+      data: [ids.dorji, ids.pema, ids.officer].map((userId) => ({
+        userId,
+        anchor: randomBytes(32),
+        keyVersion: 'test-key',
+        verifiedName: 'Test Person'
+      }))
     });
     await prisma.org_roles.createMany({
       data: [
@@ -107,13 +126,19 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
     await prisma.user_org_roles.createMany({
       data: [
-        ...[ids.root, ids.dorji, ids.pema].map((userId) => ({ userId, orgRoleId: ids.adminRole, orgId: ids.adminOrg })),
+        ...[ids.root, ids.dorji, ids.pema, ids.bare].map((userId) => ({
+          userId,
+          orgRoleId: ids.adminRole,
+          orgId: ids.adminOrg
+        })),
         { userId: ids.officer, orgRoleId: ids.ownerRole, orgId: ids.authority },
         { userId: ids.officer, orgRoleId: ids.ownerRole, orgId: ids.other },
+        { userId: ids.newOwner, orgRoleId: ids.ownerRole, orgId: ids.authority },
         { userId: ids.member, orgRoleId: ids.memberRole, orgId: ids.authority }
       ]
     });
-    service = new DesignationsService(new PrismaDesignationStore(prisma as unknown as PrismaService));
+    const db = prisma as unknown as PrismaService;
+    service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
   });
 
   beforeEach(async () => {
@@ -181,6 +206,17 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
   });
 
+  describe('identity anchor (ADR-001)', () => {
+    it('refuses an unanchored account to propose, approve or accept', async () => {
+      await refused(propose({ proposedBy: ids.bare }), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      const { id } = await propose();
+      await refused(service.approve(id, ids.bare), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      await service.approve(id, ids.pema);
+      await refused(service.accept(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect((await service.get(id)).acceptedBy).toBeNull();
+    });
+  });
+
   describe('approve', () => {
     it('lets a second Platform Admin approve, and records who and when', async () => {
       const { id } = await propose();
@@ -204,6 +240,20 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       await service.approve(id, ids.pema);
       await refused(service.approve(id, ids.pema), DesignationErrorCode.WRONG_STATE);
     });
+
+    it('does not wait on the caller’s audit lock when a joined self-approval is refused', async () => {
+      let elapsed = Infinity;
+      await prisma
+        .$transaction(async (tx) => {
+          const { id } = await propose({}, { tx: tx as never });
+          const started = Date.now();
+          await refused(service.approve(id, ids.dorji, { tx: tx as never }), DesignationErrorCode.SELF_APPROVAL);
+          elapsed = Date.now() - started;
+          throw new Error('caller rolls back');
+        })
+        .catch(() => undefined);
+      expect(elapsed).toBeLessThan(2000);
+    }, 15000);
 
     it('refuses an unknown designation', async () => {
       await refused(service.approve(randomUUID(), ids.pema), DesignationErrorCode.NOT_FOUND);
@@ -361,6 +411,59 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         service.withdraw(id, { ...byAdmin, withdrawReason: 'OTHER' as DesignationWithdrawReason, reason: 'No' }),
         DesignationErrorCode.INVALID_REQUEST
       );
+    });
+
+    it('lets only an owner of the organisation decline (A2)', async () => {
+      const { id } = await propose();
+      const declined = { withdrawReason: DesignationWithdrawReason.DECLINED, reason: 'Not our remit' };
+      await refused(service.withdraw(id, { ...declined, withdrawnBy: ids.member }), DesignationErrorCode.NOT_AN_OWNER);
+      await refused(
+        service.withdraw(id, { ...declined, withdrawnBy: ids.outsider }),
+        DesignationErrorCode.NOT_AN_OWNER
+      );
+      await refused(service.withdraw(id, { ...declined, withdrawnBy: ids.pema }), DesignationErrorCode.NOT_AN_OWNER);
+      expect((await service.get(id)).status).toBe('PENDING');
+      expect(await service.withdraw(id, { ...declined, withdrawnBy: ids.officer })).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'DECLINED',
+        withdrawnBy: ids.officer
+      });
+    });
+
+    it('refuses a decline before the organisation is known', async () => {
+      const { id } = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
+      await refused(
+        service.withdraw(id, {
+          withdrawReason: DesignationWithdrawReason.DECLINED,
+          reason: 'No',
+          withdrawnBy: ids.officer
+        }),
+        DesignationErrorCode.NOT_AN_OWNER
+      );
+    });
+
+    it('lets only a second Platform Admin refuse (E12)', async () => {
+      const { id } = await propose();
+      const refusal = { withdrawReason: DesignationWithdrawReason.REFUSED, reason: 'Basis not shown' };
+      await refused(
+        service.withdraw(id, { ...refusal, withdrawnBy: ids.outsider }),
+        DesignationErrorCode.NOT_A_PLATFORM_ADMIN
+      );
+      await refused(
+        service.withdraw(id, { ...refusal, withdrawnBy: ids.officer }),
+        DesignationErrorCode.NOT_A_PLATFORM_ADMIN
+      );
+      await refused(service.withdraw(id, { ...refusal, withdrawnBy: ids.dorji }), DesignationErrorCode.SELF_APPROVAL);
+      await refused(
+        service.withdraw(id, { ...refusal, withdrawnBy: ids.root }),
+        DesignationErrorCode.ROOT_CANNOT_APPROVE
+      );
+      expect((await service.get(id)).status).toBe('PENDING');
+      expect(await service.withdraw(id, { ...refusal, withdrawnBy: ids.pema })).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'REFUSED',
+        withdrawnBy: ids.pema
+      });
     });
 
     it('lets an expired invitation end its designation with no actor (E6)', async () => {
