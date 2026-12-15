@@ -54,6 +54,10 @@ import { RpcException } from '@nestjs/microservices';
 
 const USER_NAMED_ON_INVITATION =
   'This user is named on an agency or administrator invitation, which is kept as permanent evidence, so the account cannot be deleted.';
+const USER_NAMED_ON_DESIGNATION =
+  'This user is named on a foundational-issuer designation, which is kept as permanent evidence, so the account cannot be deleted.';
+const USER_NAMED_ON_EVIDENCE =
+  'This user is named on an invitation or designation, which is kept as permanent evidence, so the account cannot be deleted.';
 
 interface UserQueryOptions {
   id?: string; // Use the appropriate type based on your data model
@@ -423,6 +427,16 @@ export class UserRepository {
     if (0 < namedOnInvitations) {
       throw new ConflictException(USER_NAMED_ON_INVITATION);
     }
+    // EW-FLOW5-SD Annex A: designations are permanent evidence too, with RESTRICT keys to user. A declining
+    // official is named only on the designation (withdrawnBy), never on the invitation's user columns.
+    const namedOnDesignations = await this.prisma.foundational_designations.count({
+      where: {
+        OR: [{ createdBy: userId }, { approvedBy: userId }, { acceptedBy: userId }, { withdrawnBy: userId }]
+      }
+    });
+    if (0 < namedOnDesignations) {
+      throw new ConflictException(USER_NAMED_ON_DESIGNATION);
+    }
     try {
       const results = await this.prisma.$transaction([
         this.prisma.token.deleteMany({ where: { userId } }),
@@ -437,9 +451,9 @@ export class UserRepository {
       ]);
       return results[results.length - 1] as user;
     } catch (error) {
-      // An invitation naming the user was written between the check above and the delete.
+      // An invitation or designation naming the user was written between the checks above and the delete.
       if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2003' === error.code) {
-        throw new ConflictException(USER_NAMED_ON_INVITATION);
+        throw new ConflictException(USER_NAMED_ON_EVIDENCE);
       }
       this.logger.error(`Error in deleteUserAndRelatedData: ${JSON.stringify(error)}`);
       throw error;

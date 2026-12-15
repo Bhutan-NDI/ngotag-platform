@@ -13,8 +13,12 @@ import { isNdiRootAccount } from '@credebl/common/root-account';
 import { CreateInvitationInput, OrganisationInvitationsService } from '../organisation-invitations.service';
 import { ChainedInvitationAudit } from '../organisation-invitations.adapters';
 import {
+  DesignationScopeItem,
+  DesignationSummary,
+  DesignationWithdrawalReason,
   InvitationActor,
   InvitationAuditEvent,
+  InvitationDesignations,
   InvitationErrorCode,
   InvitationKind,
   InvitationPurpose,
@@ -47,11 +51,34 @@ interface Person extends InvitationActor {
   name: string;
 }
 
+/** A designation row, as the register's tables hold it (migration 20261210010000_designations). */
+interface FakeDesignation {
+  id: string;
+  kind: 'NEW_ORGANISATION' | 'EXISTING_ORGANISATION';
+  createdBy: string;
+  lastChangedBy: string;
+  legalBasis: string;
+  scope: DesignationScopeItem[];
+  status: 'PENDING' | 'ACTIVE' | 'WITHDRAWN';
+  approvedBy: string | null;
+  acceptedBy: string | null;
+  withdrawnBy: string | null;
+  withdrawnAt: Date | null;
+  withdrawReason: string | null;
+  reason: string | null;
+}
+
+/** EW-FLOW5-SD Annex A.1's withdrawal check, as the table enforces it. */
+const REASON_REQUIRED = new Set(['REFUSED', 'DECLINED', 'WITHDRAWN_BY_NDI']);
+const WITHDRAWN_BY_NO_ONE = new Set(['INVITATION_EXPIRED', 'INVITATION_VOID']);
+
 class FakeStore implements OrganisationInvitationStore {
   rows = new Map<string, OrganisationInvitation>();
   admins = new Set<string>();
   people = new Map<string, Person>();
   audit: InvitationAuditEvent[] = [];
+  /** The designation register's rows, kept here so they roll back with the invitation's transaction. */
+  designations = new Map<string, FakeDesignation>();
   /** What append() was given, after its own validation. */
   entries: NormalisedEntry[] = [];
   private depth = 0;
@@ -192,6 +219,7 @@ class FakeStore implements OrganisationInvitationStore {
     const admins = new Set(this.admins);
     const audit = [...this.audit];
     const entries = [...this.entries];
+    const designations = new Map([...this.designations].map(([k, v]) => [k, { ...v }]));
     this.depth++;
     try {
       return await work(this);
@@ -200,6 +228,7 @@ class FakeStore implements OrganisationInvitationStore {
       this.admins = admins;
       this.audit = audit;
       this.entries = entries;
+      this.designations = designations;
       throw error;
     } finally {
       this.depth--;
@@ -214,8 +243,112 @@ class FakeStore implements OrganisationInvitationStore {
   }
 }
 
+/**
+ * The register as the Prisma adapter drives it: writes only inside the invitation's transaction, and only
+ * from PENDING, as the tables' triggers allow.
+ */
+class FakeDesignations implements InvitationDesignations {
+  constructor(private readonly store: FakeStore) {}
+
+  private inTransaction(tx: OrganisationInvitationStore): FakeStore {
+    tx.transactionClient(); // throws outside a transaction, as the Prisma adapter does
+    return tx as FakeStore;
+  }
+
+  async propose(
+    tx: OrganisationInvitationStore,
+    proposal: { proposedBy: string; legalBasis: string; scope: DesignationScopeItem[] }
+  ): Promise<string> {
+    const store = this.inTransaction(tx);
+    const id = randomUUID();
+    store.designations.set(id, {
+      id,
+      kind: 'NEW_ORGANISATION',
+      createdBy: proposal.proposedBy,
+      lastChangedBy: proposal.proposedBy,
+      legalBasis: proposal.legalBasis,
+      scope: proposal.scope.map((item) => ({ ...item })),
+      status: 'PENDING',
+      approvedBy: null,
+      acceptedBy: null,
+      withdrawnBy: null,
+      withdrawnAt: null,
+      withdrawReason: null,
+      reason: null
+    });
+    return id;
+  }
+
+  async recordApproval(tx: OrganisationInvitationStore, id: string, approvedBy: string): Promise<boolean> {
+    const row = this.inTransaction(tx).designations.get(id);
+    if ('PENDING' !== row?.status || row.approvedBy) {
+      return false;
+    }
+    if (row.createdBy === approvedBy) {
+      throw new Error('designations_distinct_approver_check'); // the table's CHECK
+    }
+    Object.assign(row, { approvedBy, lastChangedBy: approvedBy });
+    return true;
+  }
+
+  async recordAcceptance(tx: OrganisationInvitationStore, id: string, acceptedBy: string): Promise<boolean> {
+    const row = this.inTransaction(tx).designations.get(id);
+    if ('PENDING' !== row?.status || row.acceptedBy) {
+      return false;
+    }
+    Object.assign(row, { acceptedBy, lastChangedBy: acceptedBy });
+    return true;
+  }
+
+  async withdraw(
+    tx: OrganisationInvitationStore,
+    id: string,
+    withdrawal: {
+      withdrawReason: DesignationWithdrawalReason;
+      reason: string | null;
+      withdrawnBy: string | null;
+      changedBy: string;
+      at: Date;
+    }
+  ): Promise<void> {
+    const row = this.inTransaction(tx).designations.get(id);
+    if ('PENDING' === row?.status) {
+      const { withdrawReason, reason, withdrawnBy } = withdrawal;
+      if (
+        (REASON_REQUIRED.has(withdrawReason) && !reason?.trim()) ||
+        (!WITHDRAWN_BY_NO_ONE.has(withdrawReason) && !withdrawnBy)
+      ) {
+        throw new Error('foundational_designations_withdrawal_check'); // the table's CHECK
+      }
+      Object.assign(row, {
+        status: 'WITHDRAWN',
+        withdrawnBy,
+        withdrawnAt: withdrawal.at,
+        withdrawReason,
+        reason,
+        lastChangedBy: withdrawal.changedBy
+      });
+    }
+  }
+
+  describeCalls = 0;
+  async describe(tx: OrganisationInvitationStore | null, ids: string[]): Promise<Map<string, DesignationSummary>> {
+    this.describeCalls++;
+    const rows = ((tx as FakeStore) ?? this.store).designations;
+    const found = new Map<string, DesignationSummary>();
+    for (const id of ids) {
+      const row = rows.get(id);
+      if (row) {
+        found.set(id, { id, status: row.status, legalBasis: row.legalBasis, scope: row.scope.map((i) => ({ ...i })) });
+      }
+    }
+    return found;
+  }
+}
+
 interface Harness {
   store: FakeStore;
+  designations: FakeDesignations;
   service: OrganisationInvitationsService;
   notifier: { invitationSent: jest.Mock; inviterTold: jest.Mock; approverTold: jest.Mock };
   logs: string[];
@@ -245,6 +378,7 @@ function setUp(): Harness {
   };
   const rootKnown = { value: true };
   const chained = new ChainedInvitationAudit();
+  const designations = new FakeDesignations(store);
   const service = new OrganisationInvitationsService(
     store,
     {
@@ -259,6 +393,7 @@ function setUp(): Harness {
       }
     },
     notifier,
+    designations,
     logger as unknown as Logger
   );
 
@@ -284,7 +419,7 @@ function setUp(): Harness {
   };
 
   const root = person('Root', { admin: true, confirmed: false, email: ROOT_EMAIL, root: true });
-  return { store, service, notifier, logs, confirmed, person, root, rootKnown };
+  return { store, designations, service, notifier, logs, confirmed, person, root, rootKnown };
 }
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -300,12 +435,20 @@ async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
 }
 
 const kindA = (email: string): CreateInvitationInput => ({ kind: InvitationKind.PLATFORM_ADMIN, email });
+const SCOPE: DesignationScopeItem[] = [
+  { entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' },
+  { entityType: 'PUBLIC_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }
+];
+const LEGAL_BASIS = 'Companies Act of Bhutan 2016, section 4';
+
+/** A FOUNDATIONAL_ISSUER invitation brings its designation's scope and legal basis (EW-FLOW5-SD §3.1). */
 const kindO = (email: string, purpose = InvitationPurpose.FOUNDATIONAL_ISSUER): CreateInvitationInput => ({
   kind: InvitationKind.ORGANISATION,
   email,
   orgName: 'Registrar of Companies',
   registrationNumber: 'GOV-001',
-  purpose
+  purpose,
+  ...(InvitationPurpose.FOUNDATIONAL_ISSUER === purpose ? { scope: SCOPE, legalBasis: LEGAL_BASIS } : {})
 });
 
 describe('OrganisationInvitationsService', () => {
@@ -406,12 +549,64 @@ describe('OrganisationInvitationsService', () => {
       ['Kind O with an unknown purpose', { ...kindO('x@ndi.bt'), purpose: 'OTHER' }],
       ['Kind O for an accreditation (created by FLOW-ACC-01)', kindO('x@ndi.bt', InvitationPurpose.ACCREDITATION)],
       [
-        'a designation on a non-issuer purpose',
-        { ...kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION), designationId: 'd-1' }
+        'a scope on a non-issuer purpose',
+        { ...kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION), scope: SCOPE }
       ],
-      ['Kind A naming an organisation', { ...kindA('x@ndi.bt'), orgName: 'Something' }]
+      [
+        'a legal basis on a non-issuer purpose',
+        { ...kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION), legalBasis: LEGAL_BASIS }
+      ],
+      ['a designation id from the caller', { ...kindO('x@ndi.bt'), designationId: randomUUID() }],
+      [
+        'a designation id from the caller, on a non-issuer purpose',
+        { ...kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION), designationId: randomUUID() }
+      ],
+      ['a foundational issuer with no scope', { ...kindO('x@ndi.bt'), scope: undefined }],
+      ['a foundational issuer with an empty scope', { ...kindO('x@ndi.bt'), scope: [] }],
+      ['a foundational issuer with no legal basis', { ...kindO('x@ndi.bt'), legalBasis: '  ' }],
+      [
+        'a scope pair with no credential type',
+        { ...kindO('x@ndi.bt'), scope: [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: '' }] }
+      ],
+      ['the same scope pair twice', { ...kindO('x@ndi.bt'), scope: [SCOPE[0], { ...SCOPE[0] }] }],
+      [
+        'more than 20 scope pairs',
+        {
+          ...kindO('x@ndi.bt'),
+          scope: Array.from({ length: 21 }, (_, i) => ({ entityType: `TYPE_${i}`, credentialType: 'X' }))
+        }
+      ],
+      ['Kind A naming an organisation', { ...kindA('x@ndi.bt'), orgName: 'Something' }],
+      ['Kind A with a scope', { ...kindA('x@ndi.bt'), scope: SCOPE }],
+      ['Kind A with a legal basis', { ...kindA('x@ndi.bt'), legalBasis: LEGAL_BASIS }]
     ])('refuses %s', async (_label, input) => {
       expect(await codeOf(ctx.service.create(dorji, input as never))).toBe(InvitationErrorCode.INVALID_REQUEST);
+    });
+
+    it('FLOW-ORG-02 AC-24: refuses a scope naming 11 distinct credential types, saying the limit; nothing is written', async () => {
+      const scope = Array.from({ length: 11 }, (_, i) => ({ entityType: 'COMPANY', credentialType: `Credential${i}` }));
+
+      const refusal = await ctx.service.create(dorji, { ...kindO('x@ndi.bt'), scope }).catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect(refusal.getStatus()).toBe(400);
+      expect(refusal.getResponse()).toEqual({
+        code: InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES,
+        message: 'A designation can name at most 10 credential types.'
+      });
+      expect(ctx.store.rows.size).toBe(0);
+      expect(ctx.store.designations.size).toBe(0);
+    });
+
+    it('FLOW-ORG-02 AC-24: counts a credential type named for several entity types once', async () => {
+      const scope = Array.from({ length: 20 }, (_, i) => ({
+        entityType: `TYPE_${i}`,
+        credentialType: `Credential${i % 10}`
+      }));
+
+      const { invitation } = await ctx.service.create(dorji, { ...kindO('x@ndi.bt'), scope });
+
+      expect(ctx.store.designations.get(invitation.designationId)).toMatchObject({ scope });
     });
   });
 
@@ -785,6 +980,280 @@ describe('OrganisationInvitationsService', () => {
 
     expect(result.delivered).toBe(false);
     expect(result.invitation.status).toBe(InvitationStatus.PENDING);
+  });
+
+  describe('a foundational-issuer invitation creates its designation (Kind N, EW-FLOW5-SD §3.1)', () => {
+    let official: Person;
+    beforeEach(() => {
+      official = ctx.person('Official', { email: 'registrar@cra.gov.bt' });
+    });
+    const WITHDRAWN_BY_NDI = {
+      status: 'WITHDRAWN',
+      withdrawReason: 'WITHDRAWN_BY_NDI',
+      reason: 'Withdrawn by a Platform Admin'
+    };
+    const designationOf = (invitation: OrganisationInvitation): FakeDesignation =>
+      ctx.store.designations.get(ctx.store.rows.get(invitation.id)?.designationId);
+    const issue = async (): Promise<OrganisationInvitation> =>
+      (await ctx.service.create(dorji, kindO('registrar@cra.gov.bt'))).invitation;
+    const issueAndApprove = async (): Promise<OrganisationInvitation> =>
+      (await ctx.service.approve(pema, (await issue()).id)).invitation;
+
+    it('issuing creates a PENDING designation with the scope and legal basis, proposed by the inviter', async () => {
+      const invitation = await issue();
+
+      expect(invitation.designationId).toEqual(expect.any(String));
+      expect(designationOf(invitation)).toMatchObject({
+        status: 'PENDING',
+        createdBy: dorji.id,
+        legalBasis: LEGAL_BASIS,
+        scope: SCOPE,
+        approvedBy: null,
+        acceptedBy: null
+      });
+    });
+
+    it('a business-registration invitation creates no designation', async () => {
+      const { invitation } = await ctx.service.create(
+        dorji,
+        kindO('x@ndi.bt', InvitationPurpose.BUSINESS_REGISTRATION)
+      );
+
+      expect(invitation.designationId).toBeNull();
+      expect(ctx.store.designations.size).toBe(0);
+    });
+
+    it('issuing the same invitation again creates no second designation (idempotent on email and purpose)', async () => {
+      const first = await issue();
+      const again = await ctx.service.create(dorji, kindO('registrar@cra.gov.bt'));
+
+      expect(again).toMatchObject({ created: false, invitation: { id: first.id, designationId: first.designationId } });
+      expect(ctx.store.designations.size).toBe(1);
+    });
+
+    it('a create that fails leaves no designation behind: both are one transaction', async () => {
+      jest.spyOn(ctx.store, 'create').mockRejectedValueOnce(new Error('database unavailable'));
+
+      await expect(issue()).rejects.toThrow('database unavailable');
+      expect(ctx.store.designations.size).toBe(0);
+      expect(ctx.store.rows.size).toBe(0);
+    });
+
+    it('D2: the second approval of the invitation is that of the designation: approvedBy is the approver, still PENDING', async () => {
+      const sent = await issueAndApprove();
+
+      expect(sent.status).toBe(InvitationStatus.PENDING);
+      expect(designationOf(sent)).toMatchObject({ status: 'PENDING', createdBy: dorji.id, approvedBy: pema.id });
+    });
+
+    it('a designation withdrawn by NDI meanwhile (FLOW-ORG-02 A3) cannot be approved: nothing changes, nothing is sent', async () => {
+      const invitation = await issue();
+      Object.assign(designationOf(invitation), WITHDRAWN_BY_NDI);
+
+      expect(await codeOf(ctx.service.approve(pema, invitation.id))).toBe(InvitationErrorCode.WRONG_STATE);
+      expect(ctx.store.rows.get(invitation.id)).toMatchObject({
+        status: InvitationStatus.PENDING_APPROVAL,
+        approvedBy: null
+      });
+      expect(designationOf(invitation)).toMatchObject({ approvedBy: null, ...WITHDRAWN_BY_NDI });
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'refused by the second admin',
+        async (i: OrganisationInvitation): Promise<unknown> => ctx.service.reject(pema, i.id, 'Not this authority'),
+        DesignationWithdrawalReason.REFUSED,
+        'Not this authority',
+        (): string => pema.id
+      ],
+      [
+        'withdrawn by its inviter before approval',
+        async (i: OrganisationInvitation): Promise<unknown> => ctx.service.revoke(dorji, i.id, 'Wrong address'),
+        DesignationWithdrawalReason.INVITATION_REVOKED,
+        'Wrong address',
+        (): string => dorji.id
+      ],
+      [
+        'withdrawn by its inviter with no reason given',
+        async (i: OrganisationInvitation): Promise<unknown> => ctx.service.revoke(dorji, i.id, undefined),
+        DesignationWithdrawalReason.INVITATION_REVOKED,
+        null,
+        (): string => dorji.id
+      ]
+    ])(
+      'awaiting approval, %s: the designation is WITHDRAWN with it',
+      async (_label, end, withdrawReason, reason, by) => {
+        const invitation = await issue();
+        await end(invitation);
+
+        expect(designationOf(invitation)).toMatchObject({
+          status: 'WITHDRAWN',
+          withdrawReason,
+          reason,
+          withdrawnBy: by()
+        });
+        expect(designationOf(invitation).withdrawnAt).toBeInstanceOf(Date);
+      }
+    );
+
+    it('E6 / D18: never approved, it expires and the designation is WITHDRAWN, reason INVITATION_EXPIRED, by no one', async () => {
+      const invitation = await issue();
+      await ctx.service.expireOverdue(new Date(Date.now() + THIRTY_ONE_DAYS));
+
+      expect(ctx.store.rows.get(invitation.id)?.status).toBe(InvitationStatus.EXPIRED);
+      expect(designationOf(invitation)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        withdrawnBy: null,
+        lastChangedBy: dorji.id
+      });
+    });
+
+    it('E6 / D18: sent and never accepted, it expires after 30 days with its designation', async () => {
+      const sent = await issueAndApprove();
+      await ctx.service.expireOverdue(new Date(Date.now() + THIRTY_ONE_DAYS));
+
+      expect(designationOf(sent)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        withdrawnBy: null,
+        approvedBy: pema.id
+      });
+    });
+
+    it('an invitation found overdue when opened is marked EXPIRED, and its designation WITHDRAWN', async () => {
+      const sent = await issueAndApprove();
+      ctx.store.rows.get(sent.id).expiresAt = new Date(Date.now() - 1000);
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E4_EXPIRED);
+      expect(designationOf(sent)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED
+      });
+    });
+
+    it('sent, then revoked by another Platform Admin: the designation is WITHDRAWN by that admin', async () => {
+      const sent = await issueAndApprove();
+      await ctx.service.revoke(pema, sent.id, 'Superseded');
+
+      expect(designationOf(sent)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_REVOKED,
+        reason: 'Superseded',
+        withdrawnBy: pema.id
+      });
+    });
+
+    it('declined by the official: the designation is WITHDRAWN, by the official', async () => {
+      const sent = await issueAndApprove();
+      await ctx.service.decline(official, sent.id);
+
+      expect(designationOf(sent)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_DECLINED,
+        reason: null,
+        withdrawnBy: official.id
+      });
+    });
+
+    it('D4: accepting the invitation is the authority accepting the designation: acceptedBy is the official, PENDING until activation', async () => {
+      const sent = await issueAndApprove();
+      await ctx.service.accept(official, sent.id);
+
+      expect(designationOf(sent)).toMatchObject({
+        status: 'PENDING',
+        createdBy: dorji.id,
+        approvedBy: pema.id,
+        acceptedBy: official.id
+      });
+    });
+
+    it('the inviter lost the Platform Admin role: VOID, and the designation WITHDRAWN by no one', async () => {
+      const sent = await issueAndApprove();
+      ctx.store.admins.delete(dorji.id);
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(designationOf(sent)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: DesignationWithdrawalReason.INVITATION_VOID,
+        reason: null,
+        withdrawnBy: null,
+        acceptedBy: null
+      });
+    });
+
+    it('a designation withdrawn by NDI before acceptance (FLOW-ORG-02 A3): the invitation is VOID and grants nothing', async () => {
+      const sent = await issueAndApprove();
+      Object.assign(designationOf(sent), WITHDRAWN_BY_NDI);
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({ status: InvitationStatus.VOID, acceptedBy: null });
+      // NDI's own withdrawal stands: the void does not overwrite its reason.
+      expect(designationOf(sent)).toMatchObject({ ...WITHDRAWN_BY_NDI, acceptedBy: null });
+    });
+
+    it('one with no designation (issued before this release, or by an older service) is not approved', async () => {
+      const invitation = await issue();
+      ctx.store.rows.get(invitation.id).designationId = null;
+
+      expect(await codeOf(ctx.service.approve(pema, invitation.id))).toBe(InvitationErrorCode.WRONG_STATE);
+      expect(ctx.store.rows.get(invitation.id)).toMatchObject({
+        status: InvitationStatus.PENDING_APPROVAL,
+        approvedBy: null
+      });
+      expect(ctx.notifier.invitationSent).not.toHaveBeenCalled();
+    });
+
+    it('one sent with no designation is VOID at acceptance and grants nothing', async () => {
+      const sent = await issueAndApprove();
+      const designation = designationOf(sent);
+      ctx.store.rows.get(sent.id).designationId = null;
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.E6_VOID);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({
+        status: InvitationStatus.VOID,
+        acceptedBy: null,
+        voidReason: 'This foundational-issuer invitation has no designation to bring on'
+      });
+      // Unlinked, the other designation is not touched.
+      expect(designation).toMatchObject({ status: 'PENDING', acceptedBy: null });
+    });
+
+    it('an acceptance that loses a race with a withdrawal is refused, and leaves the invitation PENDING', async () => {
+      const sent = await issueAndApprove();
+      jest.spyOn(ctx.designations, 'recordAcceptance').mockResolvedValueOnce(false);
+
+      expect(await codeOf(ctx.service.accept(official, sent.id))).toBe(InvitationErrorCode.WRONG_STATE);
+      expect(ctx.store.rows.get(sent.id)).toMatchObject({ status: InvitationStatus.PENDING, acceptedBy: null });
+    });
+
+    it('P1: the approver sees the scope and legal basis in the list, read once per page', async () => {
+      const invitation = await issue();
+      await ctx.service.create(dorji, kindA('someone@ndi.bt'));
+      ctx.designations.describeCalls = 0;
+
+      const page = await ctx.service.listForPlatform(pema, {});
+
+      expect(page.items.find((i) => i.id === invitation.id)?.designation).toEqual({
+        id: invitation.designationId,
+        status: 'PENDING',
+        legalBasis: LEGAL_BASIS,
+        scope: SCOPE
+      });
+      expect(page.items.find((i) => i.kind === InvitationKind.PLATFORM_ADMIN)?.designation).toBeNull();
+      expect(ctx.designations.describeCalls).toBe(1);
+    });
+
+    it('the official sees what accepting makes their organisation answerable for', async () => {
+      const sent = await issueAndApprove();
+
+      expect((await ctx.service.readForInvitee(official, sent.id)).designation).toMatchObject({
+        legalBasis: LEGAL_BASIS,
+        scope: SCOPE
+      });
+      expect((await ctx.service.listForInvitee(official))[0].designation).toMatchObject({ scope: SCOPE });
+    });
   });
 
   describe('the Platform Admin list (proposed §7.2 addition)', () => {
@@ -1184,7 +1653,9 @@ describe('OrganisationInvitationsService', () => {
         orgName: 'Registrar of Companies',
         registrationNumber: 'GOV-001',
         purposeNote: null,
-        designationId: null,
+        designationId: expect.any(String),
+        legalBasis: LEGAL_BASIS,
+        scope: SCOPE,
         requiresApproval: true
       });
       expect(JSON.stringify(chain()).toLowerCase()).not.toContain('registrar@moice.gov.bt');
@@ -1233,19 +1704,27 @@ describe('OrganisationInvitationsService', () => {
         expect(ctx.store.rows.get(invitation.id)).toMatchObject({ rootCustodians, rootReason });
       });
 
-      it('fits a Kind O at the DTO limits into the record', async () => {
+      it('fits a Kind O at the DTO limits into the record, its legal basis and 20 scope pairs included', async () => {
         const purposeNote = dzongkha(2000);
+        const legalBasis = dzongkha(2000);
+        const scope = Array.from({ length: 20 }, (_, i) => ({
+          entityType: dzongkha(99) + String.fromCharCode(65 + i),
+          credentialType: dzongkha(100)
+        }));
         const { invitation } = await ctx.service.create(dorji, {
           ...kindO('registrar@moice.gov.bt'),
           orgName: dzongkha(500),
           registrationNumber: dzongkha(100),
-          purposeNote
+          purposeNote,
+          legalBasis,
+          scope
         });
 
         expect(detailBytes(chain()[0])).toBeLessThanOrEqual(MAX_DETAIL_BYTES);
+        expect(ctx.store.designations.get(invitation.designationId)).toMatchObject({ legalBasis, scope });
         expect(chain()[0].detail).toMatchObject({
           purpose: InvitationPurpose.FOUNDATIONAL_ISSUER,
-          designationId: null
+          designationId: invitation.designationId
         });
         expect(ctx.store.rows.get(invitation.id)?.purposeNote).toBe(purposeNote);
       });
