@@ -48,6 +48,7 @@ const STATUS_OF: Record<InvitationErrorCode, HttpStatus> = {
   [InvitationErrorCode.NOT_FOUND]: HttpStatus.NOT_FOUND,
   [InvitationErrorCode.WRONG_STATE]: HttpStatus.CONFLICT,
   [InvitationErrorCode.INVALID_REQUEST]: HttpStatus.BAD_REQUEST,
+  [InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES]: HttpStatus.BAD_REQUEST,
   [InvitationErrorCode.UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
@@ -76,6 +77,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** A FOUNDATIONAL_ISSUER invitation's designation: its legal basis and its (entity type, credential type) pairs. */
 const MAX_LEGAL_BASIS = 2000;
 const MAX_SCOPE_ITEMS = 20;
+/** The NDI Trust Registry's CredentialMap holds at most 10 unique credential types (FLOW-ORG-02 step 4a, AC-24). */
+const MAX_CREDENTIAL_TYPES = 10;
 const MAX_SCOPE_TEXT = 100;
 
 export interface CreateInvitationInput {
@@ -225,6 +228,8 @@ function hasDesignationId(input: unknown): boolean {
 /**
  * At least one (entity type, credential type) pair, each named, and no pair twice (EW-FLOW5-SD D6). The
  * database refuses a repeated pair too; checking here gives the caller INVALID_REQUEST instead of a failure.
+ * At most 10 distinct credential types, so that activation can list them all in the Trust Registry
+ * (FLOW-ORG-02 AC-24); a credential type named for several entity types counts once.
  */
 function designationScope(raw: unknown): DesignationScopeItem[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > MAX_SCOPE_ITEMS) {
@@ -237,6 +242,9 @@ function designationScope(raw: unknown): DesignationScopeItem[] {
   const pairs = new Set(scope.map(({ entityType, credentialType }) => JSON.stringify([entityType, credentialType])));
   if (pairs.size !== scope.length) {
     throw invitationError(InvitationErrorCode.INVALID_REQUEST);
+  }
+  if (new Set(scope.map(({ credentialType }) => credentialType)).size > MAX_CREDENTIAL_TYPES) {
+    throw invitationError(InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES);
   }
   return scope;
 }

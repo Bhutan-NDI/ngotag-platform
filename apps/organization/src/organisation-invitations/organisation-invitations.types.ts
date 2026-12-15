@@ -136,6 +136,8 @@ export enum InvitationErrorCode {
   NOT_FOUND = 'INVITATION_NOT_FOUND',
   WRONG_STATE = 'INVITATION_WRONG_STATE',
   INVALID_REQUEST = 'INVITATION_INVALID_REQUEST',
+  /** FLOW-ORG-02 AC-24: the NDI Trust Registry holds at most 10 credential types per organisation. */
+  SCOPE_TOO_MANY_CREDENTIAL_TYPES = 'INVITATION_SCOPE_TOO_MANY_CREDENTIAL_TYPES',
   /** The service can't tell who the root account is (no account marked isRootAccount): fail closed. */
   UNAVAILABLE = 'INVITATION_SERVICE_UNAVAILABLE'
 }
@@ -163,6 +165,7 @@ export const INVITATION_MESSAGES: Record<InvitationErrorCode, string> = {
   [InvitationErrorCode.NOT_FOUND]: 'Invitation not found.',
   [InvitationErrorCode.WRONG_STATE]: 'This invitation is not in a state that allows this.',
   [InvitationErrorCode.INVALID_REQUEST]: 'The invitation request is incomplete or invalid.',
+  [InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES]: 'A designation can name at most 10 credential types.',
   [InvitationErrorCode.UNAVAILABLE]: 'Invitations cannot be issued or approved right now. Try again later.'
 };
 

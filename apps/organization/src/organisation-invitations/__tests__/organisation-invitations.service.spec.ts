@@ -582,6 +582,32 @@ describe('OrganisationInvitationsService', () => {
     ])('refuses %s', async (_label, input) => {
       expect(await codeOf(ctx.service.create(dorji, input as never))).toBe(InvitationErrorCode.INVALID_REQUEST);
     });
+
+    it('FLOW-ORG-02 AC-24: refuses a scope naming 11 distinct credential types, saying the limit; nothing is written', async () => {
+      const scope = Array.from({ length: 11 }, (_, i) => ({ entityType: 'COMPANY', credentialType: `Credential${i}` }));
+
+      const refusal = await ctx.service.create(dorji, { ...kindO('x@ndi.bt'), scope }).catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect(refusal.getStatus()).toBe(400);
+      expect(refusal.getResponse()).toEqual({
+        code: InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES,
+        message: 'A designation can name at most 10 credential types.'
+      });
+      expect(ctx.store.rows.size).toBe(0);
+      expect(ctx.store.designations.size).toBe(0);
+    });
+
+    it('FLOW-ORG-02 AC-24: counts a credential type named for several entity types once', async () => {
+      const scope = Array.from({ length: 20 }, (_, i) => ({
+        entityType: `TYPE_${i}`,
+        credentialType: `Credential${i % 10}`
+      }));
+
+      const { invitation } = await ctx.service.create(dorji, { ...kindO('x@ndi.bt'), scope });
+
+      expect(ctx.store.designations.get(invitation.designationId)).toMatchObject({ scope });
+    });
   });
 
   describe('the root account (S9, P8)', () => {
