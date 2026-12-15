@@ -136,6 +136,8 @@ export enum InvitationErrorCode {
   NOT_FOUND = 'INVITATION_NOT_FOUND',
   WRONG_STATE = 'INVITATION_WRONG_STATE',
   INVALID_REQUEST = 'INVITATION_INVALID_REQUEST',
+  /** FLOW-ORG-02 AC-24: the NDI Trust Registry holds at most 10 credential types per organisation. */
+  SCOPE_TOO_MANY_CREDENTIAL_TYPES = 'INVITATION_SCOPE_TOO_MANY_CREDENTIAL_TYPES',
   /** The service can't tell who the root account is (no account marked isRootAccount): fail closed. */
   UNAVAILABLE = 'INVITATION_SERVICE_UNAVAILABLE'
 }
@@ -163,6 +165,7 @@ export const INVITATION_MESSAGES: Record<InvitationErrorCode, string> = {
   [InvitationErrorCode.NOT_FOUND]: 'Invitation not found.',
   [InvitationErrorCode.WRONG_STATE]: 'This invitation is not in a state that allows this.',
   [InvitationErrorCode.INVALID_REQUEST]: 'The invitation request is incomplete or invalid.',
+  [InvitationErrorCode.SCOPE_TOO_MANY_CREDENTIAL_TYPES]: 'A designation can name at most 10 credential types.',
   [InvitationErrorCode.UNAVAILABLE]: 'Invitations cannot be issued or approved right now. Try again later.'
 };
 
@@ -270,6 +273,84 @@ export interface InvitationNotifier {
   approverTold(invitation: OrganisationInvitation, event: 'INFO_RESPONDED'): Promise<void>;
 }
 
+/** One (entity type, credential type) pair of a designation's scope (EW-FLOW5-SD §4.1, D6). */
+export interface DesignationScopeItem {
+  entityType: string;
+  credentialType: string;
+}
+
+/** What the approver and the invitee are shown of a FOUNDATIONAL_ISSUER invitation's designation (FLOW-ORG-02 P1). */
+export interface DesignationSummary {
+  id: string;
+  /** PENDING · ACTIVE · WITHDRAWN (EW-FLOW5-SD §5.1). */
+  status: string;
+  legalBasis: string;
+  scope: DesignationScopeItem[];
+}
+
+/**
+ * Why a Kind N designation ended with its Kind O invitation: the designation's `withdrawReason`
+ * (EW-FLOW5-SD Annex A.1, §5.1, D18). The person's own words, where there are any, go in its `reason`.
+ */
+export enum DesignationWithdrawalReason {
+  /** E12: the second Platform Admin refused the invitation. Needs a reason. */
+  REFUSED = 'REFUSED',
+  /** E6, D18: the invitation expired. Withdrawn by no one. */
+  INVITATION_EXPIRED = 'INVITATION_EXPIRED',
+  /** A Platform Admin revoked the invitation. */
+  INVITATION_REVOKED = 'INVITATION_REVOKED',
+  /** The official declined the invitation. */
+  INVITATION_DECLINED = 'INVITATION_DECLINED',
+  /** The invitation was void at acceptance (step 8 re-check). Withdrawn by no one. */
+  INVITATION_VOID = 'INVITATION_VOID'
+}
+
+/**
+ * The designation register, as a Kind O FOUNDATIONAL_ISSUER invitation uses it (EW-FLOW5-SD §3.1, D2): the
+ * invitation creates the designation, and its second-admin approval, acceptance and end are the
+ * designation's. Writes take the invitation change's store, so both records change in one transaction.
+ * Owned by "Part 1 — Build the designation register"; this module only calls it.
+ */
+export interface InvitationDesignations {
+  /** A PENDING designation with this scope and legal basis, proposed by the inviter. Returns its id. */
+  propose(
+    tx: OrganisationInvitationStore,
+    proposal: { proposedBy: string; legalBasis: string; scope: DesignationScopeItem[] }
+  ): Promise<string>;
+  /** Sets approvedBy on a PENDING designation; false if it is no longer PENDING. */
+  recordApproval(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    approvedBy: string,
+    at: Date
+  ): Promise<boolean>;
+  /** Sets acceptedBy on a PENDING designation; false if it is no longer PENDING. */
+  recordAcceptance(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    acceptedBy: string,
+    at: Date
+  ): Promise<boolean>;
+  /**
+   * Moves a PENDING designation to WITHDRAWN. `withdrawnBy` is null when the system ends it (an expiry or a
+   * void); `changedBy` is who the invitation records as changing it. One no longer PENDING is left as it is.
+   */
+  withdraw(
+    tx: OrganisationInvitationStore,
+    designationId: string,
+    withdrawal: {
+      withdrawReason: DesignationWithdrawalReason;
+      /** The person's own words, or null. */
+      reason: string | null;
+      withdrawnBy: string | null;
+      changedBy: string;
+      at: Date;
+    }
+  ): Promise<void>;
+  /** Status, legal basis and scope by designation id; an unknown id is left out. */
+  describe(tx: OrganisationInvitationStore | null, designationIds: string[]): Promise<Map<string, DesignationSummary>>;
+}
+
 export class LiveInvitationExistsError extends Error {
   constructor() {
     super('A live invitation already exists for this address');
@@ -282,6 +363,7 @@ export const ROOT_ACCOUNT_POLICY = Symbol('ROOT_ACCOUNT_POLICY');
 export const IDENTITY_CONFIRMATION_CHECK = Symbol('IDENTITY_CONFIRMATION_CHECK');
 export const INVITATION_AUDIT = Symbol('INVITATION_AUDIT');
 export const INVITATION_NOTIFIER = Symbol('INVITATION_NOTIFIER');
+export const INVITATION_DESIGNATIONS = Symbol('INVITATION_DESIGNATIONS');
 
 /** The root account is a role account: invitees and Platform Admins see this instead of a person's name. */
 export const ROOT_INVITER_NAME = 'The NDI platform team';

@@ -238,7 +238,8 @@ model organisation_invitations {
   /// Kind O: FOUNDATIONAL_ISSUER · ACCREDITATION · BUSINESS_REGISTRATION
   purpose             String?
   purposeNote         String?
-  designationId       String?   @db.Uuid
+  /// FOUNDATIONAL_ISSUER: the designation this invitation created (EW-FLOW5-SD §3.1); one invitation each.
+  designationId       String?   @unique @db.Uuid
   /// No foreign key until the accreditation table exists (Annex C.4).
   accreditationId     String?   @db.Uuid
   registeredOrgId     String?   @db.Uuid
@@ -269,7 +270,6 @@ model organisation_invitations {
   voidedAt            DateTime? @db.Timestamptz(6)
   voidReason          String?
 
-  designation   foundational_designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
   creator       user          @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
   approver      user?         @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
   rejecter      user?         @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
@@ -277,6 +277,7 @@ model organisation_invitations {
   acceptor      user?         @relation("organisation_invitations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
   revoker       user?         @relation("organisation_invitations_revokedBy", fields: [revokedBy], references: [id], onDelete: Restrict)
   registeredOrg organisation? @relation(fields: [registeredOrgId], references: [id], onDelete: Restrict)
+  designation   foundational_designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
 
   @@index([status, expiresAt])
   @@index([status, approvalDeadline])
@@ -328,7 +329,8 @@ model foundational_designations {
   withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
   organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
   scope        foundational_designation_scopes[]
-  invitations  organisation_invitations[]
+  /// Kind N: the Kind O invitation that created it.
+  invitation   organisation_invitations?
 
   @@unique([id, status])
   @@index([status])
