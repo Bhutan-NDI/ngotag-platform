@@ -277,7 +277,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   });
 
   describe('what is never overwritten', () => {
-    it('keeps the proposer, kind, legal basis, approver and acceptor', async () => {
+    it('keeps the proposer, kind, legal basis, creation time, approver and acceptor', async () => {
       const id = await pending(['registered_company']);
       for (const data of [
         { legalBasis: 'Another act' },
@@ -285,7 +285,8 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         { kind: 'EXISTING_ORGANISATION' },
         { approvedBy: ids.officer },
         { acceptedBy: ids.approver },
-        { approvedAt: new Date(0) }
+        { approvedAt: new Date(0) },
+        { createDateTime: new Date(0) }
       ]) {
         await expect(prisma.foundational_designations.update({ where: { id }, data })).rejects.toThrow(
           /cannot be changed|distinct_approver/
@@ -511,6 +512,170 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
           /exclusion|could not serialize|already ACTIVE/
         );
         expect(await prisma.foundational_designations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+      });
+    });
+  });
+
+  describe('the withdrawal fields', () => {
+    const fields: [string, unknown][] = [
+      ['withdrawnBy', ids.approver],
+      ['withdrawnAt', new Date()],
+      ['withdrawReason', 'REFUSED'],
+      ['reason', 'Some words'],
+      ['effectiveTo', new Date(Date.now() + 86400000)]
+    ];
+    const onlyWhenWithdrawn = /withdrawal fields are written only when it is withdrawn/;
+
+    it.each(fields)('refuses %s on a PENDING designation', async (field, value) => {
+      const id = await pending(['registered_company']);
+      await expect(
+        prisma.foundational_designations.update({ where: { id }, data: { [field]: value } })
+      ).rejects.toThrow(onlyWhenWithdrawn);
+    });
+
+    it.each(fields)('refuses %s on an ACTIVE designation, which stays ACTIVE', async (field, value) => {
+      const id = await pending(['registered_company']);
+      await activate(id);
+      await expect(
+        prisma.foundational_designations.update({ where: { id }, data: { [field]: value } })
+      ).rejects.toThrow(onlyWhenWithdrawn);
+      expect((await prisma.foundational_designations.findUniqueOrThrow({ where: { id } })).status).toBe('ACTIVE');
+    });
+
+    it.each(fields)('refuses an insert that starts with %s recorded', async (field, value) => {
+      await expect(unapproved(['registered_company'], { [field]: value })).rejects.toThrow(
+        /cannot start with a withdrawal recorded/
+      );
+    });
+
+    it('still records them in the move to WITHDRAWN, from PENDING and from ACTIVE', async () => {
+      const fromPending = await pending(['registered_company']);
+      await expect(withdraw(fromPending)).resolves.toBeTruthy();
+      const fromActive = await pending(['ngo']);
+      await activate(fromActive);
+      await expect(withdraw(fromActive, { effectiveTo: new Date(Date.now() + 1000) })).resolves.toBeTruthy();
+    });
+  });
+
+  describe('the holder type', () => {
+    class Rollback extends Error {}
+
+    async function rolledBack(run: (tx: Prisma.TransactionClient) => Promise<void>): Promise<void> {
+      let failure: unknown;
+      await prisma
+        .$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(
+            'ALTER TABLE "foundational_designations" DROP CONSTRAINT "foundational_designations_holder_type_check"'
+          );
+          try {
+            await run(tx);
+          } catch (error) {
+            failure = error;
+          }
+          throw new Rollback();
+        })
+        .catch((error) => {
+          if (!(error instanceof Rollback)) {
+            throw error;
+          }
+        });
+      if (failure) {
+        throw failure;
+      }
+    }
+
+    async function designate(tx: Prisma.TransactionClient, holderType: string, entityType: string): Promise<string> {
+      const id = randomUUID();
+      await tx.foundational_designations.create({
+        data: {
+          id,
+          createdBy: ids.proposer,
+          lastChangedBy: ids.proposer,
+          kind: 'NEW_ORGANISATION',
+          legalBasis: 'Act 12, section 3',
+          orgId: ids.authority,
+          holderType
+        }
+      });
+      await tx.foundational_designation_scopes.create({
+        data: { designationId: id, createdBy: ids.proposer, entityType, credentialType: 'FOUNDATIONAL', holderType }
+      });
+      await tx.foundational_designations.update({ where: { id }, data: approval() });
+      return id;
+    }
+
+    it('is ORGANISATION by default, on the designation and on its scope rows', async () => {
+      const id = await unapproved(['registered_company']);
+      const row = await prisma.foundational_designations.findUniqueOrThrow({ where: { id }, include: { scope: true } });
+      expect([row.holderType, ...row.scope.map((s) => s.holderType)]).toEqual(['ORGANISATION', 'ORGANISATION']);
+    });
+
+    it.each(['NEW_ORGANISATION', 'EXISTING_ORGANISATION'])('is refused as PERSON for kind %s', async (kind) => {
+      await expect(unapproved([], { kind, holderType: 'PERSON' })).rejects.toThrow(
+        /foundational_designations_holder_type_check/
+      );
+    });
+
+    it('is refused when it is neither ORGANISATION nor PERSON', async () => {
+      await expect(unapproved([], { holderType: 'COMPANY' })).rejects.toThrow(
+        /foundational_designations_holder_type_check/
+      );
+    });
+
+    it('must match on a scope row and its designation', async () => {
+      const id = await unapproved([]);
+      await expect(
+        prisma.foundational_designation_scopes.create({
+          data: {
+            designationId: id,
+            createdBy: ids.proposer,
+            entityType: 'ngo',
+            credentialType: 'FOUNDATIONAL',
+            holderType: 'PERSON'
+          }
+        })
+      ).rejects.toThrow(/holderType_fkey|Foreign key/);
+    });
+
+    it('cannot be changed on a scope row', async () => {
+      const id = await unapproved(['registered_company']);
+      await expect(
+        prisma.foundational_designation_scopes.updateMany({
+          where: { designationId: id },
+          data: { holderType: 'PERSON' }
+        })
+      ).rejects.toThrow(/cannot be changed or removed/);
+    });
+
+    it('is fixed at the proposal', async () => {
+      await rolledBack(async (tx) => {
+        const id = await designate(tx, 'ORGANISATION', 'registered_company');
+        await expect(
+          tx.foundational_designations.update({ where: { id }, data: { holderType: 'PERSON' } })
+        ).rejects.toThrow(/holder type, organisation and legal basis cannot be changed/);
+      });
+    });
+
+    it('lets two holder types be ACTIVE for one entity type, and refuses a second of the same', async () => {
+      await rolledBack(async (tx) => {
+        await tx.foundational_designations.update({
+          where: { id: await designate(tx, 'ORGANISATION', 'registered_company') },
+          data: activation()
+        });
+        await expect(
+          tx.foundational_designations.update({
+            where: { id: await designate(tx, 'PERSON', 'registered_company') },
+            data: activation()
+          })
+        ).resolves.toBeTruthy();
+        await tx.$executeRawUnsafe('SAVEPOINT second_organisation');
+        await expect(
+          tx.foundational_designations.update({
+            where: { id: await designate(tx, 'ORGANISATION', 'registered_company') },
+            data: activation()
+          })
+        ).rejects.toThrow(/is already ACTIVE for entity type registered_company/);
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT second_organisation');
       });
     });
   });
