@@ -548,6 +548,16 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       );
     });
 
+    it.each([
+      ['publishingDid', DID],
+      ['didMethodAtActivation', 'ethr'],
+      ['trustRegistryEntryId', 7]
+    ])('refuses an insert that starts with %s recorded', async (field, value) => {
+      await expect(unapproved(['registered_company'], { [field]: value })).rejects.toThrow(
+        /cannot start with activation recorded/
+      );
+    });
+
     it('still records them in the move to WITHDRAWN, from PENDING and from ACTIVE', async () => {
       const fromPending = await pending(['registered_company']);
       await expect(withdraw(fromPending)).resolves.toBeTruthy();

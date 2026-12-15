@@ -18,7 +18,7 @@ ALTER TABLE "foundational_designation_scopes"
   ADD CONSTRAINT "foundational_designation_scopes_one_active_per_entity_type"
     EXCLUDE USING gist ("holderType" WITH =, "entityType" WITH =, "designationId" WITH <>) WHERE ("designationStatus" = 'ACTIVE');
 
--- The guard now also fixes holderType and createDateTime at the proposal, matches the incumbent on it, refuses a withdrawal recorded on
+-- The guard now also fixes holderType and createDateTime at the proposal, matches the incumbent on it, refuses a withdrawal or activation recorded on
 -- an insert, and lets the withdrawal fields change only in the move to WITHDRAWN.
 CREATE OR REPLACE FUNCTION foundational_designations_guard()
 RETURNS trigger AS $$
@@ -34,6 +34,9 @@ BEGIN
         IF NEW."withdrawnBy" IS NOT NULL OR NEW."withdrawnAt" IS NOT NULL OR NEW."withdrawReason" IS NOT NULL
            OR NEW."reason" IS NOT NULL OR NEW."effectiveTo" IS NOT NULL THEN
             RAISE EXCEPTION 'Designation % cannot start with a withdrawal recorded', NEW."id" USING ERRCODE = 'restrict_violation';
+        END IF;
+        IF NEW."publishingDid" IS NOT NULL OR NEW."didMethodAtActivation" IS NOT NULL OR NEW."trustRegistryEntryId" IS NOT NULL THEN
+            RAISE EXCEPTION 'Designation % cannot start with activation recorded', NEW."id" USING ERRCODE = 'restrict_violation';
         END IF;
         RETURN NEW;
     END IF;
