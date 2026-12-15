@@ -322,17 +322,21 @@ model foundational_designations {
   withdrawReason        String?
   /// The person's own words.
   reason                String?
+  /// ORGANISATION (the entity wallet) or PERSON (the citizen wallet). Fixed at the proposal.
+  holderType            String    @default("ORGANISATION")
 
   proposer     user          @relation("foundational_designations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
   approver     user?         @relation("foundational_designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
   acceptor     user?         @relation("foundational_designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
   withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
   organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
-  scope        foundational_designation_scopes[]
+  scope        foundational_designation_scopes[] @relation("foundational_designation_scopes_status")
+  holderScope  foundational_designation_scopes[] @relation("foundational_designation_scopes_holderType")
   /// Kind N: the Kind O invitation that created it.
   invitation   organisation_invitations?
 
   @@unique([id, status])
+  @@unique([id, holderType])
   @@index([status])
   @@index([orgId, status])
 }
@@ -347,8 +351,11 @@ model foundational_designation_scopes {
   designationStatus String   @default("PENDING")
   entityType        String   @db.VarChar
   credentialType    String   @db.VarChar
+  /// A copy of the designation's holder type, which never changes.
+  holderType        String   @default("ORGANISATION")
 
-  designation foundational_designations @relation(fields: [designationId, designationStatus], references: [id, status], onDelete: Restrict, onUpdate: Cascade)
+  designation foundational_designations @relation("foundational_designation_scopes_status", fields: [designationId, designationStatus], references: [id, status], onDelete: Restrict, onUpdate: Cascade)
+  holder      foundational_designations @relation("foundational_designation_scopes_holderType", fields: [designationId, holderType], references: [id, holderType], onDelete: Restrict, onUpdate: NoAction)
   creator     user                      @relation("foundational_designation_scopes_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@unique([designationId, entityType, credentialType])
