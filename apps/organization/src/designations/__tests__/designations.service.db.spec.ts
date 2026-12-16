@@ -278,7 +278,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       await service.approve(id, ids.pema);
       await refused(service.accept(id, ids.member), DesignationErrorCode.NOT_AN_OWNER);
       await refused(service.accept(id, ids.outsider), DesignationErrorCode.NOT_AN_OWNER);
-      const accepted = await service.accept(id, ids.officer);
+      const { designation: accepted } = await service.accept(id, ids.officer);
       expect(accepted).toMatchObject({ acceptedBy: ids.officer });
       await refused(service.accept(id, ids.officer), DesignationErrorCode.WRONG_STATE);
       expect(await auditOf(id)).toEqual([
@@ -562,6 +562,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       });
       expect(await prisma.org_invitations.count()).toBe(0);
       expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_WITHDRAWN']);
+    });
+
+    it("declines a second Kind E designation for an organisation that already granted NDI's access", async () => {
+      await accepted();
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      expect(await service.decline(id, ids.officer, 'One is enough')).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'DECLINED',
+        acceptedBy: null
+      });
+      expect(await prisma.org_invitations.count({ where: { orgId: ids.authority } })).toBe(1);
     });
 
     it('refuses before approval, without a reason, from a non-owner, unanchored, or once accepted', async () => {

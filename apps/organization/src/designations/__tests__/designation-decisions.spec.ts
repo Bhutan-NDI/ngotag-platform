@@ -316,6 +316,15 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       expect(actions(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED']);
     });
 
+    it('emails the principal only when this acceptance wrote the invitation', async () => {
+      await decisions.accept(officer, authority, await approved());
+      const second = await approved();
+      expect((await decisions.accept(officer, authority, second)).acceptedBy).toBe(officer);
+      expect(store.state.grants).toHaveLength(1);
+      expect(notifier.ndiAccessGranted).toHaveBeenCalledTimes(1);
+      expect(actions(second)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_ACCEPTED']);
+    });
+
     it('is refused a second time, and never invites twice', async () => {
       const id = await approved();
       await decisions.accept(officer, authority, id);
@@ -410,6 +419,14 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       );
       expect(actions(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_WITHDRAWN']);
       await refused(decisions.accept(officer, authority, id), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it("can decline a second Kind E designation after the organisation granted NDI's access for an earlier one", async () => {
+      await decisions.accept(officer, authority, await approved());
+      const second = await approved();
+      const view = await decisions.decline(officer, authority, second, 'One is enough');
+      expect(view).toMatchObject({ status: DesignationStatus.WITHDRAWN, withdrawReason: 'DECLINED', acceptedBy: null });
+      expect(store.state.grants).toHaveLength(1);
     });
 
     it('stays declined when the email to NDI fails', async () => {

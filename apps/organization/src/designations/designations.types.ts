@@ -86,6 +86,12 @@ export interface Designation {
   scope: DesignationScopeItem[];
 }
 
+/** `invitationId` is null when the organisation had already granted NDI's service account its access. */
+export interface AcceptedDesignation {
+  designation: Designation;
+  invitationId: string | null;
+}
+
 export interface ProposeDesignationInput {
   kind: DesignationKind;
   proposedBy: string;

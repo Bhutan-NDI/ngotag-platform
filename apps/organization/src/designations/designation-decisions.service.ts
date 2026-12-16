@@ -56,9 +56,9 @@ export class DesignationDecisionsService {
 
   async accept(userId: string, orgId: string, designationId: string): Promise<AuthorityDesignationView> {
     await this.inOrganisation(orgId, designationId);
-    const accepted = await this.designations.accept(designationId, userId);
+    const { designation: accepted, invitationId } = await this.designations.accept(designationId, userId);
     const [view] = await this.views(userId, [accepted]);
-    if (this.principal.email) {
+    if (invitationId && this.principal.email) {
       try {
         await this.notifier.ndiAccessGranted(accepted, view.organisationName, this.principal.email);
       } catch (error) {

@@ -5,6 +5,7 @@ import {
   IdentityConfirmationCheck
 } from '../organisation-invitations/organisation-invitations.types';
 import {
+  AcceptedDesignation,
   ActivationInput,
   DEFAULT_PAGE_SIZE,
   DESIGNATION_STORE,
@@ -180,7 +181,7 @@ export class DesignationsService {
   }
 
   /** An owner accepts and, in the same transaction, invites NDI's service account as VERIFIER; Kind N arrives already accepted. */
-  async accept(id: string, acceptedBy: string, join: Joined = {}): Promise<Designation> {
+  async accept(id: string, acceptedBy: string, join: Joined = {}): Promise<AcceptedDesignation> {
     const principalEmail = this.principalEmail();
     return this.run(join, async (store) => {
       await store.lockForDecision(id);
@@ -212,8 +213,9 @@ export class DesignationsService {
           detail: { orgId: found.orgId }
         });
       }
+      let invitationId: string | null = null;
       if (!granted) {
-        const invitationId = await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
+        invitationId = await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -223,7 +225,7 @@ export class DesignationsService {
           detail: { orgId: found.orgId, invitationId }
         });
       }
-      return this.reload(store, id);
+      return { designation: await this.reload(store, id), invitationId };
     });
   }
 
@@ -240,10 +242,11 @@ export class DesignationsService {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
       }
       await this.requireAnchored(declinedBy);
-      // Kind N is accepted by its invitation, so for it only the grant marks the decision as made.
+      // The grant is per organisation, so Kind E goes by its own acceptance; Kind N, accepted by its invitation, by the grant.
       const decided =
-        (DesignationKind.EXISTING_ORGANISATION === found.kind && Boolean(found.acceptedBy)) ||
-        (null !== this.principal.email && (await store.ndiAccessGranted(found.orgId, this.principal.email)));
+        DesignationKind.EXISTING_ORGANISATION === found.kind
+          ? Boolean(found.acceptedBy)
+          : null !== this.principal.email && (await store.ndiAccessGranted(found.orgId, this.principal.email));
       if (decided) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
       }
