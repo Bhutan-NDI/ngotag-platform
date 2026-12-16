@@ -19,16 +19,19 @@ ALTER TABLE "foundational_designations"
              WHEN 'UPDATE' THEN "trustRegistryPriorStatus" IS NOT NULL
              ELSE "trustRegistryAction" IS NULL AND "trustRegistryPriorName" IS NULL AND "trustRegistryPriorStatus" IS NULL
            END),
-  -- E20: an undo ends a listing that did not reach ACTIVE, and there is only something to undo once 4a recorded its action
+  -- E20: an undo ends a listing that never reached ACTIVE (activatedAt is set exactly when a designation was ACTIVE),
+  -- and there is only something to undo once 4a recorded its action
   ADD CONSTRAINT "foundational_designations_trust_registry_undo_check"
-    CHECK ("trustRegistryUndoneAt" IS NULL OR ("status" <> 'ACTIVE' AND "trustRegistryAction" IS NOT NULL)),
+    CHECK ("trustRegistryUndoneAt" IS NULL
+           OR ("status" <> 'ACTIVE' AND "activatedAt" IS NULL AND "trustRegistryAction" IS NOT NULL)),
   ADD CONSTRAINT "foundational_designations_trust_registry_attempts_check"
     CHECK ("trustRegistryAttempts" >= 0);
 
 -- The guard now also refuses an insert that starts with a listing recorded, records 4a's action only while PENDING and
 -- never overwrites it, records the undo's completion once, and lets a WITHDRAWN designation change only in its undo's
 -- progress (attempts, last error, completion), while that undo is outstanding (E20: "a write that lands after the
--- withdrawal is undone the same way ... its completion is recorded on the designation").
+-- withdrawal is undone the same way ... its completion is recorded on the designation"). Only a designation that never
+-- reached ACTIVE has an undo: one withdrawn after activation stays fixed.
 CREATE OR REPLACE FUNCTION foundational_designations_guard()
 RETURNS trigger AS $$
 DECLARE
@@ -60,7 +63,7 @@ BEGIN
     END IF;
 
     IF OLD."status" = 'WITHDRAWN' THEN
-        IF OLD."trustRegistryAction" IS NOT NULL AND OLD."trustRegistryUndoneAt" IS NULL
+        IF OLD."trustRegistryAction" IS NOT NULL AND OLD."trustRegistryUndoneAt" IS NULL AND OLD."activatedAt" IS NULL
            AND (to_jsonb(NEW) - ARRAY['trustRegistryAttempts', 'trustRegistryLastError', 'trustRegistryUndoneAt',
                                       'lastChangedDateTime', 'lastChangedBy'])
                IS NOT DISTINCT FROM

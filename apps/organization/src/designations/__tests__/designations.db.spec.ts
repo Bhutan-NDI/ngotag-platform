@@ -783,6 +783,47 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       }
     });
 
+    it('keeps a designation withdrawn after it was ACTIVE as it is: E20 undoes only a listing that never reached ACTIVE', async () => {
+      const id = await pending(['registered_company']);
+      await update(id, created);
+      await activate(id);
+      await withdraw(id);
+      await expect(update(id, { trustRegistryAttempts: 5 })).rejects.toThrow(withdrawnIsFinal);
+      await expect(update(id, { trustRegistryLastError: null })).rejects.toThrow(withdrawnIsFinal);
+      await expect(update(id, { trustRegistryUndoneAt: new Date() })).rejects.toThrow(withdrawnIsFinal);
+    });
+
+    it('refuses an undo on a designation that was ACTIVE in the check too, with the guard switched off', async () => {
+      const id = await pending(['registered_company']);
+      await update(id, created);
+      await activate(id);
+      await withdraw(id);
+      let refusal: unknown;
+      const rollback = new Error('rollback');
+      // The guard already refuses this; switching it off inside a transaction that is rolled back shows the check does too.
+      await prisma
+        .$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(
+            'ALTER TABLE "foundational_designations" DISABLE TRIGGER "foundational_designations_guard_update"'
+          );
+          try {
+            await tx.$executeRawUnsafe(
+              'UPDATE "foundational_designations" SET "trustRegistryUndoneAt" = now() WHERE "id" = $1::uuid',
+              id
+            );
+          } catch (error) {
+            refusal = error;
+          }
+          throw rollback;
+        })
+        .catch((error) => {
+          if (error !== rollback) {
+            throw error;
+          }
+        });
+      expect(String(refusal)).toContain('foundational_designations_trust_registry_undo_check');
+    });
+
     it('keeps a WITHDRAWN designation with no listing recorded as it is', async () => {
       const id = await pending(['registered_company']);
       await withdraw(id);
