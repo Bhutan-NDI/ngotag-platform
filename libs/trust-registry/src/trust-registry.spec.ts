@@ -1,8 +1,11 @@
 /* eslint-disable camelcase -- access_token and expires_in are the OAuth wire names. */
 import {
   DEFAULT_TIMEOUT_MS,
+  DID_OF_ANOTHER_ORGANIZATION,
   HttpGetPost,
   HttpTrustRegistryClient,
+  TrustRegistryDidOfAnotherOrganisationError,
+  TrustRegistryRefusedError,
   TrustRegistrySettings,
   TrustRegistryUnavailableError,
   UnconfiguredTrustRegistryClient,
@@ -24,16 +27,37 @@ const OTHER = 'did:ethr:sepolia:0xother';
 
 type Reply = { status: number; data?: unknown } | Error;
 
-/** A fake registry: one queue of replies for the login and one for the registry calls. */
+/** A fake registry: one queue of replies for the login, one for the reads and one for the writes. */
 class FakeHttp implements HttpGetPost {
   logins: Reply[] = [];
   gets: Reply[] = [];
+  writes: Reply[] = [];
   getCalls: { url: string; params: string; auth: string; timeout: number }[] = [];
   postCalls: { url: string; body: string; contentType: string }[] = [];
+  writeCalls: { method: string; url: string; body: unknown; auth: string; contentType: string; timeout: number }[] = [];
 
   async post(url: string, body: string, config): Promise<{ status: number; data: unknown }> {
+    if (url !== SETTINGS.authUrl) {
+      return this.write('POST', url, body, config);
+    }
     this.postCalls.push({ url, body, contentType: config.headers['Content-Type'] });
     return this.reply(this.logins.shift() ?? { status: 200, data: { access_token: 'token-1', expires_in: 3600 } });
+  }
+
+  async patch(url: string, body: string, config): Promise<{ status: number; data: unknown }> {
+    return this.write('PATCH', url, body, config);
+  }
+
+  protected write(method: string, url: string, body: string, config): { status: number; data: unknown } {
+    this.writeCalls.push({
+      method,
+      url,
+      body: JSON.parse(body),
+      auth: config.headers.Authorization,
+      contentType: config.headers['Content-Type'],
+      timeout: config.timeout
+    });
+    return this.reply(this.writes.shift() ?? { status: 500 });
   }
 
   async get(url: string, config): Promise<{ status: number; data: unknown }> {
@@ -46,7 +70,7 @@ class FakeHttp implements HttpGetPost {
     return this.reply(this.gets.shift() ?? { status: 500 });
   }
 
-  private reply(reply: Reply): { status: number; data: unknown } {
+  protected reply(reply: Reply): { status: number; data: unknown } {
     if (reply instanceof Error) {
       throw reply;
     }
@@ -61,6 +85,15 @@ const unavailable = async (promise: Promise<unknown>): Promise<string> => {
   );
   expect(error).toBeInstanceOf(TrustRegistryUnavailableError);
   return error.message;
+};
+
+const refused = async (promise: Promise<unknown>): Promise<TrustRegistryRefusedError> => {
+  const error = await promise.then(
+    () => null,
+    (e) => e
+  );
+  expect(error).toBeInstanceOf(TrustRegistryRefusedError);
+  return error;
 };
 
 describe('Trust Registry settings', () => {
@@ -99,6 +132,9 @@ describe('Trust Registry settings', () => {
     expect(await unavailable(client.allCurrent([RGOB]))).toContain('not configured');
     await unavailable(client.currentStatus([RGOB]));
     await unavailable(client.hasRegistryRecord(RGOB));
+    await unavailable(client.findEntry(RGOB));
+    await unavailable(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }));
+    await unavailable(client.updateEntry(7, { status: 'TERMINATED' }));
   });
 });
 
@@ -206,6 +242,232 @@ describe('Trust Registry client', () => {
     });
   });
 
+  describe('the writes for FLOW-ORG-02 step 4a and E20', () => {
+    /** An entry as the registry stores it (its Prisma model), with the fields ngotag does not read. */
+    const stored = (fields: object = {}): object => ({
+      id: 7,
+      orgName: 'Royal Government of Bhutan',
+      orgLogo: null,
+      publicDid: RGOB,
+      vLEI: '',
+      validFrom: '2026-12-16T00:00:00.000Z',
+      status: 'CURRENT',
+      ...fields
+    });
+    const ENTRY = { id: 7, orgName: 'Royal Government of Bhutan', publicDid: RGOB, status: 'CURRENT' };
+    const registryError = (statusCode: number, message: unknown): Reply => ({
+      status: statusCode,
+      data: { statusCode, timestamp: '2026-12-16T00:00:00.000Z', message }
+    });
+
+    describe('findEntry', () => {
+      it('reads the entry whose publicDid is the DID, whatever its status', async () => {
+        http.gets.push({ status: 200, data: ok({ total: 1, data: stored({ status: 'TERMINATED' }) }) });
+        expect(await client.findEntry(` ${RGOB} `)).toEqual({ ...ENTRY, status: 'TERMINATED' });
+        expect(http.getCalls[0]).toMatchObject({
+          url: 'https://qa.bhutanndi.com/trust-registry/organization',
+          params: `publicDid=${encodeURIComponent(RGOB)}`
+        });
+      });
+
+      it('accepts the entry in a list of one', async () => {
+        http.gets.push({ status: 200, data: ok({ total: 1, data: [stored()] }) });
+        expect(await client.findEntry(RGOB)).toEqual(ENTRY);
+      });
+
+      it('is null only for the 404 the registry itself sends', async () => {
+        http.gets.push(registryError(404, 'Organization not found'));
+        expect(await client.findEntry(RGOB)).toBeNull();
+        http.gets.push({ status: 404, data: { statusCode: 404, message: 'Cannot GET /organization' } });
+        expect(await unavailable(client.findEntry(RGOB))).toContain('check TRUST_REGISTRY_URL');
+      });
+
+      it('is unavailable (E17) on a server error, a timeout, or an answer that is not the entry for that DID', async () => {
+        for (const reply of [
+          { status: 503 },
+          Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }),
+          { status: 200, data: ok({ total: 1, data: stored({ publicDid: OTHER }) }) },
+          { status: 200, data: ok({ total: 2, data: [stored(), stored({ id: 8 })] }) },
+          { status: 200, data: ok({ total: 1, data: stored({ status: 'REVOKED' }) }) },
+          { status: 200, data: ok({ total: 1, data: stored({ id: '7' }) }) },
+          { status: 200, data: { statusCode: 201, data: { total: 1, data: stored() } } }
+        ]) {
+          http.gets.push(reply);
+          await unavailable(client.findEntry(RGOB));
+        }
+      });
+
+      it('needs a DID, and asks nothing without one', async () => {
+        await expect(client.findEntry('  ')).rejects.toThrow(RangeError);
+        expect(http.getCalls).toHaveLength(0);
+      });
+    });
+
+    describe('createEntry', () => {
+      it('creates a CURRENT entry with no vLEI and one credential entry per distinct type, able to issue and verify', async () => {
+        http.writes.push({
+          status: 201,
+          data: { statusCode: 201, message: 'Organization created successfully', data: stored() }
+        });
+
+        const entry = await client.createEntry({
+          orgName: ' Royal Government of Bhutan ',
+          publicDid: RGOB,
+          credentialTypes: ['CID', ' Passport ', 'CID', '']
+        });
+
+        expect(entry).toEqual(ENTRY);
+        expect(http.writeCalls).toEqual([
+          {
+            method: 'POST',
+            url: 'https://qa.bhutanndi.com/trust-registry/organization',
+            body: {
+              orgName: 'Royal Government of Bhutan',
+              publicDid: RGOB,
+              status: 'CURRENT',
+              CredentialMap: [
+                { credentialType: 'CID', canIssue: true, canVerify: true },
+                { credentialType: 'Passport', canIssue: true, canVerify: true }
+              ]
+            },
+            auth: 'Bearer token-1',
+            contentType: 'application/json',
+            timeout: 10_000
+          }
+        ]);
+      });
+
+      it('names at most 10 credential types, counting a repeated type once (AC-24), and sends nothing otherwise', async () => {
+        const twenty = Array.from({ length: 20 }, (_, i) => `Credential${i % 10}`);
+        http.writes.push({ status: 201, data: { statusCode: 201, data: stored() } });
+        await client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: twenty });
+        expect((http.writeCalls[0].body as { CredentialMap: unknown[] }).CredentialMap).toHaveLength(10);
+
+        const eleven = Array.from({ length: 11 }, (_, i) => `Credential${i}`);
+        for (const credentialTypes of [eleven, [], ['  ']]) {
+          await expect(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes })).rejects.toThrow(
+            RangeError
+          );
+        }
+        await expect(client.createEntry({ orgName: ' ', publicDid: RGOB, credentialTypes: ['CID'] })).rejects.toThrow(
+          RangeError
+        );
+        expect(http.writeCalls).toHaveLength(1);
+      });
+
+      it('a DID held as an identifier of another entry is E18, matched on the message, and not retried', async () => {
+        http.writes.push(registryError(400, DID_OF_ANOTHER_ORGANIZATION));
+        const error = await refused(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }));
+        expect(error).toBeInstanceOf(TrustRegistryDidOfAnotherOrganisationError);
+        expect(http.writeCalls).toHaveLength(1);
+      });
+
+      it('any other 4xx is a refusal (E19) carrying the reason the registry gave', async () => {
+        http.writes.push(registryError(400, 'Record already exists'));
+        const exists = await refused(
+          client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] })
+        );
+        expect(exists).not.toBeInstanceOf(TrustRegistryDidOfAnotherOrganisationError);
+        expect([exists.status, exists.reason]).toEqual([400, 'Record already exists']);
+
+        http.writes.push(registryError(400, ['vLEI must be unique', 'publicDid should be a string']));
+        const invalid = await refused(
+          client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] })
+        );
+        expect(invalid.reason).toBe('vLEI must be unique; publicDid should be a string');
+      });
+
+      it('is unavailable (E17), so the caller looks the entry up before trying again, on a timeout, 5xx, 408, 429 or an odd 2xx', async () => {
+        for (const reply of [
+          Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }),
+          { status: 502, data: '<html>Bad Gateway</html>' },
+          { status: 408 },
+          { status: 429, data: { statusCode: 429, message: 'Too Many Requests' } },
+          { status: 201, data: { statusCode: 201, data: stored({ publicDid: OTHER }) } },
+          { status: 201, data: stored() }
+        ]) {
+          http.writes.push(reply);
+          await unavailable(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }));
+        }
+      });
+
+      it('renews a rejected token and writes once more; a 403 is a refusal', async () => {
+        http.logins.push({ status: 200, data: { access_token: 'stale', expires_in: 3600 } });
+        http.logins.push({ status: 200, data: { access_token: 'fresh', expires_in: 3600 } });
+        http.writes.push({ status: 401 }, { status: 201, data: { statusCode: 201, data: stored() } });
+        expect(await client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] })).toEqual(ENTRY);
+        expect(http.writeCalls.map((c) => c.auth)).toEqual(['Bearer stale', 'Bearer fresh']);
+
+        http.writes.push({ status: 403 });
+        expect(
+          (await refused(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }))).status
+        ).toBe(403);
+      });
+    });
+
+    describe('updateEntry', () => {
+      it('sends only what changes, and reads the entry PATCH answers with, unwrapped or in the usual envelope', async () => {
+        http.writes.push({ status: 200, data: stored() });
+        expect(await client.updateEntry(7, { orgName: ' Royal Government of Bhutan ', status: 'CURRENT' })).toEqual(
+          ENTRY
+        );
+        http.writes.push({ status: 200, data: ok(stored({ status: 'TERMINATED' })) });
+        expect(await client.updateEntry(7, { status: 'TERMINATED' })).toEqual({ ...ENTRY, status: 'TERMINATED' });
+
+        expect(
+          http.writeCalls.map(({ method, url, body, contentType }) => ({ method, url, body, contentType }))
+        ).toEqual([
+          {
+            method: 'PATCH',
+            url: 'https://qa.bhutanndi.com/trust-registry/organization/7',
+            body: { orgName: 'Royal Government of Bhutan', status: 'CURRENT' },
+            contentType: 'application/json'
+          },
+          {
+            method: 'PATCH',
+            url: 'https://qa.bhutanndi.com/trust-registry/organization/7',
+            body: { status: 'TERMINATED' },
+            contentType: 'application/json'
+          }
+        ]);
+      });
+
+      it('an entry the registry does not hold is a refusal (E19); a 404 for the route is unavailable (E17)', async () => {
+        http.writes.push({ status: 404, data: { statusCode: 404, message: 'Organization with id 7 not found' } });
+        expect((await refused(client.updateEntry(7, { status: 'TERMINATED' }))).status).toBe(404);
+        http.writes.push({ status: 404, data: { statusCode: 404, message: 'Cannot PATCH /organization/7' } });
+        await unavailable(client.updateEntry(7, { status: 'TERMINATED' }));
+      });
+
+      it('a DID held as an identifier of another entry is E18 here too', async () => {
+        http.writes.push(registryError(400, DID_OF_ANOTHER_ORGANIZATION));
+        await expect(client.updateEntry(7, { status: 'CURRENT' })).rejects.toBeInstanceOf(
+          TrustRegistryDidOfAnotherOrganisationError
+        );
+      });
+
+      it('is unavailable (E17) on a server error, or an answer for another entry', async () => {
+        for (const reply of [{ status: 500 }, { status: 200, data: stored({ id: 8 }) }, { status: 200, data: {} }]) {
+          http.writes.push(reply);
+          await unavailable(client.updateEntry(7, { status: 'TERMINATED' }));
+        }
+      });
+
+      it('needs a positive id and something valid to change, and sends nothing otherwise', async () => {
+        for (const [id, change] of [
+          [0, { status: 'TERMINATED' }],
+          [7.5, { status: 'TERMINATED' }],
+          [7, {}],
+          [7, { orgName: '  ' }],
+          [7, { status: 'REVOKED' }]
+        ] as [number, object][]) {
+          await expect(client.updateEntry(id, change)).rejects.toThrow(RangeError);
+        }
+        expect(http.writeCalls).toHaveLength(0);
+      });
+    });
+  });
+
   describe('the service login', () => {
     it('logs in with client credentials, form-encoded, as the NDI verifier service does', async () => {
       http.gets.push({ status: 200, data: ok({ [RGOB]: true }) });
@@ -242,7 +504,7 @@ describe('Trust Registry client', () => {
       expect(http.postCalls).toHaveLength(1);
     });
 
-    it('a token the registry rejects is renewed once; a second rejection fails closed', async () => {
+    it('a token the registry rejects is renewed once; a second rejection, or a 403, is a refusal (E19)', async () => {
       http.logins.push({ status: 200, data: { access_token: 'stale', expires_in: 3600 } });
       http.logins.push({ status: 200, data: { access_token: 'fresh', expires_in: 3600 } });
       http.gets.push({ status: 401 }, { status: 200, data: ok({ [RGOB]: true }) });
@@ -250,7 +512,11 @@ describe('Trust Registry client', () => {
       expect(http.getCalls.map((c) => c.auth)).toEqual(['Bearer stale', 'Bearer fresh']);
 
       http.gets.push({ status: 401 }, { status: 401 });
-      expect(await unavailable(client.allCurrent([RGOB]))).toContain('refused the service token');
+      const twice = await refused(client.allCurrent([RGOB]));
+      expect([twice.status, twice.message]).toEqual([401, expect.stringContaining('refused the service token')]);
+      http.gets.push({ status: 403 });
+      expect((await refused(client.hasRegistryRecord(RGOB))).status).toBe(403);
+      expect(http.postCalls).toHaveLength(3);
     });
 
     it('a refused or broken login fails closed and never logs the secret', async () => {
@@ -287,16 +553,32 @@ describe('Trust Registry routes, as the registry serves them', () => {
       }
       return { status: 404, data: { statusCode: 404, message: `Cannot GET ${path}`, error: 'Not Found' } };
     }
+
+    /** POST organization and PATCH organization/:id, as the registry's controller declares them. */
+    protected write(method: string, url: string, body: string, config): { status: number; data: unknown } {
+      super.write(method, url, body, config);
+      const path = new URL(url).pathname;
+      const entry = { id: 7, orgName: 'RGOB', publicDid: RGOB, status: 'CURRENT' };
+      if ('POST' === method && '/trust-registry/organization' === path) {
+        return { status: 201, data: { statusCode: 201, message: 'Organization created successfully', data: entry } };
+      }
+      if ('PATCH' === method && '/trust-registry/organization/7' === path) {
+        return { status: 200, data: { ...entry, status: 'TERMINATED' } };
+      }
+      return { status: 404, data: { statusCode: 404, message: `Cannot ${method} ${path}`, error: 'Not Found' } };
+    }
   }
 
-  it('both calls reach a real route from the documented base URL', async () => {
+  it('every call reaches a real route from the documented base URL', async () => {
     const client = new HttpTrustRegistryClient(SETTINGS, new RegistryRoutes());
 
     expect(await client.allCurrent([RGOB])).toBe(true);
     expect(await client.hasRegistryRecord(RGOB)).toBe(true);
+    expect((await client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] })).id).toBe(7);
+    expect((await client.updateEntry(7, { status: 'TERMINATED' })).status).toBe('TERMINATED');
   });
 
-  it('a wrong base URL fails closed on both calls instead of reading as untrusted or not listed', async () => {
+  it('a wrong base URL fails closed on every call instead of reading as untrusted, not listed or refused', async () => {
     const client = new HttpTrustRegistryClient(
       { ...SETTINGS, baseUrl: 'https://qa.bhutanndi.com/trust-registry/organization/' },
       new RegistryRoutes()
@@ -304,5 +586,8 @@ describe('Trust Registry routes, as the registry serves them', () => {
 
     await unavailable(client.allCurrent([RGOB]));
     await unavailable(client.hasRegistryRecord(RGOB));
+    await unavailable(client.findEntry(RGOB));
+    await unavailable(client.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }));
+    await unavailable(client.updateEntry(7, { status: 'TERMINATED' }));
   });
 });
