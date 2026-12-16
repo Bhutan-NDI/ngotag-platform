@@ -690,6 +690,117 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
   });
 
+  describe('the Trust Registry listing (FLOW-ORG-02 4a, E20)', () => {
+    const update = (id: string, data: Record<string, unknown>): Promise<unknown> =>
+      prisma.foundational_designations.update({ where: { id }, data });
+    const created = { trustRegistryAction: 'CREATE' };
+    const updated = {
+      trustRegistryAction: 'UPDATE',
+      trustRegistryPriorName: 'Old name',
+      trustRegistryPriorStatus: 'TERMINATED'
+    };
+    const neverOverwritten = /recorded before its first write is never overwritten/;
+    const onlyWhilePending = /listing is recorded only while it is PENDING/;
+    const withdrawnIsFinal = /is withdrawn and cannot change/;
+
+    it.each([
+      ['trustRegistryAction', 'CREATE'],
+      ['trustRegistryPriorName', 'Old name'],
+      ['trustRegistryPriorStatus', 'CURRENT'],
+      ['trustRegistryAttempts', 1],
+      ['trustRegistryLastError', 'timeout'],
+      ['trustRegistryUndoneAt', new Date()]
+    ])('refuses an insert that starts with %s recorded', async (field, value) => {
+      await expect(unapproved(['registered_company'], { [field]: value })).rejects.toThrow(
+        /cannot start with a Trust Registry listing recorded/
+      );
+    });
+
+    it.each([
+      ['an UPDATE without the prior status', { trustRegistryAction: 'UPDATE', trustRegistryPriorName: 'Old name' }],
+      ['a CREATE with a prior name', { trustRegistryAction: 'CREATE', trustRegistryPriorName: 'Old name' }],
+      ['a prior status with no action', { trustRegistryPriorStatus: 'CURRENT' }],
+      ['an unknown action', { trustRegistryAction: 'DELETE' }]
+    ])('refuses %s', async (_name, data) => {
+      const id = await pending(['registered_company']);
+      await expect(update(id, data)).rejects.toThrow('foundational_designations_trust_registry_check');
+    });
+
+    it('refuses a negative attempt count', async () => {
+      const id = await pending(['registered_company']);
+      await expect(update(id, { trustRegistryAttempts: -1 })).rejects.toThrow(
+        'foundational_designations_trust_registry_attempts_check'
+      );
+    });
+
+    it('records a create while PENDING, counts failures, keeps it across a retry, and activates with it', async () => {
+      const id = await pending(['registered_company']);
+      await update(id, created);
+      await update(id, { trustRegistryAttempts: 1, trustRegistryLastError: 'timeout' });
+      await update(id, { trustRegistryAttempts: 2, trustRegistryLastError: '503', trustRegistryEntryId: 7 });
+      for (const data of [updated, { trustRegistryAction: null }, { trustRegistryPriorStatus: 'CURRENT' }]) {
+        await expect(update(id, data)).rejects.toThrow(neverOverwritten);
+      }
+      await expect(activate(id)).resolves.toBeTruthy();
+      const row = await prisma.foundational_designations.findUniqueOrThrow({ where: { id } });
+      expect([row.status, row.trustRegistryAction, row.trustRegistryAttempts]).toEqual(['ACTIVE', 'CREATE', 2]);
+    });
+
+    it('keeps the name and status an update replaced', async () => {
+      const id = await pending(['registered_company']);
+      await update(id, updated);
+      for (const data of [
+        { trustRegistryPriorName: 'Other' },
+        { trustRegistryPriorStatus: 'CURRENT' },
+        { trustRegistryAction: 'CREATE', trustRegistryPriorName: null, trustRegistryPriorStatus: null }
+      ]) {
+        await expect(update(id, data)).rejects.toThrow(neverOverwritten);
+      }
+    });
+
+    it('refuses to record the action in the move to ACTIVE, once ACTIVE, or in the move to WITHDRAWN', async () => {
+      const toActive = await pending(['registered_company']);
+      await expect(update(toActive, { ...activation(), ...created })).rejects.toThrow(onlyWhilePending);
+      await activate(toActive);
+      await expect(update(toActive, created)).rejects.toThrow(onlyWhilePending);
+      const toWithdrawn = await pending(['ngo']);
+      await expect(withdraw(toWithdrawn, created)).rejects.toThrow(onlyWhilePending);
+    });
+
+    it('lets a WITHDRAWN designation record its undo, and nothing else, until the undo completes', async () => {
+      const id = await pending(['registered_company']);
+      await update(id, { ...created, trustRegistryEntryId: 7 });
+      await withdraw(id);
+      await expect(
+        update(id, { trustRegistryAttempts: 1, trustRegistryLastError: '503', lastChangedBy: ids.approver })
+      ).resolves.toBeTruthy();
+      for (const data of [{ reason: 'Edited' }, { trustRegistryEntryId: 8 }, { trustRegistryAction: null }]) {
+        await expect(update(id, data)).rejects.toThrow(withdrawnIsFinal);
+      }
+      await expect(update(id, { trustRegistryUndoneAt: new Date() })).resolves.toBeTruthy();
+      for (const data of [{ trustRegistryAttempts: 2 }, { trustRegistryUndoneAt: new Date(0) }]) {
+        await expect(update(id, data)).rejects.toThrow(withdrawnIsFinal);
+      }
+    });
+
+    it('keeps a WITHDRAWN designation with no listing recorded as it is', async () => {
+      const id = await pending(['registered_company']);
+      await withdraw(id);
+      await expect(update(id, { trustRegistryAttempts: 1 })).rejects.toThrow(withdrawnIsFinal);
+    });
+
+    it('records an undo on a PENDING designation once, and it can then never activate', async () => {
+      const id = await pending(['registered_company']);
+      await expect(update(id, { trustRegistryUndoneAt: new Date() })).rejects.toThrow(
+        'foundational_designations_trust_registry_undo_check'
+      );
+      await update(id, { ...created, trustRegistryEntryId: 7 });
+      await update(id, { trustRegistryUndoneAt: new Date() });
+      await expect(update(id, { trustRegistryUndoneAt: new Date(0) })).rejects.toThrow(/is recorded once/);
+      await expect(activate(id)).rejects.toThrow('foundational_designations_trust_registry_undo_check');
+    });
+  });
+
   it('keeps the people it names: a proposer cannot be deleted', async () => {
     await pending([]);
     await expect(prisma.user.delete({ where: { id: ids.proposer } })).rejects.toThrow();
