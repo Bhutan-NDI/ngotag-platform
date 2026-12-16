@@ -24,6 +24,7 @@ const SCOPE = [
   { entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' },
   { entityType: 'PUBLIC_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }
 ];
+const PRINCIPAL = 'ndi-service@ndi.bt';
 const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'ethr', trustRegistryEntryId: 7 };
 
 (url ? describe : describe.skip)('designation register service — PostgreSQL', () => {
@@ -41,6 +42,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     adminRole: randomUUID(),
     ownerRole: randomUUID(),
     memberRole: randomUUID(),
+    verifierRole: randomUUID(),
     adminOrg: randomUUID(),
     authority: randomUUID(),
     other: randomUUID()
@@ -88,7 +90,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "user_identity_anchor", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "org_invitations", "user_identity_anchor", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -114,7 +116,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       data: [
         { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' },
         { id: ids.ownerRole, name: 'owner', description: 'Owner' },
-        { id: ids.memberRole, name: 'member', description: 'Member' }
+        { id: ids.memberRole, name: 'member', description: 'Member' },
+        { id: ids.verifierRole, name: 'verifier', description: 'Verifier' }
       ]
     });
     await prisma.organisation.createMany({
@@ -138,11 +141,15 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       ]
     });
     const db = prisma as unknown as PrismaService;
-    service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
+    service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
+      email: PRINCIPAL
+    });
   });
 
   beforeEach(async () => {
-    await prisma.$executeRawUnsafe('TRUNCATE "foundational_designation_scopes", "foundational_designations" CASCADE');
+    await prisma.$executeRawUnsafe(
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "org_invitations" CASCADE'
+    );
   });
 
   afterAll(async () => {
@@ -274,7 +281,40 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const accepted = await service.accept(id, ids.officer);
       expect(accepted).toMatchObject({ acceptedBy: ids.officer });
       await refused(service.accept(id, ids.officer), DesignationErrorCode.WRONG_STATE);
-      expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_ACCEPTED']);
+      expect(await auditOf(id)).toEqual([
+        'DESIGNATION_PROPOSED',
+        'DESIGNATION_APPROVED',
+        'DESIGNATION_ACCEPTED',
+        'DESIGNATION_NDI_ACCESS_GRANTED'
+      ]);
+    });
+
+    it("issues NDI's principal a VERIFIER invitation from the owner, in the same change (A2, S5)", async () => {
+      const id = await accepted();
+      const grants = await prisma.org_invitations.findMany({ where: { orgId: ids.authority } });
+      expect(grants).toHaveLength(1);
+      expect(grants[0]).toMatchObject({
+        email: PRINCIPAL,
+        userId: ids.officer,
+        createdBy: ids.officer,
+        status: 'pending',
+        orgRoles: [ids.verifierRole]
+      });
+      const [entry] = await prisma.$queryRaw<{ principalId: string; action: string }[]>`
+        SELECT "principalId", "action" FROM "audit_event" WHERE "subjectId" = ${grants[0].id}`;
+      expect(entry).toEqual({ principalId: ids.authority, action: 'ORG_MEMBER_INVITATION_SENT' });
+      // A second designation for the same organisation reuses the grant rather than inviting twice.
+      const again = await accepted();
+      expect(again).not.toBe(id);
+      expect(await prisma.org_invitations.count({ where: { orgId: ids.authority } })).toBe(1);
+    });
+
+    it('records nothing, not even the acceptance, for an unanchored owner (AC-14a)', async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      await refused(service.accept(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect((await service.get(id)).acceptedBy).toBeNull();
+      expect(await prisma.org_invitations.count()).toBe(0);
     });
 
     it('waits for a Kind N organisation to be linked, then links it once', async () => {
@@ -302,6 +342,17 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect((await service.get(id)).status).toBe('PENDING');
     });
 
+    it("refuses an accepted designation whose owner's grant is gone, and adds no member itself (E1, AC-11)", async () => {
+      const id = await accepted();
+      await prisma.org_invitations.updateMany({ where: { email: PRINCIPAL }, data: { status: 'rejected' } });
+      await refused(service.activate(id, ACTIVATION, ids.dorji), DesignationErrorCode.NOT_ACCEPTED);
+      expect((await service.get(id)).status).toBe('PENDING');
+      expect(await prisma.org_invitations.count({ where: { status: 'pending' } })).toBe(0);
+      expect(await prisma.user_org_roles.count({ where: { orgId: ids.authority, orgRoleId: ids.verifierRole } })).toBe(
+        0
+      );
+    });
+
     it('activates, recording what was observed and who proposed, approved and accepted it', async () => {
       const id = await accepted();
       const active = await service.activate(id, { ...ACTIVATION, checksPassed: ['P2', 'P6'] }, ids.dorji);
@@ -317,6 +368,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         'DESIGNATION_PROPOSED',
         'DESIGNATION_APPROVED',
         'DESIGNATION_ACCEPTED',
+        'DESIGNATION_NDI_ACCESS_GRANTED',
         'DESIGNATION_ACTIVATED'
       ]);
       const [row] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
@@ -493,6 +545,48 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       await refused(service.activate(second, ACTIVATION, ids.dorji), DesignationErrorCode.ALREADY_ACTIVE);
       await service.withdraw(second, { ...byAdmin, reason: 'Overlaps an incumbent' });
       expect((await service.get(first)).status).toBe('ACTIVE');
+    });
+  });
+
+  describe('decline (A2, SCR-DSG-03)', () => {
+    it("ends it WITHDRAWN with the officer's reason, and grants nothing (AC-13)", async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      const declined = await service.decline(id, ids.officer, '  Not within our mandate  ');
+      expect(declined).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'DECLINED',
+        reason: 'Not within our mandate',
+        withdrawnBy: ids.officer,
+        acceptedBy: null
+      });
+      expect(await prisma.org_invitations.count()).toBe(0);
+      expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_WITHDRAWN']);
+    });
+
+    it('refuses before approval, without a reason, from a non-owner, unanchored, or once accepted', async () => {
+      const { id } = await propose();
+      await refused(service.decline(id, ids.officer, 'No'), DesignationErrorCode.NOT_APPROVED);
+      await service.approve(id, ids.pema);
+      await refused(service.decline(id, ids.officer, '  '), DesignationErrorCode.INVALID_REQUEST);
+      await refused(service.decline(id, ids.member, 'No'), DesignationErrorCode.NOT_AN_OWNER);
+      await refused(service.decline(id, ids.newOwner, 'No'), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      await service.accept(id, ids.officer);
+      await refused(service.decline(id, ids.officer, 'No'), DesignationErrorCode.WRONG_STATE);
+      expect((await service.get(id)).status).toBe('PENDING');
+    });
+
+    it('lets only one of a concurrent accept and decline go through', async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      const results = await Promise.allSettled([
+        service.accept(id, ids.officer),
+        service.decline(id, ids.officer, 'No')
+      ]);
+      expect(results.filter((r) => 'fulfilled' === r.status)).toHaveLength(1);
+      const after = await service.get(id);
+      const invitations = await prisma.org_invitations.count();
+      expect('WITHDRAWN' === after.status ? 0 : 1).toBe(invitations);
     });
   });
 
