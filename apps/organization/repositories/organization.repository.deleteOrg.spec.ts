@@ -6,10 +6,11 @@ import { OrganizationRepository } from './organization.repository';
 
 const ORG_ID = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
 
-const build = (activeMigrations = 0, invitationsNamingOrg = 0) => {
+const build = (activeMigrations = 0, invitationsNamingOrg = 0, designationsNamingOrg = 0) => {
   const tx = {
     org_agent_migrations: { count: jest.fn().mockResolvedValue(activeMigrations) },
     organisation_invitations: { count: jest.fn().mockResolvedValue(invitationsNamingOrg) },
+    foundational_designations: { count: jest.fn().mockResolvedValue(designationsNamingOrg) },
     org_agents: { findUnique: jest.fn().mockResolvedValue(null), delete: jest.fn() },
     org_dids: { count: jest.fn().mockResolvedValue(0) },
     agent_invitations: { count: jest.fn().mockResolvedValue(0) },
@@ -87,5 +88,27 @@ describe('OrganizationRepository.deleteOrg and the invitations that brought an o
     await expect(repository.deleteOrg(ORG_ID)).resolves.toMatchObject({ deleteOrg: { id: ORG_ID } });
 
     expect(Object.keys(tx.organisation_invitations)).toEqual(['count']);
+  });
+});
+
+describe('OrganizationRepository.deleteOrg and the designations that name an organisation', () => {
+  it('refuses to delete an organisation a designation names, and changes nothing', async () => {
+    const { repository, tx } = build(0, 0, 1);
+
+    const error = await repository.deleteOrg(ORG_ID).catch((e) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(error.message).toBe(ResponseMessages.organisation.error.orgNamedByDesignation);
+    expect(tx.foundational_designations.count).toHaveBeenCalledWith({ where: { orgId: ORG_ID } });
+    expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
+    expect(tx.organisation.delete).not.toHaveBeenCalled();
+  });
+
+  it('never deletes or changes designation rows, even when it deletes the organisation', async () => {
+    const { repository, tx } = build(0, 0, 0);
+
+    await expect(repository.deleteOrg(ORG_ID)).resolves.toMatchObject({ deleteOrg: { id: ORG_ID } });
+
+    expect(Object.keys(tx.foundational_designations)).toEqual(['count']);
   });
 });
