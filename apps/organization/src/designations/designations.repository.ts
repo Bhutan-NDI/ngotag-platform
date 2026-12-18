@@ -107,6 +107,11 @@ export class PrismaDesignationStore implements DesignationStore {
     return row ? toDesignation(row) : null;
   }
 
+  async findByIds(ids: string[]): Promise<Designation[]> {
+    const rows = await this.db.foundational_designations.findMany({ where: { id: { in: ids } }, include: WITH_SCOPE });
+    return rows.map(toDesignation);
+  }
+
   async list(
     filter: Required<Pick<DesignationFilter, 'page' | 'pageSize'>> & DesignationFilter
   ): Promise<{ items: Designation[]; total: number }> {
@@ -169,6 +174,7 @@ export class PrismaDesignationStore implements DesignationStore {
     const row = await this.db.foundational_designations.create({
       data: {
         kind: designation.kind,
+        holderType: designation.holderType,
         status: DesignationStatus.PENDING,
         createdBy: designation.proposedBy,
         lastChangedBy: designation.proposedBy,

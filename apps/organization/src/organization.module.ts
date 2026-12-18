@@ -34,8 +34,7 @@ import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
   EmailInvitationNotifier,
-  MarkedRootAccountPolicy,
-  PrismaInvitationDesignations
+  MarkedRootAccountPolicy
 } from './organisation-invitations/organisation-invitations.adapters';
 import {
   IDENTITY_CONFIRMATION_CHECK,
@@ -45,6 +44,10 @@ import {
   ORGANISATION_INVITATION_STORE,
   ROOT_ACCOUNT_POLICY
 } from './organisation-invitations/organisation-invitations.types';
+import { DesignationsService } from './designations/designations.service';
+import { PrismaDesignationStore } from './designations/designations.repository';
+import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
+import { DESIGNATION_STORE } from './designations/designations.types';
 @Module({
   imports: [
     ClientsModule.register([
@@ -97,7 +100,14 @@ import {
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier },
-    { provide: INVITATION_DESIGNATIONS, useClass: PrismaInvitationDesignations }
+    // The designation register (FLOW-ORG-02), which the invitation flow calls for a Kind N designation
+    DesignationsService,
+    {
+      provide: DESIGNATION_STORE,
+      useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
+      inject: [PrismaService]
+    },
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations }
   ],
   exports: [OrganizationRepository]
 })
