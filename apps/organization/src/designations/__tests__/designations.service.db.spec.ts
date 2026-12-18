@@ -4,9 +4,12 @@
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so point it only at a
  * throwaway database (see designations.db.spec.ts for one way to make it).
  */
+import { ConflictException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { ResponseMessages } from '@credebl/common/response-messages';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomBytes, randomUUID } from 'crypto';
+import { OrganizationRepository } from '../../../repositories/organization.repository';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
@@ -621,6 +624,49 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
     it('refuses an unknown designation', async () => {
       await refused(service.get(randomUUID()), DesignationErrorCode.NOT_FOUND);
+    });
+  });
+
+  describe('deleting an organisation a designation names', () => {
+    const newOrg = async (): Promise<string> => {
+      const id = randomUUID();
+      await prisma.organisation.create({
+        data: { id, name: `Agency ${id.slice(0, 8)}`, createdBy: ids.officer, lastChangedBy: ids.officer }
+      });
+      return id;
+    };
+    const organisations = (): OrganizationRepository =>
+      new OrganizationRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never, {} as never);
+
+    it.each([['PENDING'], ['WITHDRAWN']])('is refused while the designation is %s, rows unchanged', async (state) => {
+      const orgId = await newOrg();
+      const { id } = await propose({ orgId });
+      if ('WITHDRAWN' === state) {
+        await service.withdraw(id, {
+          withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+          withdrawnBy: ids.pema,
+          reason: 'Not needed'
+        });
+      }
+
+      expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(1);
+      const refusal = await organisations()
+        .deleteOrg(orgId)
+        .catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(ConflictException);
+      expect(refusal.message).toBe(ResponseMessages.organisation.error.orgNamedByDesignation);
+      expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(1);
+      expect(await prisma.foundational_designations.count({ where: { id } })).toBe(1);
+    });
+
+    it('does not count a designation that names another organisation, and the organisation is deleted', async () => {
+      const orgId = await newOrg();
+      await propose();
+
+      expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(0);
+      await expect(organisations().deleteOrg(orgId)).resolves.toMatchObject({ deleteOrg: { id: orgId } });
+      expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(0);
     });
   });
 });

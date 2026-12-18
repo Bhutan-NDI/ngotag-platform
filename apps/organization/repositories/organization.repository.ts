@@ -1013,6 +1013,11 @@ export class OrganizationRepository {
     return this.prisma.organisation_invitations.count({ where: { registeredOrgId: orgId } });
   }
 
+  /** Designations naming this organisation, in any state: the register keeps them for good (orgId is RESTRICT). */
+  async countDesignationsNamingOrg(orgId: string): Promise<number> {
+    return this.prisma.foundational_designations.count({ where: { orgId } });
+  }
+
   async deleteOrg(id: string): Promise<{
     deletedUserActivity: Prisma.BatchPayload;
     deletedUserOrgRole: Prisma.BatchPayload;
@@ -1045,6 +1050,10 @@ export class OrganizationRepository {
         // Checked again here, in the deleting transaction, after deleteOrganization's early check.
         if (0 < (await prisma.organisation_invitations.count({ where: { registeredOrgId: id } }))) {
           throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
+        }
+
+        if (0 < (await prisma.foundational_designations.count({ where: { orgId: id } }))) {
+          throw new ConflictException(ResponseMessages.organisation.error.orgNamedByDesignation);
         }
 
         // If an org_agents record exists, allow deletion only if it is an incomplete

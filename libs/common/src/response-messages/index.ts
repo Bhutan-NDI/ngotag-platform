@@ -129,6 +129,8 @@ export const ResponseMessages = {
       orgMigrationInProgress: 'The organization has a wallet move in progress and cannot be deleted until it ends',
       orgNamedByInvitation:
         'This organization was brought on by an invitation, which is kept as permanent control evidence, so it cannot be deleted',
+      orgNamedByDesignation:
+        'This organization is named on a designation record, which is kept permanently, so it cannot be deleted',
       orgDataNotFoundInkeycloak: 'Organization not found in keycloak',
       orgNotMatch: 'Organization does not have access',
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',
