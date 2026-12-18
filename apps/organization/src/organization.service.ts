@@ -58,6 +58,7 @@ import {
 import { ClientCredentialTokenPayloadDto } from '@credebl/client-registration/dtos/client-credential-token-payload.dto';
 import { IAccessTokenData } from '@credebl/common/interfaces/interface';
 import { IClientRoles } from '@credebl/client-registration/interfaces/client.interface';
+import { HandoverAnswers } from './designations/handover-answers';
 import { toNumber } from '@credebl/common/cast.helper';
 import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { UserActivityRepository } from 'libs/user-activity/repositories';
@@ -93,7 +94,8 @@ export class OrganizationService {
     private readonly userActivityRepository: UserActivityRepository,
     private readonly natsClient: NATSClient,
     private readonly userRepository: UserRepository,
-    private readonly emailService: EmailService
+    private readonly emailService: EmailService,
+    private readonly handovers: HandoverAnswers
   ) {}
 
   async getPlatformConfigDetails(): Promise<object> {
@@ -1408,8 +1410,13 @@ export class OrganizationService {
     try {
       const { orgId, status, invitationId, userId, keycloakUserId, email } = payload;
       const invitation = await this.organizationRepository.getInvitationById(String(invitationId));
+      // FLOW-ORG-02 A1a: a designation's handover to its official, answered by HandoverAnswers below.
+      const handover = Boolean(invitation) && (await this.organizationRepository.isHandoverInvitation(invitation.id));
 
-      if (Invitation.ACCEPTED === payload.status) {
+      // An official who is already a member gains no organisation, so the organisation limits do not apply to them.
+      const memberAlready =
+        handover && Invitation.ACCEPTED === status && (await this.userOrgRoleService.checkUserOrgExist(userId, orgId));
+      if (Invitation.ACCEPTED === payload.status && !memberAlready) {
         const userOrgCount = await this.organizationRepository.userOrganizationCount(userId);
 
         if (userOrgCount >= toNumber(`${process.env.MAX_ORG_LIMIT}`)) {
@@ -1440,6 +1447,15 @@ export class OrganizationService {
         throw new BadRequestException(
           `${ResponseMessages.user.error.invitationStatusUpdateInvalid} ${invitation.status}`
         );
+      }
+
+      if (handover) {
+        if (status === Invitation.REJECTED) {
+          await this.handovers.decline(invitation, userId);
+          return ResponseMessages.user.success.invitationReject;
+        }
+        await this.handovers.accept(invitation, { userId, keycloakUserId }, organizationDetails.idpId);
+        return ResponseMessages.user.success.invitationAccept;
       }
 
       if (status === Invitation.REJECTED) {

@@ -1,0 +1,392 @@
+/**
+ * The official's answer to a Kind E handover invitation (FLOW-ORG-02 A1a, E14, S8), against a real, migrated
+ * PostgreSQL database, with Keycloak replaced by an in-memory one.
+ *
+ * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so point it only at a throwaway
+ * database (see designations.db.spec.ts for one way to make it).
+ */
+import { ConflictException } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+// eslint-disable-next-line camelcase
+import type { org_invitations as MemberInvitation } from '@prisma/client';
+import { PrismaService } from '@credebl/prisma-service';
+import { randomBytes, randomUUID } from 'crypto';
+import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
+import { PrismaDesignationStore } from '../designations.repository';
+import { DesignationsService } from '../designations.service';
+import { DesignationKind, DesignationStatus, DesignationWithdrawReason } from '../designations.types';
+import { HandoverAnswers, STEP_DOWN_ATTEMPTS } from '../handover-answers';
+
+const url = process.env.DESIGNATIONS_TEST_DB_URL;
+
+const SCOPE = [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }];
+// Keycloak's role ids are UUIDs, as user_org_roles.idpRoleId is.
+const KC = { owner: randomUUID(), admin: randomUUID(), member: randomUUID() };
+const CLIENT_ROLES = [
+  { id: KC.owner, name: 'owner' },
+  { id: KC.admin, name: 'admin' },
+  { id: KC.member, name: 'member' }
+];
+
+/** Keycloak's client role mappings, per Keycloak user; a user in `failing` refuses every write. */
+class FakeKeycloak {
+  readonly mappings = new Map<string, Set<string>>();
+  readonly failing = new Set<string>();
+  readonly writes: string[] = [];
+
+  getManagementToken = jest.fn(async () => 'mgmt-token');
+  getAllClientRoles = jest.fn(async () => CLIENT_ROLES);
+
+  createUserClientRole = jest.fn(async (_idp: string, _token: string, user: string, roles: { id: string }[]) => {
+    this.writes.push(`add:${user}`);
+    this.refuse(user);
+    const held = this.mappings.get(user) ?? new Set<string>();
+    roles.forEach((role) => held.add(role.id));
+    this.mappings.set(user, held);
+    return 'User client role is assigned';
+  });
+
+  getUserClientRoles = jest.fn(async (_idp: string, _token: string, user: string) =>
+    CLIENT_ROLES.filter((role) => this.mappings.get(user)?.has(role.id))
+  );
+
+  removeUserClientRoles = jest.fn(async (_idp: string, _token: string, user: string, roles: { id: string }[]) => {
+    this.refuse(user);
+    roles.forEach((role) => this.mappings.get(user)?.delete(role.id));
+  });
+
+  holds(user: string): string[] {
+    return [...(this.mappings.get(user) ?? [])].sort();
+  }
+
+  private refuse(user: string): void {
+    if (this.failing.has(user)) {
+      throw Object.assign(new Error('Keycloak refused'), { name: 'KeycloakError' });
+    }
+  }
+}
+
+(url ? describe : describe.skip)('the official’s answer to a handover invitation — PostgreSQL', () => {
+  let prisma: PrismaClient;
+  let designations: DesignationsService;
+  let keycloak: FakeKeycloak;
+  let answers: HandoverAnswers;
+  const logger = { warn: jest.fn(), error: jest.fn(), log: jest.fn(), debug: jest.fn() };
+  const ids = {
+    root: randomUUID(),
+    dorji: randomUUID(),
+    pema: randomUUID(),
+    official: randomUUID(),
+    staffOwner: randomUUID(),
+    staffAdmin: randomUUID(),
+    staffMember: randomUUID(),
+    outsider: randomUUID(),
+    adminRole: randomUUID(),
+    ownerRole: randomUUID(),
+    orgAdminRole: randomUUID(),
+    memberRole: randomUUID(),
+    adminOrg: randomUUID(),
+    authority: randomUUID(),
+    other: randomUUID()
+  };
+  const kc = (userId: string): string => `kc-${userId}`;
+
+  /** Each account's roles in an organisation, by role name. */
+  const rolesIn = async (orgId: string): Promise<Record<string, string[]>> => {
+    const rows = await prisma.user_org_roles.findMany({ where: { orgId }, select: { userId: true, orgRole: true } });
+    const out: Record<string, string[]> = {};
+    for (const row of rows) {
+      (out[row.userId] ??= []).push(row.orgRole.name);
+    }
+    Object.values(out).forEach((roles) => roles.sort());
+    return out;
+  };
+
+  const auditOf = async (subjectId: string): Promise<{ action: string; detail: unknown }[]> =>
+    prisma.$queryRaw<{ action: string; detail: unknown }[]>`
+      SELECT "action", "detail" FROM "audit_event" WHERE "subjectId" = ${subjectId} ORDER BY "seq"`;
+
+  /** An approved Kind E designation for the organisation, and its handover invitation. */
+  const handedOver = async (orgId: string = ids.authority): Promise<{ id: string; invitation: MemberInvitation }> => {
+    const { id } = await designations.propose({
+      kind: DesignationKind.EXISTING_ORGANISATION,
+      proposedBy: ids.dorji,
+      legalBasis: 'Companies Act of Bhutan 2016, section 4',
+      scope: SCOPE,
+      orgId,
+      officialEmail: 'official@agency.bt'
+    });
+    const { handoverInvitationId } = await designations.approve(id, ids.pema);
+    return { id, invitation: await prisma.org_invitations.findUniqueOrThrow({ where: { id: handoverInvitationId } }) };
+  };
+
+  const official = { userId: ids.official, keycloakUserId: kc(ids.official) };
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url } } });
+    await prisma.$executeRawUnsafe(
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "org_invitations", "user_identity_anchor", "user_org_roles", "org_roles", "organisation", "user" CASCADE'
+    );
+    await prisma.user.createMany({
+      data: [
+        { id: ids.root, email: 'root@ndi.bt', isEmailVerified: true, isRootAccount: true },
+        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true },
+        { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true },
+        ...[ids.official, ids.staffOwner, ids.staffAdmin, ids.staffMember, ids.outsider].map((id) => ({
+          id,
+          email: `${id}@agency.bt`,
+          isEmailVerified: true,
+          keycloakUserId: kc(id),
+          clientId: 'client-1',
+          clientSecret: 'secret'
+        }))
+      ]
+    });
+    await prisma.user_identity_anchor.createMany({
+      data: [ids.dorji, ids.pema].map((userId) => ({
+        userId,
+        anchor: randomBytes(32),
+        keyVersion: 'test-key',
+        verifiedName: 'Test Person'
+      }))
+    });
+    await prisma.org_roles.createMany({
+      data: [
+        { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' },
+        { id: ids.ownerRole, name: 'owner', description: 'Owner' },
+        { id: ids.orgAdminRole, name: 'admin', description: 'Admin' },
+        { id: ids.memberRole, name: 'member', description: 'Member' }
+      ]
+    });
+    await prisma.organisation.createMany({
+      data: [
+        { id: ids.adminOrg, name: 'Platform-admin', createdBy: ids.root, lastChangedBy: ids.root },
+        { id: ids.authority, name: 'Royal Registry', createdBy: ids.staffOwner, lastChangedBy: ids.staffOwner },
+        { id: ids.other, name: 'Other Registry', createdBy: ids.staffOwner, lastChangedBy: ids.staffOwner }
+      ]
+    });
+    await prisma.user_org_roles.createMany({
+      data: [ids.root, ids.dorji, ids.pema].map((userId) => ({
+        userId,
+        orgRoleId: ids.adminRole,
+        orgId: ids.adminOrg
+      }))
+    });
+    const db = prisma as unknown as PrismaService;
+    designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
+  });
+
+  beforeEach(async () => {
+    await prisma.$executeRawUnsafe(
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "org_invitations" CASCADE'
+    );
+    await prisma.user_org_roles.deleteMany({ where: { orgId: { in: [ids.authority, ids.other] } } });
+    // NDI runs the organisation today: its staff hold owner and admin; one is a member already.
+    await prisma.user_org_roles.createMany({
+      data: [
+        { userId: ids.staffOwner, orgRoleId: ids.ownerRole, orgId: ids.authority },
+        { userId: ids.staffOwner, orgRoleId: ids.orgAdminRole, orgId: ids.authority },
+        { userId: ids.staffAdmin, orgRoleId: ids.orgAdminRole, orgId: ids.authority },
+        { userId: ids.staffMember, orgRoleId: ids.memberRole, orgId: ids.authority },
+        { userId: ids.staffOwner, orgRoleId: ids.ownerRole, orgId: ids.other }
+      ]
+    });
+    keycloak = new FakeKeycloak();
+    keycloak.mappings.set(kc(ids.staffOwner), new Set([KC.owner, KC.admin]));
+    keycloak.mappings.set(kc(ids.staffAdmin), new Set([KC.admin]));
+    keycloak.mappings.set(kc(ids.staffMember), new Set([KC.member]));
+    answers = new HandoverAnswers(prisma as unknown as PrismaService, designations, keycloak as never, logger as never);
+    jest.clearAllMocks();
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  describe('accepting', () => {
+    it('makes the official the only OWNER and steps everyone else down to MEMBER, removing nobody', async () => {
+      const { id, invitation } = await handedOver();
+
+      const steppedDown = await answers.accept(invitation, official, null);
+
+      expect(await rolesIn(ids.authority)).toEqual({
+        [ids.official]: ['owner'],
+        [ids.staffOwner]: ['member'],
+        [ids.staffAdmin]: ['member'],
+        [ids.staffMember]: ['member']
+      });
+      expect(await rolesIn(ids.other)).toEqual({ [ids.staffOwner]: ['owner'] });
+      expect(steppedDown).toEqual(
+        [
+          { userId: ids.staffOwner, roles: ['admin', 'owner'] },
+          { userId: ids.staffAdmin, roles: ['admin'] }
+        ].sort((a, b) => a.userId.localeCompare(b.userId))
+      );
+      expect((await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitation.id } })).status).toBe(
+        'accepted'
+      );
+      expect((await designations.get(id)).status).toBe(DesignationStatus.PENDING);
+    });
+
+    it('records the handover on the designation, with each account stepped down and the roles it held', async () => {
+      const { id, invitation } = await handedOver();
+      const steppedDown = await answers.accept(invitation, official, null);
+
+      expect((await auditOf(id)).map((entry) => entry.action)).toEqual([
+        'DESIGNATION_PROPOSED',
+        'DESIGNATION_APPROVED',
+        'DESIGNATION_HANDOVER_ACCEPTED'
+      ]);
+      expect((await auditOf(id))[2].detail).toEqual({
+        invitationId: invitation.id,
+        orgId: ids.authority,
+        steppedDownCount: 2,
+        steppedDown
+      });
+      expect(await auditOf(invitation.id)).toEqual([
+        expect.objectContaining({ action: 'ORG_MEMBER_INVITATION_SENT' }),
+        { action: 'ORG_MEMBER_INVITATION_ACCEPTED', detail: { orgRoleIds: [ids.ownerRole], designationIds: [id] } }
+      ]);
+      expect(JSON.stringify(await auditOf(id))).not.toContain('official@agency.bt');
+    });
+
+    it('replaces the roles of an official who is already a member with OWNER alone', async () => {
+      await prisma.user_org_roles.create({
+        data: { userId: ids.official, orgRoleId: ids.orgAdminRole, orgId: ids.authority }
+      });
+      const { invitation } = await handedOver();
+
+      const steppedDown = await answers.accept(invitation, official, null);
+
+      expect((await rolesIn(ids.authority))[ids.official]).toEqual(['owner']);
+      expect(steppedDown.map((account) => account.userId)).not.toContain(ids.official);
+    });
+
+    it('in Keycloak too: OWNER alone for the official, MEMBER alone for everyone else', async () => {
+      keycloak.mappings.set(kc(ids.official), new Set([KC.admin]));
+      const { invitation } = await handedOver();
+
+      await answers.accept(invitation, official, 'idp-1');
+
+      expect(keycloak.holds(kc(ids.official))).toEqual([KC.owner]);
+      expect(keycloak.holds(kc(ids.staffOwner))).toEqual([KC.member]);
+      expect(keycloak.holds(kc(ids.staffAdmin))).toEqual([KC.member]);
+      expect(keycloak.holds(kc(ids.staffMember))).toEqual([KC.member]);
+      const idpRoles = await prisma.user_org_roles.findMany({
+        where: { orgId: ids.authority },
+        select: { userId: true, idpRoleId: true }
+      });
+      expect(idpRoles.find((row) => ids.official === row.userId)?.idpRoleId).toBe(KC.owner);
+      expect(idpRoles.find((row) => ids.staffAdmin === row.userId)?.idpRoleId).toBe(KC.member);
+    });
+
+    it('retries a Keycloak write that fails, finishes the rest, and records what is still outstanding (E16)', async () => {
+      keycloak.failing.add(kc(ids.staffAdmin));
+      const { id, invitation } = await handedOver();
+
+      await answers.accept(invitation, official, 'idp-1');
+
+      expect(keycloak.writes.filter((write) => `add:${kc(ids.staffAdmin)}` === write)).toHaveLength(STEP_DOWN_ATTEMPTS);
+      expect(keycloak.holds(kc(ids.staffAdmin))).toEqual([KC.admin]);
+      expect(keycloak.holds(kc(ids.staffOwner))).toEqual([KC.member]);
+      expect((await rolesIn(ids.authority))[ids.staffAdmin]).toEqual(['member']);
+      expect((await auditOf(id)).at(-1)).toEqual({
+        action: 'DESIGNATION_HANDOVER_INCOMPLETE',
+        detail: {
+          invitationId: invitation.id,
+          orgId: ids.authority,
+          outstandingCount: 1,
+          outstandingUserIds: [ids.staffAdmin]
+        }
+      });
+    });
+
+    it('changes nothing when Keycloak refuses the official’s OWNER grant', async () => {
+      keycloak.failing.add(kc(ids.official));
+      const { id, invitation } = await handedOver();
+      const before = await rolesIn(ids.authority);
+
+      await expect(answers.accept(invitation, official, 'idp-1')).rejects.toThrow('Keycloak refused');
+
+      expect(await rolesIn(ids.authority)).toEqual(before);
+      expect((await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitation.id } })).status).toBe('pending');
+      expect((await auditOf(id)).map((entry) => entry.action)).not.toContain('DESIGNATION_HANDOVER_ACCEPTED');
+    });
+
+    it('is refused once the designation was withdrawn, or the invitation answered, changing nothing', async () => {
+      const { id, invitation } = await handedOver();
+      await answers.accept(invitation, official, null);
+      await expect(answers.accept(invitation, official, null)).rejects.toBeInstanceOf(ConflictException);
+
+      const second = await handedOver();
+      await designations.withdraw(second.id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Stale'
+      });
+      await expect(answers.accept(second.invitation, official, null)).rejects.toBeInstanceOf(ConflictException);
+      expect((await designations.get(id)).status).toBe(DesignationStatus.PENDING);
+    });
+
+    it('answers two handovers of one organisation one after the other', async () => {
+      const first = await handedOver();
+      const second = await handedOver();
+
+      const results = await Promise.allSettled([
+        answers.accept(first.invitation, official, null),
+        answers.accept(second.invitation, official, null)
+      ]);
+
+      expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect((await rolesIn(ids.authority))[ids.official]).toEqual(['owner']);
+      expect(await prisma.user_org_roles.count({ where: { orgId: ids.authority, userId: ids.official } })).toBe(1);
+    });
+
+    it('accepts one invitation once when it is answered twice at the same moment', async () => {
+      const { invitation } = await handedOver();
+
+      const results = await Promise.allSettled([
+        answers.accept(invitation, official, null),
+        answers.accept(invitation, official, null)
+      ]);
+
+      expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(await prisma.user_org_roles.count({ where: { orgId: ids.authority, userId: ids.official } })).toBe(1);
+    });
+  });
+
+  describe('declining (E14)', () => {
+    it('ends the designation as HANDOVER_DECLINED and changes nothing in the organisation', async () => {
+      const { id, invitation } = await handedOver();
+      const before = await rolesIn(ids.authority);
+
+      await answers.decline(invitation, ids.official);
+
+      expect(await designations.get(id)).toMatchObject({
+        status: DesignationStatus.WITHDRAWN,
+        withdrawReason: DesignationWithdrawReason.HANDOVER_DECLINED,
+        withdrawnBy: ids.official,
+        handoverInvitationId: invitation.id
+      });
+      expect(await rolesIn(ids.authority)).toEqual(before);
+      expect((await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitation.id } })).status).toBe(
+        'rejected'
+      );
+      expect((await auditOf(invitation.id)).at(-1)).toEqual({
+        action: 'ORG_MEMBER_INVITATION_REJECTED',
+        detail: { designationIds: [id] }
+      });
+      expect((await auditOf(id)).at(-1)?.action).toBe('DESIGNATION_WITHDRAWN');
+    });
+
+    it('is refused once answered, and leaves the other designation of the organisation alone', async () => {
+      const first = await handedOver();
+      const second = await handedOver();
+      await answers.decline(first.invitation, ids.official);
+
+      await expect(answers.decline(first.invitation, ids.official)).rejects.toBeInstanceOf(ConflictException);
+      await expect(answers.accept(first.invitation, official, null)).rejects.toBeInstanceOf(ConflictException);
+      expect((await designations.get(second.id)).status).toBe(DesignationStatus.PENDING);
+    });
+  });
+});

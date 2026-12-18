@@ -51,6 +51,7 @@ import { DESIGNATION_STORE, HANDOVER_NOTIFIER } from './designations/designation
 import { DesignationsController } from './designations/designations.controller';
 import { PlatformDesignations } from './designations/platform-designations';
 import { EmailHandoverNotifier } from './designations/handover-notifier';
+import { HandoverAnswers } from './designations/handover-answers';
 @Module({
   imports: [
     ClientsModule.register([
@@ -113,7 +114,9 @@ import { EmailHandoverNotifier } from './designations/handover-notifier';
     { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
     // The Platform Admins' Kind E endpoints (FLOW-ORG-02 A1, A1a, A3, E12)
     PlatformDesignations,
-    { provide: HANDOVER_NOTIFIER, useClass: EmailHandoverNotifier }
+    { provide: HANDOVER_NOTIFIER, useClass: EmailHandoverNotifier },
+    // The official's answer to a handover invitation (A1a, E14)
+    HandoverAnswers
   ],
   exports: [OrganizationRepository]
 })

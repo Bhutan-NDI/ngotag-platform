@@ -29,6 +29,8 @@ function buildService(org: { idpId?: string | null } = {}): {
   getAllClientRoles: jest.Mock;
   logger: Record<string, jest.Mock>;
   pending: Record<string, unknown>;
+  handovers: Record<string, jest.Mock>;
+  userOrgRoles: Record<string, jest.Mock>;
 } {
   const pending = invitation();
   const repo = {
@@ -55,6 +57,8 @@ function buildService(org: { idpId?: string | null } = {}): {
   };
   const orgRoleService = { getOrgRolesByIds: jest.fn(async () => [{ id: ROLE_ID, name: 'member' }]) };
   const logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };
+  const handovers = { accept: jest.fn(async () => []), decline: jest.fn(async () => undefined) };
+  const userOrgRoles = { checkUserOrgExist: jest.fn(async () => false) };
 
   const service = new OrganizationService(
     {} as never,
@@ -62,7 +66,7 @@ function buildService(org: { idpId?: string | null } = {}): {
     {} as never,
     repo as never,
     orgRoleService as never,
-    {} as never,
+    userOrgRoles as never,
     {} as never,
     {} as never,
     logger as never,
@@ -71,9 +75,10 @@ function buildService(org: { idpId?: string | null } = {}): {
     {} as never,
     {} as never,
     {} as never,
-    {} as never
+    {} as never,
+    handovers as never
   );
-  return { service, repo, createUserClientRole, getAllClientRoles, logger, pending };
+  return { service, repo, createUserClientRole, getAllClientRoles, logger, pending, handovers, userOrgRoles };
 }
 
 const answer = (status: Invitation, pending: Record<string, unknown>): never =>
@@ -185,6 +190,73 @@ describe('Answering an organisation member invitation', () => {
     );
     expect(repo.acceptOrgInvitation).not.toHaveBeenCalled();
     expect(createUserClientRole).not.toHaveBeenCalled();
+  });
+});
+
+describe('Answering a designation handover invitation (FLOW-ORG-02 A1a, E14)', () => {
+  it('an acceptance is the handover: the official becomes the only OWNER, not an ordinary member acceptance', async () => {
+    const { service, repo, handovers, pending } = buildService({ idpId: 'idp-1' });
+    repo.isHandoverInvitation.mockResolvedValue(true);
+
+    await service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending));
+
+    expect(handovers.accept).toHaveBeenCalledWith(
+      pending,
+      { userId: INVITEE_ID, keycloakUserId: 'kc-user-1' },
+      'idp-1'
+    );
+    expect(repo.acceptOrgInvitation).not.toHaveBeenCalled();
+  });
+
+  it('a rejection is the official declining, which ends the designation', async () => {
+    const { service, repo, handovers, pending } = buildService();
+    repo.isHandoverInvitation.mockResolvedValue(true);
+
+    await service.updateOrgInvitation(answer(Invitation.REJECTED, pending));
+
+    expect(handovers.decline).toHaveBeenCalledWith(pending, INVITEE_ID);
+    expect(repo.rejectOrgInvitation).not.toHaveBeenCalled();
+  });
+
+  it('an official already a member gains no organisation, so the organisation limit does not refuse them', async () => {
+    const { service, repo, handovers, userOrgRoles, pending } = buildService();
+    repo.isHandoverInvitation.mockResolvedValue(true);
+    repo.userOrganizationCount.mockResolvedValue(Number.MAX_SAFE_INTEGER);
+    userOrgRoles.checkUserOrgExist.mockResolvedValue(true);
+
+    await service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending));
+
+    expect(repo.userOrganizationCount).not.toHaveBeenCalled();
+    expect(handovers.accept).toHaveBeenCalled();
+  });
+
+  it('an official joining as a new member is held to the organisation limit, as anyone is', async () => {
+    const { service, repo, handovers, pending } = buildService();
+    repo.isHandoverInvitation.mockResolvedValue(true);
+    repo.userOrganizationCount.mockResolvedValue(10);
+    const limit = process.env.MAX_ORG_LIMIT;
+    process.env.MAX_ORG_LIMIT = '10';
+    try {
+      await expect(service.updateOrgInvitation(answer(Invitation.ACCEPTED, pending))).rejects.toBeInstanceOf(
+        RpcException
+      );
+    } finally {
+      process.env.MAX_ORG_LIMIT = limit;
+    }
+    expect(handovers.accept).not.toHaveBeenCalled();
+  });
+
+  it('is answered only by the invited email, as any invitation is', async () => {
+    const { service, repo, handovers, pending } = buildService();
+    repo.isHandoverInvitation.mockResolvedValue(true);
+
+    await expect(
+      service.updateOrgInvitation({
+        ...(answer(Invitation.ACCEPTED, pending) as object),
+        email: 'staff@ndi.bt'
+      } as never)
+    ).rejects.toBeInstanceOf(RpcException);
+    expect(handovers.accept).not.toHaveBeenCalled();
   });
 });
 

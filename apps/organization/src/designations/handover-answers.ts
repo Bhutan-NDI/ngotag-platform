@@ -1,0 +1,329 @@
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+// eslint-disable-next-line camelcase
+import type { org_invitations as MemberInvitation } from '@prisma/client';
+import { PrismaService } from '@credebl/prisma-service';
+import { AuditTransaction, append } from '@credebl/audit-chain';
+import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
+import { IClientRoles } from '@credebl/client-registration/interfaces/client.interface';
+import { ResponseMessages } from '@credebl/common/response-messages';
+import { Invitation } from '@credebl/enum/enum';
+import { OrgRoles } from 'libs/org-roles/enums';
+import { INVITATION_ANSWER_TX_TIMEOUT_MS } from '../../repositories/organization.repository';
+import { memberInvitationAuditEntry } from '../member-invitation-audit';
+import { DesignationsService } from './designations.service';
+import { DesignationStatus, DesignationWithdrawReason } from './designations.types';
+
+/** Each account's identity-provider write is tried this many times before it is left to P8 (E16). */
+export const STEP_DOWN_ATTEMPTS = 3;
+const STEP_DOWN_BACKOFF_MS = 500;
+/** The audit detail is capped at 8 KiB; the full count is always recorded. */
+const MAX_LISTED_ACCOUNTS = 50;
+/** The official's OWNER grant is made inside the acceptance's transaction, as an ordinary acceptance's is. */
+const KEYCLOAK_GRANT_TIMEOUT_MS = INVITATION_ANSWER_TX_TIMEOUT_MS - 5_000;
+
+const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export interface HandoverOfficial {
+  userId: string;
+  keycloakUserId: string | null;
+}
+
+/** An account stepped down to MEMBER at the handover, with the roles it held. */
+export interface SteppedDown {
+  userId: string;
+  roles: string[];
+}
+
+interface IdentityProvider {
+  idpId: string;
+  token: string;
+  owner: IClientRoles;
+  member: IClientRoles;
+}
+
+/**
+ * FLOW-ORG-02 A1a, E14, S8: the official's answer to a Kind E handover invitation.
+ *
+ * Accepting makes the official the organisation's only OWNER and replaces every other account's roles with MEMBER;
+ * nobody is removed. The database changes, the official's OWNER grant in Keycloak and the audit records are one
+ * transaction. The other accounts' Keycloak roles follow it, each retried; any still outstanding are recorded, and
+ * P8 refuses activation until they are fixed (E16). The organisation's row is locked first, so two handovers of one
+ * organisation are answered one after the other.
+ *
+ * Declining ends every designation the invitation hands over as HANDOVER_DECLINED (E14), and changes nothing in the
+ * organisation.
+ */
+@Injectable()
+export class HandoverAnswers {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly designations: DesignationsService,
+    private readonly clientRegistration: ClientRegistrationService,
+    private readonly logger: Logger
+  ) {}
+
+  async accept(invitation: MemberInvitation, official: HandoverOfficial, idpId: string | null): Promise<SteppedDown[]> {
+    const [owner, member] = await this.orgRoles();
+    const idp = idpId ? await this.identityProvider(idpId, official.userId) : null;
+    if (idp && !official.keycloakUserId) {
+      throw new NotFoundException(ResponseMessages.user.error.invitationNotFound);
+    }
+
+    const { designationIds, steppedDown, others } = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "organisation" WHERE "id" = ${invitation.orgId}::uuid FOR UPDATE`;
+        const ids = await this.openDesignations(tx, invitation.id);
+        await this.answer(tx, invitation, Invitation.ACCEPTED, official.userId);
+
+        await tx.user_org_roles.deleteMany({ where: { orgId: invitation.orgId, userId: official.userId } });
+        await tx.user_org_roles.create({
+          data: {
+            userId: official.userId,
+            orgId: invitation.orgId,
+            orgRoleId: owner.id,
+            ...(idp ? { idpRoleId: idp.owner.id } : {})
+          }
+        });
+
+        const held = await tx.user_org_roles.findMany({
+          where: { orgId: invitation.orgId, userId: { not: official.userId } },
+          select: { userId: true, orgRole: { select: { name: true } }, user: { select: { keycloakUserId: true } } }
+        });
+        const byAccount = new Map<string, { roles: string[]; keycloakUserId: string | null }>();
+        for (const row of held) {
+          const account = byAccount.get(row.userId) ?? { roles: [], keycloakUserId: row.user.keycloakUserId };
+          account.roles.push(row.orgRole.name);
+          byAccount.set(row.userId, account);
+        }
+        const changed: SteppedDown[] = [...byAccount.entries()]
+          .filter(([, account]) => !(1 === account.roles.length && OrgRoles.MEMBER === account.roles[0]))
+          .map(([userId, account]) => ({ userId, roles: [...new Set(account.roles)].sort() }))
+          .sort((a, b) => a.userId.localeCompare(b.userId));
+        if (changed.length) {
+          const userIds = changed.map((account) => account.userId);
+          await tx.user_org_roles.deleteMany({ where: { orgId: invitation.orgId, userId: { in: userIds } } });
+          await tx.user_org_roles.createMany({
+            data: userIds.map((userId) => ({
+              userId,
+              orgId: invitation.orgId,
+              orgRoleId: member.id,
+              ...(idp ? { idpRoleId: idp.member.id } : {})
+            }))
+          });
+        }
+
+        // After the claim, so an answered or revoked invitation never reaches Keycloak; before the audit records.
+        if (idp) {
+          await this.clientRegistration.createUserClientRole(
+            idp.idpId,
+            idp.token,
+            official.keycloakUserId,
+            [{ id: idp.owner.id, name: idp.owner.name }],
+            KEYCLOAK_GRANT_TIMEOUT_MS
+          );
+        }
+
+        const join = { tx: tx as unknown as AuditTransaction };
+        for (const id of ids) {
+          await this.designations.recordHandover(
+            id,
+            'DESIGNATION_HANDOVER_ACCEPTED',
+            official.userId,
+            {
+              invitationId: invitation.id,
+              orgId: invitation.orgId,
+              steppedDownCount: changed.length,
+              steppedDown: changed.slice(0, MAX_LISTED_ACCOUNTS).map((account) => ({ ...account }))
+            },
+            join
+          );
+        }
+        await append(
+          tx as unknown as AuditTransaction,
+          memberInvitationAuditEntry('ACCEPTED', invitation, official.userId, {
+            orgRoleIds: [owner.id],
+            designationIds: ids
+          })
+        );
+        return {
+          designationIds: ids,
+          steppedDown: changed,
+          others: [...byAccount.entries()].map(([userId, account]) => ({
+            userId,
+            keycloakUserId: account.keycloakUserId
+          }))
+        };
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
+
+    if (idp) {
+      await this.alignIdentityProvider(idp, invitation, official, others, designationIds);
+    }
+    return steppedDown;
+  }
+
+  /** E14: the official declines; each designation it hands over ends, and the organisation is unchanged. */
+  async decline(invitation: MemberInvitation, userId: string): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        const ids = await this.openDesignations(tx, invitation.id);
+        await this.answer(tx, invitation, Invitation.REJECTED, userId);
+        const join = { tx: tx as unknown as AuditTransaction };
+        for (const id of ids) {
+          await this.designations.withdraw(
+            id,
+            { withdrawReason: DesignationWithdrawReason.HANDOVER_DECLINED, withdrawnBy: userId },
+            join
+          );
+        }
+        await append(
+          tx as unknown as AuditTransaction,
+          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: ids })
+        );
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
+  }
+
+  /**
+   * After the acceptance commits: the official keeps OWNER alone and everyone else MEMBER alone in Keycloak too. Each
+   * account gets its role before the others are removed, so a failure part-way never leaves it with none.
+   */
+  private async alignIdentityProvider(
+    idp: IdentityProvider,
+    invitation: MemberInvitation,
+    official: HandoverOfficial,
+    others: { userId: string; keycloakUserId: string | null }[],
+    designationIds: string[]
+  ): Promise<void> {
+    const accounts = [{ ...official, keep: idp.owner }, ...others.map((account) => ({ ...account, keep: idp.member }))];
+    const outstanding: string[] = [];
+    for (const { userId, keycloakUserId, keep } of accounts) {
+      if (!keycloakUserId) {
+        continue;
+      }
+      if (!(await this.withRetries(() => this.keepOnly(idp, keycloakUserId, keep)))) {
+        outstanding.push(userId);
+      }
+    }
+    if (!outstanding.length) {
+      return;
+    }
+    this.logger.warn(
+      `Handover of invitation ${invitation.id}: ${outstanding.length} Keycloak role change(s) still outstanding after ${STEP_DOWN_ATTEMPTS} attempts (E16)`
+    );
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        for (const id of designationIds) {
+          await this.designations.recordHandover(
+            id,
+            'DESIGNATION_HANDOVER_INCOMPLETE',
+            null,
+            {
+              invitationId: invitation.id,
+              orgId: invitation.orgId,
+              outstandingCount: outstanding.length,
+              outstandingUserIds: outstanding.slice(0, MAX_LISTED_ACCOUNTS)
+            },
+            { tx: tx as unknown as AuditTransaction }
+          );
+        }
+      });
+    } catch (error) {
+      this.logger.error(
+        `Handover of invitation ${invitation.id}: the outstanding changes were not recorded: ${errorName(error)}`
+      );
+    }
+  }
+
+  private async keepOnly(idp: IdentityProvider, keycloakUserId: string, keep: IClientRoles): Promise<void> {
+    await this.clientRegistration.createUserClientRole(idp.idpId, idp.token, keycloakUserId, [
+      { id: keep.id, name: keep.name }
+    ]);
+    const held = await this.clientRegistration.getUserClientRoles(idp.idpId, idp.token, keycloakUserId);
+    await this.clientRegistration.removeUserClientRoles(
+      idp.idpId,
+      idp.token,
+      keycloakUserId,
+      held.filter((role) => role.id !== keep.id).map((role) => ({ id: role.id, name: role.name }))
+    );
+  }
+
+  private async withRetries(work: () => Promise<void>): Promise<boolean> {
+    for (let attempt = 1; attempt <= STEP_DOWN_ATTEMPTS; attempt++) {
+      try {
+        await work();
+        return true;
+      } catch (error) {
+        this.logger.warn(
+          `Handover Keycloak write failed (attempt ${attempt} of ${STEP_DOWN_ATTEMPTS}): ${errorName(error)}`
+        );
+        if (attempt < STEP_DOWN_ATTEMPTS) {
+          await pause(STEP_DOWN_BACKOFF_MS * attempt);
+        }
+      }
+    }
+    return false;
+  }
+
+  /** The PENDING designations this invitation hands over; refused when none is left to hand over. */
+  private async openDesignations(tx: Prisma.TransactionClient, invitationId: string): Promise<string[]> {
+    const rows = await tx.foundational_designations.findMany({
+      where: { handoverInvitationId: invitationId, status: DesignationStatus.PENDING },
+      select: { id: true },
+      orderBy: { id: 'asc' }
+    });
+    if (!rows.length) {
+      throw new ConflictException(ResponseMessages.organisation.error.handoverEnded);
+    }
+    return rows.map((row) => row.id);
+  }
+
+  /** Moves the invitation on only from PENDING, so a concurrent answer or a revocation is refused. */
+  private async answer(
+    tx: Prisma.TransactionClient,
+    invitation: MemberInvitation,
+    status: Invitation,
+    userId: string
+  ): Promise<void> {
+    const { count } = await tx.org_invitations.updateMany({
+      where: { id: invitation.id, status: Invitation.PENDING },
+      data: { status, lastChangedBy: userId, lastChangedDateTime: new Date() }
+    });
+    if (1 !== count) {
+      throw new ConflictException(ResponseMessages.organisation.error.invitationAlreadyAnswered);
+    }
+  }
+
+  private async orgRoles(): Promise<[{ id: string }, { id: string }]> {
+    const roles = await this.prisma.org_roles.findMany({
+      where: { name: { in: [OrgRoles.OWNER, OrgRoles.MEMBER] } },
+      select: { id: true, name: true }
+    });
+    const owner = roles.find((role) => OrgRoles.OWNER === role.name);
+    const member = roles.find((role) => OrgRoles.MEMBER === role.name);
+    if (!owner || !member) {
+      throw new NotFoundException(ResponseMessages.organisation.error.orgRoleIdNotFound);
+    }
+    return [owner, member];
+  }
+
+  /** The organisation's Keycloak client and its OWNER and MEMBER roles, with a token as an ordinary acceptance gets one. */
+  private async identityProvider(idpId: string, userId: string): Promise<IdentityProvider> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { clientId: true, clientSecret: true }
+    });
+    const token = await this.clientRegistration.getManagementToken(user?.clientId, user?.clientSecret);
+    const roles = await this.clientRegistration.getAllClientRoles(idpId, token);
+    const owner = roles.find((role) => OrgRoles.OWNER === role.name);
+    const member = roles.find((role) => OrgRoles.MEMBER === role.name);
+    if (!owner || !member) {
+      throw new NotFoundException(ResponseMessages.organisation.error.invitationRoleNotInIdp);
+    }
+    return { idpId, token, owner, member };
+  }
+}

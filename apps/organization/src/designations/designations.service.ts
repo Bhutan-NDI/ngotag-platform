@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AuditTransaction, redactLinks } from '@credebl/audit-chain';
+import { AuditDetail, AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
   EMAIL_PATTERN,
   IDENTITY_CONFIRMATION_CHECK,
@@ -538,6 +538,29 @@ export class DesignationsService {
       });
       return this.reload(store, id);
     });
+  }
+
+  /**
+   * A1a: what happened to an ownership handover, on the designation's own record: the official's acceptance with each
+   * account stepped down and the roles it held, or the identity-provider writes still outstanding after their retries.
+   */
+  async recordHandover(
+    id: string,
+    action: 'DESIGNATION_HANDOVER_ACCEPTED' | 'DESIGNATION_HANDOVER_INCOMPLETE',
+    actorId: string | null,
+    detail: AuditDetail,
+    join: Joined = {}
+  ): Promise<void> {
+    await this.run(join, (store) =>
+      store.appendAudit({
+        actorType: actorId ? 'USER' : 'SYSTEM',
+        actorId,
+        action,
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail
+      })
+    );
   }
 
   /** Designations by id in one read; an unknown id is left out. */
