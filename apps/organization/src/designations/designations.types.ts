@@ -50,6 +50,8 @@ export const MAX_SCOPE_ITEMS = 20;
 export const MAX_CREDENTIAL_TYPES = 10;
 export const MAX_SCOPE_TEXT = 100;
 export const MAX_REASON = 2000;
+/** The approver's question and the proposer's reply (FLOW-ORG-02 A1). */
+export const MAX_INFO_TEXT = 2000;
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
 
@@ -71,6 +73,16 @@ export interface Designation {
   approvedAt: Date | null;
   acceptedBy: string | null;
   acceptedAt: Date | null;
+  /** Kind E: the authority's official, lower-cased and trimmed (D24). Null for Kind N. */
+  officialEmail: string | null;
+  /** Kind E: the OWNER invitation sent to the official on approval (A1a). */
+  handoverInvitationId: string | null;
+  /** Kind E: the approver's latest question to the proposer, and the reply. */
+  infoRequestedBy: string | null;
+  infoRequestedAt: Date | null;
+  infoRequest: string | null;
+  infoRespondedAt: Date | null;
+  infoResponse: string | null;
   publishingDid: string | null;
   didMethodAtActivation: string | null;
   trustRegistryEntryId: number | null;
@@ -93,6 +105,8 @@ export interface ProposeDesignationInput {
   scope: DesignationScopeItem[];
   /** Kind E: the existing organisation. Kind N: absent, set when the organisation is registered. */
   orgId?: string | null;
+  /** Kind E: the authority's official, agreed with the authority (D24). Kind N: absent. */
+  officialEmail?: string | null;
 }
 
 /** What activation recorded (FLOW-ORG-02 step 5). The checks that precede it belong to the caller. */
@@ -143,6 +157,7 @@ export interface NewDesignation {
   legalBasis: string;
   scope: DesignationScopeItem[];
   orgId: string | null;
+  officialEmail: string | null;
 }
 
 export interface Activation {
@@ -192,6 +207,10 @@ export interface DesignationStore {
   ): Promise<Incumbent | null>;
   create(designation: NewDesignation): Promise<Designation>;
   recordApproval(id: string, approvedBy: string, at: Date): Promise<boolean>;
+  /** A Kind E question, while PENDING and unapproved; it replaces any earlier question and its reply. */
+  recordInfoRequest(id: string, askedBy: string, question: string, at: Date): Promise<boolean>;
+  /** The proposer's reply to the open question, while PENDING and unapproved. */
+  recordInfoResponse(id: string, respondedBy: string, answer: string, at: Date): Promise<boolean>;
   recordAcceptance(id: string, acceptedBy: string, at: Date): Promise<boolean>;
   linkOrganisation(id: string, orgId: string, changedBy: string, at: Date): Promise<boolean>;
   activate(id: string, activation: Activation, changedBy: string): Promise<boolean>;
@@ -217,6 +236,10 @@ export enum DesignationErrorCode {
   /** ADR-001: the account has not confirmed its identity with the NDI wallet. */
   IDENTITY_NOT_CONFIRMED = 'IDENTITY_NOT_CONFIRMED',
   ORGANISATION_REQUIRED = 'ORGANISATION_REQUIRED',
+  /** D24: a Kind E proposal names the authority's official. */
+  OFFICIAL_REQUIRED = 'OFFICIAL_REQUIRED',
+  /** A1: only the proposer replies to the approver's question. */
+  NOT_THE_PROPOSER = 'NOT_THE_PROPOSER',
   /** E5: another designation is ACTIVE for an entity type in scope. */
   ALREADY_ACTIVE = 'ALREADY_ACTIVE'
 }
@@ -235,6 +258,8 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.NOT_AN_OWNER]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.IDENTITY_NOT_CONFIRMED]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ORGANISATION_REQUIRED]: HttpStatus.CONFLICT,
+  [DesignationErrorCode.OFFICIAL_REQUIRED]: HttpStatus.BAD_REQUEST,
+  [DesignationErrorCode.NOT_THE_PROPOSER]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT
 };
 

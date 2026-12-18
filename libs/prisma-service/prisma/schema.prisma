@@ -54,6 +54,7 @@ model user {
   designationsApproved            foundational_designations[] @relation("foundational_designations_approvedBy")
   designationsAccepted            foundational_designations[] @relation("foundational_designations_acceptedBy")
   designationsWithdrawn           foundational_designations[] @relation("foundational_designations_withdrawnBy")
+  designationsInfoRequested       foundational_designations[] @relation("foundational_designations_infoRequestedBy")
   designationScopesCreated        foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
 }
 
@@ -214,6 +215,8 @@ model org_invitations {
   email               String?
   organisation        organisation @relation(fields: [orgId], references: [id])
   user                user         @relation(fields: [userId], references: [id])
+  /// Kind E designations this invitation hands over (FLOW-ORG-02 A1a).
+  handoverOf          foundational_designations[]
 }
 
 /// Kind O (agency official) and Kind A (platform administrator) invitations — FLOW-ONB-02 Annex C.
@@ -307,6 +310,16 @@ model foundational_designations {
   approvedAt            DateTime? @db.Timestamptz(6)
   acceptedBy            String?   @db.Uuid
   acceptedAt            DateTime? @db.Timestamptz(6)
+  /// Kind E: the approver's latest question to the proposer, and the reply. Fixed once approved.
+  infoRequestedBy       String?   @db.Uuid
+  infoRequestedAt       DateTime? @db.Timestamptz(6)
+  infoRequest           String?
+  infoRespondedAt       DateTime? @db.Timestamptz(6)
+  infoResponse          String?
+  /// Kind E: the authority's official, lower-cased and trimmed. Fixed at the proposal.
+  officialEmail         String?   @db.VarChar(500)
+  /// Kind E: the OWNER invitation sent to the official on approval. Set once; null again if the platform deletes it.
+  handoverInvitationId  String?   @db.Uuid
   /// The authority's primary DID when activated, and its method.
   publishingDid         String?   @db.VarChar
   didMethodAtActivation String?   @db.VarChar
@@ -339,6 +352,8 @@ model foundational_designations {
   approver     user?         @relation("foundational_designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
   acceptor     user?         @relation("foundational_designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
   withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+  infoRequester user?        @relation("foundational_designations_infoRequestedBy", fields: [infoRequestedBy], references: [id], onDelete: Restrict)
+  handoverInvitation org_invitations? @relation(fields: [handoverInvitationId], references: [id], onDelete: SetNull)
   organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
   scope        foundational_designation_scopes[] @relation("foundational_designation_scopes_status")
   holderScope  foundational_designation_scopes[] @relation("foundational_designation_scopes_holderType")

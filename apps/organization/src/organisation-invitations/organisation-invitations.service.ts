@@ -5,13 +5,14 @@ import {
   DesignationScopeItem,
   DesignationSummary,
   DesignationWithdrawalReason,
+  EMAIL_PATTERN,
   IDENTITY_CONFIRMATION_CHECK,
+  IdentityConfirmationCheck,
   INVITATION_AUDIT,
   INVITATION_DESIGNATIONS,
   INVITATION_LIFETIME_MS,
   INVITATION_MESSAGES,
   INVITATION_NOTIFIER,
-  IdentityConfirmationCheck,
   InvitationActor,
   InvitationAudit,
   InvitationAuditEvent,
@@ -22,6 +23,7 @@ import {
   InvitationPurpose,
   InvitationStatus,
   LiveInvitationExistsError,
+  MAX_EMAIL,
   ORGANISATION_INVITATION_STORE,
   OrganisationInvitation,
   OrganisationInvitationStore,
@@ -71,8 +73,6 @@ const MAX_REASON = 2000;
 
 const MAX_ORG_NAME = 500;
 const MAX_REGISTRATION_NUMBER = 100;
-const MAX_EMAIL = 500;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** A FOUNDATIONAL_ISSUER invitation's designation: its legal basis and its (entity type, credential type) pairs. */
 const MAX_LEGAL_BASIS = 2000;

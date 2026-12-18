@@ -1,8 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
+  EMAIL_PATTERN,
   IDENTITY_CONFIRMATION_CHECK,
-  IdentityConfirmationCheck
+  IdentityConfirmationCheck,
+  MAX_EMAIL
 } from '../organisation-invitations/organisation-invitations.types';
 import {
   ActivationInput,
@@ -19,6 +21,7 @@ import {
   DesignationStore,
   DesignationWithdrawReason,
   MAX_CREDENTIAL_TYPES,
+  MAX_INFO_TEXT,
   MAX_LEGAL_BASIS,
   MAX_PAGE_SIZE,
   MAX_REASON,
@@ -86,6 +89,15 @@ function cleanText(value: unknown, what: string, max: number): string {
   return text;
 }
 
+/** D24: the official's email, stored lower-cased and trimmed, as Flow 1 stores an invitee's. */
+function officialEmailOf(raw: unknown): string {
+  const email = 'string' === typeof raw ? raw.trim().toLowerCase() : '';
+  if (!email || MAX_EMAIL < email.length || !EMAIL_PATTERN.test(email)) {
+    throw new DesignationError(E.INVALID_REQUEST, 'The email of the official is not a valid email address.');
+  }
+  return email;
+}
+
 const cut = (text: string | null): string | null =>
   text ? Array.from(text).slice(0, AUDIT_REASON_CHARS).join('') : text;
 
@@ -114,6 +126,17 @@ export class DesignationsService {
     if (DesignationKind.NEW_ORGANISATION === input.kind && orgId) {
       throw new DesignationError(E.INVALID_REQUEST, 'A new organisation is linked when it is registered.');
     }
+    const named = null !== input.officialEmail && undefined !== input.officialEmail && '' !== input.officialEmail;
+    if (DesignationKind.EXISTING_ORGANISATION === input.kind && !named) {
+      throw new DesignationError(
+        E.OFFICIAL_REQUIRED,
+        'A designation of an existing organisation names the official of the authority, who will be its owner.'
+      );
+    }
+    if (DesignationKind.NEW_ORGANISATION === input.kind && named) {
+      throw new DesignationError(E.INVALID_REQUEST, 'The official of a new organisation is named on its invitation.');
+    }
+    const officialEmail = named ? officialEmailOf(input.officialEmail) : null;
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
@@ -123,15 +146,17 @@ export class DesignationsService {
         proposedBy: input.proposedBy,
         legalBasis,
         scope,
-        orgId
+        orgId,
+        officialEmail
       });
+      // The official's email stays off the audit chain, which can never be erased, as Flow 1 keeps an invitee's.
       await store.appendAudit({
         actorType: 'USER',
         actorId: input.proposedBy,
         action: 'DESIGNATION_PROPOSED',
         subjectType: SUBJECT,
         subjectId: created.id,
-        detail: { kind: created.kind, orgId, scope: scope.map((item) => ({ ...item })) }
+        detail: { kind: created.kind, orgId, scope: scope.map((item) => ({ ...item })), officialNamed: named }
       });
       return created;
     });
@@ -167,20 +192,104 @@ export class DesignationsService {
         return this.reload(store, id);
       });
     } catch (error) {
-      if (!join.tx && error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
-        // AC-06, in its own transaction because the refused one rolls back; not when joined, where it would wait on the caller's audit lock.
-        await this.store.transaction((store) =>
-          store.appendAudit({
-            actorType: 'USER',
-            actorId: approvedBy,
-            action: 'DESIGNATION_SELF_APPROVAL_REFUSED',
-            subjectType: SUBJECT,
-            subjectId: id
-          })
-        );
-      }
+      await this.recordSelfApproval(join, error, approvedBy, id);
       throw error;
     }
+  }
+
+  /**
+   * AC-06: a proposer deciding on their own proposal is logged as a control failure, in its own transaction because the
+   * refused one rolls back; not when joined, where it would wait on the caller's audit lock.
+   */
+  private async recordSelfApproval(join: Joined, error: unknown, actorId: string, id: string): Promise<void> {
+    if (!join.tx && error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
+      await this.store.transaction((store) =>
+        store.appendAudit({
+          actorType: 'USER',
+          actorId,
+          action: 'DESIGNATION_SELF_APPROVAL_REFUSED',
+          subjectType: SUBJECT,
+          subjectId: id
+        })
+      );
+    }
+  }
+
+  /**
+   * A1: before deciding, a would-be approver asks the proposer of a Kind E proposal for more information; nothing else
+   * changes. The same principals may ask as may approve (S2). A new question replaces the last one and its reply.
+   * Kind N's questions are asked on its invitation.
+   */
+  async requestInformation(id: string, askedBy: string, question: unknown, join: Joined = {}): Promise<Designation> {
+    const text = cleanText(question, 'The question', MAX_INFO_TEXT);
+    try {
+      return await this.run(join, async (store) => {
+        const found = await this.pending(store, id);
+        if (DesignationKind.EXISTING_ORGANISATION !== found.kind) {
+          throw new DesignationError(
+            E.WRONG_STATE,
+            'Ask about the designation of a new organisation on its invitation.'
+          );
+        }
+        const admin = await this.requirePlatformAdmin(store, askedBy);
+        if (admin.isRootAccount) {
+          throw new DesignationError(E.ROOT_CANNOT_APPROVE, 'The NDI root account cannot decide on a designation.');
+        }
+        await this.requireAnchored(askedBy);
+        if (found.createdBy === askedBy) {
+          throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must ask about this.');
+        }
+        if (found.approvedBy) {
+          throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved.');
+        }
+        if (!(await store.recordInfoRequest(id, askedBy, text, new Date()))) {
+          throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+        }
+        await store.appendAudit({
+          actorType: 'USER',
+          actorId: askedBy,
+          action: 'DESIGNATION_INFO_REQUESTED',
+          subjectType: SUBJECT,
+          subjectId: id,
+          detail: redactLinks({ question: cut(text) })
+        });
+        return this.reload(store, id);
+      });
+    } catch (error) {
+      await this.recordSelfApproval(join, error, askedBy, id);
+      throw error;
+    }
+  }
+
+  /** A1: only the proposer replies, and only to the open question, before the decision. */
+  async respondToInformationRequest(
+    id: string,
+    respondedBy: string,
+    answer: unknown,
+    join: Joined = {}
+  ): Promise<Designation> {
+    const text = cleanText(answer, 'The reply', MAX_INFO_TEXT);
+    return this.run(join, async (store) => {
+      const found = await this.pending(store, id);
+      if (found.createdBy !== respondedBy) {
+        throw new DesignationError(E.NOT_THE_PROPOSER, 'Only the administrator who proposed this can reply.');
+      }
+      if (found.approvedBy || !found.infoRequest || found.infoResponse) {
+        throw new DesignationError(E.WRONG_STATE, 'There is no open question on this designation.');
+      }
+      if (!(await store.recordInfoResponse(id, respondedBy, text, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      await store.appendAudit({
+        actorType: 'USER',
+        actorId: respondedBy,
+        action: 'DESIGNATION_INFO_RESPONDED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail: redactLinks({ answer: cut(text) })
+      });
+      return this.reload(store, id);
+    });
   }
 
   /** P2: an OWNER of the authority's organisation accepts, after approval. */

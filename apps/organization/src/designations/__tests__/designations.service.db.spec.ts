@@ -75,6 +75,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         legalBasis: 'Companies Act of Bhutan 2016, section 4',
         scope: SCOPE,
         orgId: ids.authority,
+        ...(DesignationKind.NEW_ORGANISATION === extra?.kind ? {} : { officialEmail: 'Official@Agency.bt ' }),
         ...(extra ?? {})
       },
       join
@@ -205,6 +206,129 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const ten = Array.from({ length: 10 }, (_, n) => pair(n));
       const created = await propose({ scope: [...ten, { entityType: 'ANOTHER', credentialType: 'Credential0' }] });
       expect(created.scope).toHaveLength(11);
+    });
+  });
+
+  describe('Kind E: the official (D24)', () => {
+    it('stores the official lower-cased and trimmed, and keeps the email off the audit chain', async () => {
+      const created = await propose();
+      expect(created.officialEmail).toBe('official@agency.bt');
+      const [entry] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
+        SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${created.id} AND "action" = 'DESIGNATION_PROPOSED'`;
+      expect(entry.detail).toMatchObject({ kind: 'EXISTING_ORGANISATION', officialNamed: true });
+      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt/i);
+    });
+
+    it('refuses a Kind E proposal with no official, or with an email that is not one', async () => {
+      for (const officialEmail of [undefined, null, '']) {
+        await refused(propose({ officialEmail }), DesignationErrorCode.OFFICIAL_REQUIRED);
+      }
+      for (const officialEmail of ['official', 'official@agency', 'a b@agency.bt', `${'x'.repeat(496)}@a.bt`, 42]) {
+        await refused(propose({ officialEmail }), DesignationErrorCode.INVALID_REQUEST);
+      }
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('refuses an official on a Kind N proposal, whose official is named on its invitation', async () => {
+      await refused(
+        propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialEmail: 'official@agency.bt' }),
+        DesignationErrorCode.INVALID_REQUEST
+      );
+    });
+  });
+
+  describe('Kind E: the question from the approver and the reply from the proposer (A1)', () => {
+    it('records a question from a second Platform Admin and the reply from the proposer, changing nothing else', async () => {
+      const { id } = await propose();
+
+      const asked = await service.requestInformation(id, ids.pema, '  Which act gives them this mandate?  ');
+      expect(asked).toMatchObject({
+        status: 'PENDING',
+        approvedBy: null,
+        infoRequestedBy: ids.pema,
+        infoRequest: 'Which act gives them this mandate?',
+        infoResponse: null
+      });
+
+      const replied = await service.respondToInformationRequest(id, ids.dorji, 'Section 4 of the Companies Act.');
+      expect(replied).toMatchObject({ infoResponse: 'Section 4 of the Companies Act.', approvedBy: null });
+      expect(replied.infoRespondedAt).toBeInstanceOf(Date);
+      expect(await auditOf(id)).toEqual([
+        'DESIGNATION_PROPOSED',
+        'DESIGNATION_INFO_REQUESTED',
+        'DESIGNATION_INFO_RESPONDED'
+      ]);
+    });
+
+    it('lets a new question replace the last one and its reply', async () => {
+      const { id } = await propose();
+      await service.requestInformation(id, ids.pema, 'First question');
+      await service.respondToInformationRequest(id, ids.dorji, 'First reply');
+
+      expect(await service.requestInformation(id, ids.pema, 'Second question')).toMatchObject({
+        infoRequest: 'Second question',
+        infoRespondedAt: null,
+        infoResponse: null
+      });
+    });
+
+    it('AC-06: refuses the proposer asking about their own proposal, and logs it as a control failure', async () => {
+      const { id } = await propose();
+      await refused(service.requestInformation(id, ids.dorji, 'Why?'), DesignationErrorCode.SELF_APPROVAL);
+      expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_SELF_APPROVAL_REFUSED']);
+      expect((await service.get(id)).infoRequest).toBeNull();
+    });
+
+    it('refuses the root account, anyone who is not a Platform Admin, and an unanchored admin', async () => {
+      const { id } = await propose();
+      await refused(service.requestInformation(id, ids.root, 'Why?'), DesignationErrorCode.ROOT_CANNOT_APPROVE);
+      await refused(service.requestInformation(id, ids.outsider, 'Why?'), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(service.requestInformation(id, ids.bare, 'Why?'), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect((await service.get(id)).infoRequest).toBeNull();
+    });
+
+    it('refuses a blank or overlong question or reply', async () => {
+      const { id } = await propose();
+      for (const question of ['   ', 'x'.repeat(2001), null]) {
+        await refused(service.requestInformation(id, ids.pema, question), DesignationErrorCode.INVALID_REQUEST);
+      }
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await refused(service.respondToInformationRequest(id, ids.dorji, ' '), DesignationErrorCode.INVALID_REQUEST);
+    });
+
+    it('lets only the proposer reply, once, and only to an open question', async () => {
+      const { id } = await propose();
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Unasked'), DesignationErrorCode.WRONG_STATE);
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await refused(
+        service.respondToInformationRequest(id, ids.pema, 'Answering myself'),
+        DesignationErrorCode.NOT_THE_PROPOSER
+      );
+      await service.respondToInformationRequest(id, ids.dorji, 'Because.');
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Again'), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('ends questions at approval, leaving the last question and reply on the record', async () => {
+      const { id } = await propose();
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await service.approve(id, ids.pema);
+
+      await refused(service.requestInformation(id, ids.pema, 'One more?'), DesignationErrorCode.WRONG_STATE);
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Late'), DesignationErrorCode.WRONG_STATE);
+      expect(await service.get(id)).toMatchObject({ infoRequest: 'Why?', infoResponse: null, approvedBy: ids.pema });
+    });
+
+    it('is not asked on a Kind N designation, or one that is withdrawn', async () => {
+      const kindN = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
+      await refused(service.requestInformation(kindN.id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
+
+      const { id } = await propose();
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.dorji,
+        reason: 'Stale'
+      });
+      await refused(service.requestInformation(id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
     });
   });
 
@@ -509,7 +633,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
               proposedBy: ids.dorji,
               legalBasis: 'Act',
               scope: SCOPE,
-              orgId: ids.authority
+              orgId: ids.authority,
+              officialEmail: 'official@agency.bt'
             },
             { tx: tx as never }
           ));

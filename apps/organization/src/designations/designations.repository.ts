@@ -180,6 +180,7 @@ export class PrismaDesignationStore implements DesignationStore {
         lastChangedBy: designation.proposedBy,
         legalBasis: designation.legalBasis,
         orgId: designation.orgId,
+        officialEmail: designation.officialEmail,
         scope: {
           create: designation.scope.map(({ entityType, credentialType }) => ({
             entityType,
@@ -198,6 +199,39 @@ export class PrismaDesignationStore implements DesignationStore {
       this.db.foundational_designations.updateMany({
         where: { id, status: DesignationStatus.PENDING, approvedBy: null },
         data: { approvedBy, approvedAt: at, lastChangedBy: approvedBy, lastChangedDateTime: at }
+      })
+    );
+  }
+
+  async recordInfoRequest(id: string, askedBy: string, question: string, at: Date): Promise<boolean> {
+    return this.changed(
+      this.db.foundational_designations.updateMany({
+        where: { id, status: DesignationStatus.PENDING, kind: DesignationKind.EXISTING_ORGANISATION, approvedBy: null },
+        data: {
+          infoRequestedBy: askedBy,
+          infoRequestedAt: at,
+          infoRequest: question,
+          infoRespondedAt: null,
+          infoResponse: null,
+          lastChangedBy: askedBy,
+          lastChangedDateTime: at
+        }
+      })
+    );
+  }
+
+  async recordInfoResponse(id: string, respondedBy: string, answer: string, at: Date): Promise<boolean> {
+    return this.changed(
+      this.db.foundational_designations.updateMany({
+        where: {
+          id,
+          status: DesignationStatus.PENDING,
+          approvedBy: null,
+          createdBy: respondedBy,
+          infoRequest: { not: null },
+          infoResponse: null
+        },
+        data: { infoRespondedAt: at, infoResponse: answer, lastChangedBy: respondedBy, lastChangedDateTime: at }
       })
     );
   }

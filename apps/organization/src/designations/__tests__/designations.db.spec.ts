@@ -18,6 +18,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   let prisma: PrismaClient;
   const ids = { proposer: randomUUID(), approver: randomUUID(), officer: randomUUID(), authority: randomUUID() };
   const DID = 'did:ethr:0x1234';
+  const OFFICIAL = 'official@agency.bt';
 
   const client = (): PrismaClient => new PrismaClient({ datasources: { db: { url } } });
 
@@ -132,7 +133,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ['a blank legal basis', { legalBasis: '  ' }, 'foundational_designations_legal_basis_check'],
       [
         'Kind E with no organisation',
-        { kind: 'EXISTING_ORGANISATION', orgId: null },
+        { kind: 'EXISTING_ORGANISATION', orgId: null, officialEmail: OFFICIAL },
         'foundational_designations_kind_org_check'
       ],
       ['the proposer as approver', { approvedBy: ids.proposer }, 'foundational_designations_distinct_approver_check'],
@@ -621,7 +622,8 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
 
     it.each(['NEW_ORGANISATION', 'EXISTING_ORGANISATION'])('is refused as PERSON for kind %s', async (kind) => {
-      await expect(unapproved([], { kind, holderType: 'PERSON' })).rejects.toThrow(
+      const official = 'EXISTING_ORGANISATION' === kind ? { officialEmail: OFFICIAL } : {};
+      await expect(unapproved([], { kind, holderType: 'PERSON', ...official })).rejects.toThrow(
         /foundational_designations_holder_type_check/
       );
     });
@@ -662,7 +664,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         const id = await designate(tx, 'ORGANISATION', 'registered_company');
         await expect(
           tx.foundational_designations.update({ where: { id }, data: { holderType: 'PERSON' } })
-        ).rejects.toThrow(/holder type, organisation and legal basis cannot be changed/);
+        ).rejects.toThrow(/holder type, organisation, legal basis and official cannot be changed/);
       });
     });
 
@@ -845,6 +847,133 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   it('keeps the people it names: a proposer cannot be deleted', async () => {
     await pending([]);
     await expect(prisma.user.delete({ where: { id: ids.proposer } })).rejects.toThrow();
+  });
+
+  describe('Kind E: the official, the questions and the handover (A1, A1a, D24)', () => {
+    const kindE = (extra: Record<string, unknown> = {}): Promise<string> =>
+      unapproved(['registered_company'], { kind: 'EXISTING_ORGANISATION', officialEmail: OFFICIAL, ...extra });
+
+    const update = (id: string, data: Record<string, unknown>): Promise<unknown> =>
+      prisma.foundational_designations.update({ where: { id }, data });
+
+    const question = (): Record<string, unknown> => ({
+      infoRequestedBy: ids.approver,
+      infoRequestedAt: new Date(),
+      infoRequest: 'Which act?'
+    });
+
+    const handoverInvitation = async (): Promise<string> =>
+      (
+        await prisma.org_invitations.create({
+          data: {
+            createdBy: ids.approver,
+            lastChangedBy: ids.approver,
+            userId: ids.officer,
+            orgId: ids.authority,
+            status: 'pending',
+            orgRoles: ['owner'],
+            email: OFFICIAL
+          }
+        })
+      ).id;
+
+    it('names the official on Kind E, and nothing of it on Kind N', async () => {
+      await expect(kindE({ officialEmail: null })).rejects.toThrow(/foundational_designations_kind_fields_check/);
+      await expect(unapproved([], { officialEmail: OFFICIAL })).rejects.toThrow(
+        /foundational_designations_kind_fields_check/
+      );
+      const kindN = await unapproved([]);
+      await expect(update(kindN, question())).rejects.toThrow(/foundational_designations_kind_fields_check/);
+    });
+
+    it.each(['Official@agency.bt', ' official@agency.bt', ''])(
+      'refuses an official stored as %p',
+      async (officialEmail) => {
+        await expect(kindE({ officialEmail })).rejects.toThrow(/foundational_designations_email_normalised_check/);
+      }
+    );
+
+    it('fixes the official at the proposal', async () => {
+      const id = await kindE();
+      await expect(update(id, { officialEmail: 'someone.else@agency.bt' })).rejects.toThrow(
+        /legal basis and official cannot be changed/
+      );
+    });
+
+    it('cannot start with a question or a handover recorded', async () => {
+      await expect(kindE(question())).rejects.toThrow(/cannot start with a question or a handover recorded/);
+      const invitationId = await handoverInvitation();
+      await expect(kindE({ handoverInvitationId: invitationId })).rejects.toThrow(
+        /cannot start with a question or a handover recorded/
+      );
+    });
+
+    it('holds a question together, a reply only to a question, and neither blank', async () => {
+      const id = await kindE();
+      for (const data of [
+        { infoRequestedBy: ids.approver },
+        { ...question(), infoRequest: '  ' },
+        { infoRespondedAt: new Date(), infoResponse: 'Unasked' },
+        { ...question(), infoRespondedAt: new Date() },
+        { ...question(), infoRespondedAt: new Date(), infoResponse: ' ' }
+      ]) {
+        await expect(update(id, data)).rejects.toThrow(/foundational_designations_info_request_check/);
+      }
+      await expect(
+        update(id, { ...question(), infoRespondedAt: new Date(), infoResponse: 'Act 12' })
+      ).resolves.toBeTruthy();
+    });
+
+    it('S2: is never asked by the proposer', async () => {
+      const id = await kindE();
+      await expect(update(id, { ...question(), infoRequestedBy: ids.proposer })).rejects.toThrow(
+        /foundational_designations_info_requester_check/
+      );
+    });
+
+    it('ends questions at approval', async () => {
+      const id = await kindE();
+      await update(id, question());
+      await approve(id);
+      for (const data of [
+        { infoRespondedAt: new Date(), infoResponse: 'Late' },
+        { infoRequest: 'Another?' },
+        { infoRequestedBy: null, infoRequestedAt: null, infoRequest: null }
+      ]) {
+        await expect(update(id, data)).rejects.toThrow(/questions on a designation end at its approval/);
+      }
+    });
+
+    it('records the handover invitation once, only after approval, while PENDING', async () => {
+      const id = await kindE();
+      const first = await handoverInvitation();
+      await expect(update(id, { handoverInvitationId: first })).rejects.toThrow(
+        /a handover invitation is recorded only once it is approved/
+      );
+      await approve(id);
+      await expect(update(id, { handoverInvitationId: first })).resolves.toBeTruthy();
+      await expect(update(id, { handoverInvitationId: await handoverInvitation() })).rejects.toThrow(
+        /its handover invitation is set once/
+      );
+    });
+
+    it('loses the handover invitation when the platform deletes it, even once withdrawn, and changes nothing else', async () => {
+      const id = await kindE();
+      await approve(id);
+      const invitationId = await handoverInvitation();
+      await update(id, { handoverInvitationId: invitationId });
+      await withdraw(id);
+      const before = await prisma.foundational_designations.findUniqueOrThrow({ where: { id } });
+
+      await prisma.org_invitations.delete({ where: { id: invitationId } });
+
+      const after = await prisma.foundational_designations.findUniqueOrThrow({ where: { id } });
+      expect(after).toEqual({ ...before, handoverInvitationId: null });
+      await expect(update(id, { handoverInvitationId: await handoverInvitation() })).rejects.toThrow(
+        /withdrawn and cannot change/
+      );
+      await expect(update(id, { handoverInvitationId: null })).rejects.toThrow(/withdrawn and cannot change/);
+    });
   });
 
   describe('the invitation foreign key', () => {
