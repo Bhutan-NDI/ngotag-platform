@@ -312,6 +312,16 @@ model foundational_designations {
   didMethodAtActivation String?   @db.VarChar
   /// The authority's NDI Trust Registry entry, set before activation.
   trustRegistryEntryId  Int?
+  /// CREATE · UPDATE: what the Trust Registry listing is doing, recorded while PENDING before its first write. Never overwritten.
+  trustRegistryAction      String?
+  /// For UPDATE: the entry's name and status before the listing changed them, so the undo can restore them.
+  trustRegistryPriorName   String?
+  trustRegistryPriorStatus String?
+  /// Failures of the listing or of its undo, and the registry's last answer. They drive the retries and the alert.
+  trustRegistryAttempts    Int       @default(0)
+  trustRegistryLastError   String?
+  /// When the undo of a listing that did not reach ACTIVE completed. Set once.
+  trustRegistryUndoneAt    DateTime? @db.Timestamptz(6)
   activatedAt           DateTime? @db.Timestamptz(6)
   effectiveFrom         DateTime? @db.Timestamptz(6)
   effectiveTo           DateTime? @db.Timestamptz(6)
