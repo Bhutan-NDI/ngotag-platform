@@ -38,7 +38,8 @@ ALTER TABLE "foundational_designations"
 
 -- The guard, as 20261216000000 left it, now also: refuses an insert that starts with a question or a handover recorded;
 -- fixes the official at the proposal; ends questions at approval; records the handover invitation once, after approval,
--- while PENDING; and lets a WITHDRAWN designation lose its handover invitation to the platform's ON DELETE SET NULL.
+-- while PENDING, and keeps it until the designation is WITHDRAWN; and lets a WITHDRAWN designation lose its handover
+-- invitation to the platform's ON DELETE SET NULL (A3 revokes a pending one by deleting it, as Studio does).
 CREATE OR REPLACE FUNCTION foundational_designations_guard()
 RETURNS trigger AS $$
 DECLARE
@@ -143,9 +144,9 @@ BEGIN
         RAISE EXCEPTION 'Designation %: questions on a designation end at its approval', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
 
-    -- A1a: the OWNER invitation is sent once, after approval, while PENDING
-    IF OLD."handoverInvitationId" IS NOT NULL AND NEW."handoverInvitationId" IS NOT NULL
-       AND NEW."handoverInvitationId" <> OLD."handoverInvitationId" THEN
+    -- A1a: the OWNER invitation is sent once, after approval, while PENDING, and stays linked: only A3 revokes it, after
+    -- the withdrawal above has let it go
+    IF OLD."handoverInvitationId" IS NOT NULL AND NEW."handoverInvitationId" IS DISTINCT FROM OLD."handoverInvitationId" THEN
         RAISE EXCEPTION 'Designation %: its handover invitation is set once', OLD."id" USING ERRCODE = 'restrict_violation';
     END IF;
     IF OLD."handoverInvitationId" IS NULL AND NEW."handoverInvitationId" IS NOT NULL

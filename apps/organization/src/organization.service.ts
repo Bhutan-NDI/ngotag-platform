@@ -2093,6 +2093,11 @@ export class OrganizationService {
         throw new BadRequestException(ResponseMessages.organisation.error.invitationStatusInvalid);
       }
 
+      // FLOW-ORG-02 A1a: the organisation's own owners and admins cannot cancel NDI's handover to the official.
+      if (await this.organizationRepository.isHandoverInvitation(invitationId)) {
+        throw new ConflictException(ResponseMessages.organisation.error.handoverInvitationRevoke);
+      }
+
       await this.organizationRepository.revokeOrgInvitation(invitationDetails, userId);
 
       return true;

@@ -178,16 +178,21 @@ export class DesignationsService {
         if (found.approvedBy) {
           throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved.');
         }
-        if (!(await store.recordApproval(id, approvedBy, new Date()))) {
+        const at = new Date();
+        if (!(await store.recordApproval(id, approvedBy, at))) {
           throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
         }
+        const handoverInvitationId =
+          DesignationKind.EXISTING_ORGANISATION === found.kind
+            ? await this.sendHandover(store, found, approvedBy, at)
+            : null;
         await store.appendAudit({
           actorType: 'USER',
           actorId: approvedBy,
           action: 'DESIGNATION_APPROVED',
           subjectType: SUBJECT,
           subjectId: id,
-          detail: { proposedBy: found.createdBy }
+          detail: { proposedBy: found.createdBy, ...(handoverInvitationId ? { handoverInvitationId } : {}) }
         });
         return this.reload(store, id);
       });
@@ -195,6 +200,42 @@ export class DesignationsService {
       await this.recordSelfApproval(join, error, approvedBy, id);
       throw error;
     }
+  }
+
+  /**
+   * A1a, S8: the official's OWNER invitation, in the approval's own transaction, to the email the two administrators
+   * approved. It does not use checkInvitationExist, which skips an email already invited or a member: an earlier PENDING
+   * member invitation to that email is revoked first, and a member is invited too. Who approved sends it, since NDI's
+   * administrators need not be members of the organisation.
+   */
+  private async sendHandover(
+    store: DesignationStore,
+    found: Designation,
+    approvedBy: string,
+    at: Date
+  ): Promise<string> {
+    if (!found.orgId || !found.officialEmail) {
+      throw new DesignationError(E.WRONG_STATE, 'This designation names no organisation or official.');
+    }
+    // Another designation's handover stays: each designation's invitation is answered, and revoked at A3, on its own.
+    const earlier = (await store.pendingInvitationsTo(found.orgId, found.officialEmail)).filter(
+      (invitation) => !invitation.handsOver
+    );
+    for (const invitation of earlier) {
+      if (!(await store.revokeInvitation(invitation.id, found.orgId, approvedBy, found.id))) {
+        throw new DesignationError(E.WRONG_STATE, 'An invitation to the official has just changed; try again.');
+      }
+    }
+    const invitationId = await store.sendHandoverInvitation(found.id, {
+      orgId: found.orgId,
+      email: found.officialEmail,
+      invitedBy: approvedBy,
+      at
+    });
+    if (!invitationId) {
+      throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+    }
+    return invitationId;
   }
 
   /**
@@ -447,13 +488,27 @@ export class DesignationsService {
       if (!withdrawn) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
       }
+      // A3: a handover invitation still PENDING can no longer be accepted. One already answered stays as it is.
+      const handoverRevoked =
+        Boolean(found.handoverInvitationId) &&
+        (await store.revokeInvitation(
+          found.handoverInvitationId,
+          found.orgId,
+          withdrawnBy ?? input.changedBy ?? found.createdBy,
+          id
+        ));
       await store.appendAudit({
         actorType: withdrawnBy ? 'USER' : 'SYSTEM',
         actorId: withdrawnBy,
         action: 'DESIGNATION_WITHDRAWN',
         subjectType: SUBJECT,
         subjectId: id,
-        detail: redactLinks({ withdrawReason, reason: cut(reason), orgId: found.orgId })
+        detail: redactLinks({
+          withdrawReason,
+          reason: cut(reason),
+          orgId: found.orgId,
+          ...(handoverRevoked ? { handoverInvitationRevoked: true } : {})
+        })
       });
       return this.reload(store, id);
     });

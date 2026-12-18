@@ -957,7 +957,22 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       );
     });
 
-    it('loses the handover invitation when the platform deletes it, even once withdrawn, and changes nothing else', async () => {
+    it('keeps its handover invitation until it is withdrawn: deleting the invitation is refused', async () => {
+      const id = await kindE();
+      await approve(id);
+      const invitationId = await handoverInvitation();
+      await update(id, { handoverInvitationId: invitationId });
+
+      await expect(prisma.org_invitations.delete({ where: { id: invitationId } })).rejects.toThrow(
+        /its handover invitation is set once/
+      );
+      await expect(update(id, { handoverInvitationId: null })).rejects.toThrow(/its handover invitation is set once/);
+      expect((await prisma.foundational_designations.findUniqueOrThrow({ where: { id } })).handoverInvitationId).toBe(
+        invitationId
+      );
+    });
+
+    it('loses the handover invitation when the platform deletes it once withdrawn, and changes nothing else', async () => {
       const id = await kindE();
       await approve(id);
       const invitationId = await handoverInvitation();

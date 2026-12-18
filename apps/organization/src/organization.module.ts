@@ -47,9 +47,10 @@ import {
 import { DesignationsService } from './designations/designations.service';
 import { PrismaDesignationStore } from './designations/designations.repository';
 import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
-import { DESIGNATION_STORE } from './designations/designations.types';
+import { DESIGNATION_STORE, HANDOVER_NOTIFIER } from './designations/designations.types';
 import { DesignationsController } from './designations/designations.controller';
 import { PlatformDesignations } from './designations/platform-designations';
+import { EmailHandoverNotifier } from './designations/handover-notifier';
 @Module({
   imports: [
     ClientsModule.register([
@@ -110,8 +111,9 @@ import { PlatformDesignations } from './designations/platform-designations';
       inject: [PrismaService]
     },
     { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
-    // The Platform Admins' Kind E endpoints (FLOW-ORG-02 A1, A3, E12)
-    PlatformDesignations
+    // The Platform Admins' Kind E endpoints (FLOW-ORG-02 A1, A1a, A3, E12)
+    PlatformDesignations,
+    { provide: HANDOVER_NOTIFIER, useClass: EmailHandoverNotifier }
   ],
   exports: [OrganizationRepository]
 })

@@ -3,6 +3,8 @@ import { PrismaService } from '@credebl/prisma-service';
 import { AuditEntry, AuditTransaction, append } from '@credebl/audit-chain';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { OrgRoles } from 'libs/org-roles/enums';
+import { Invitation } from '@credebl/enum/enum';
+import { memberInvitationAuditEntry } from '../member-invitation-audit';
 import {
   Activation,
   Designation,
@@ -12,8 +14,10 @@ import {
   DesignationStatus,
   DesignationStore,
   DesignationWithdrawReason,
+  Handover,
   Incumbent,
   NewDesignation,
+  PendingInvitation,
   PlatformAdminStatus,
   Withdrawal
 } from './designations.types';
@@ -287,6 +291,85 @@ export class PrismaDesignationStore implements DesignationStore {
         }
       })
     );
+  }
+
+  async pendingInvitationsTo(orgId: string, email: string): Promise<PendingInvitation[]> {
+    const rows = await this.db.org_invitations.findMany({
+      where: { orgId, status: Invitation.PENDING, email: { equals: email, mode: 'insensitive' } },
+      select: { id: true, _count: { select: { handoverOf: true } } },
+      orderBy: { createDateTime: 'asc' }
+    });
+    return rows.map((row) => ({ id: row.id, handsOver: 0 < row._count.handoverOf }));
+  }
+
+  async revokeInvitation(
+    invitationId: string,
+    orgId: string,
+    revokedBy: string,
+    designationId: string
+  ): Promise<boolean> {
+    const { count } = await this.db.org_invitations.deleteMany({
+      where: { id: invitationId, orgId, status: Invitation.PENDING }
+    });
+    if (1 !== count) {
+      return false;
+    }
+    await append(
+      this.db as unknown as AuditTransaction,
+      memberInvitationAuditEntry('REVOKED', { id: invitationId, orgId }, revokedBy, { designationId })
+    );
+    return true;
+  }
+
+  async sendHandoverInvitation(id: string, handover: Handover): Promise<string | null> {
+    const owner = await this.db.org_roles.findFirst({ where: { name: OrgRoles.OWNER }, select: { id: true } });
+    if (!owner) {
+      throw new Error('The owner role is missing');
+    }
+    const invitation = await this.db.org_invitations.create({
+      data: {
+        email: handover.email,
+        userId: handover.invitedBy,
+        orgId: handover.orgId,
+        orgRoles: [owner.id],
+        status: Invitation.PENDING,
+        createdBy: handover.invitedBy,
+        lastChangedBy: handover.invitedBy,
+        createDateTime: handover.at,
+        lastChangedDateTime: handover.at
+      },
+      select: { id: true, orgId: true }
+    });
+    const linked = await this.changed(
+      this.db.foundational_designations.updateMany({
+        where: {
+          id,
+          status: DesignationStatus.PENDING,
+          kind: DesignationKind.EXISTING_ORGANISATION,
+          orgId: handover.orgId,
+          approvedBy: { not: null },
+          handoverInvitationId: null
+        },
+        data: {
+          handoverInvitationId: invitation.id,
+          lastChangedBy: handover.invitedBy,
+          lastChangedDateTime: handover.at
+        }
+      })
+    );
+    if (!linked) {
+      return null;
+    }
+    await append(
+      this.db as unknown as AuditTransaction,
+      memberInvitationAuditEntry('SENT', invitation, handover.invitedBy, { orgRoleIds: [owner.id], designationId: id })
+    );
+    return invitation.id;
+  }
+
+  async invitationStatus(invitationId: string): Promise<string | null> {
+    const row = await this.db.org_invitations.findUnique({ where: { id: invitationId }, select: { status: true } });
+    return row?.status ?? null;
   }
 
   private async changed(update: Promise<{ count: number }>): Promise<boolean> {

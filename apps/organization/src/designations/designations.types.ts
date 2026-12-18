@@ -175,7 +175,28 @@ export interface Withdrawal {
   at: Date;
 }
 
+/** A1a: the OWNER invitation sent to a Kind E designation's official on approval. */
+export interface Handover {
+  orgId: string;
+  email: string;
+  invitedBy: string;
+  at: Date;
+}
+
+/** A PENDING member invitation to the official's email, and whether it hands over another designation. */
+export interface PendingInvitation {
+  id: string;
+  handsOver: boolean;
+}
+
 export const DESIGNATION_STORE = 'DESIGNATION_STORE';
+
+export const HANDOVER_NOTIFIER = 'HANDOVER_NOTIFIER';
+
+/** A1a: tells the official that NDI is handing their organisation over. False, never a throw, when no email went. */
+export interface HandoverNotifier {
+  handoverSent(designation: Designation): Promise<boolean>;
+}
 
 /**
  * Where designations are kept. Every write is guarded by the status it expects and returns false when the
@@ -216,6 +237,14 @@ export interface DesignationStore {
   activate(id: string, activation: Activation, changedBy: string): Promise<boolean>;
   /** PENDING only; ending an ACTIVE designation is a later change. */
   withdraw(id: string, withdrawal: Withdrawal): Promise<boolean>;
+  /** A1a: the PENDING member invitations to this email for the organisation. */
+  pendingInvitationsTo(orgId: string, email: string): Promise<PendingInvitation[]>;
+  /** A1a, A3: deletes a member invitation while it is PENDING, with its audit record; false once it is answered or gone. */
+  revokeInvitation(invitationId: string, orgId: string, revokedBy: string, designationId: string): Promise<boolean>;
+  /** A1a: creates the OWNER invitation and records it on the approved, PENDING designation; null if that has moved on. */
+  sendHandoverInvitation(id: string, handover: Handover): Promise<string | null>;
+  /** The member invitation's status, or null when there is no such invitation. */
+  invitationStatus(invitationId: string): Promise<string | null>;
 }
 
 export enum DesignationErrorCode {

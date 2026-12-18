@@ -134,6 +134,8 @@ export const ResponseMessages = {
       invitationStatusInvalid: 'Unable to delete invitation with accepted/rejected status',
       invitationAlreadyAnswered: 'This invitation has already been answered or withdrawn',
       invitationActorRequired: 'The user revoking the invitation is required',
+      handoverInvitationRevoke:
+        'This invitation hands the organisation over under a designation. NDI withdraws the designation to cancel it.',
       invitationRoleNotInIdp: 'A role in this invitation does not exist in the organization identity provider',
       credentialsNotUpdate: 'Unable to update organization credentials',
       invalidOrgId: 'Invalid format for orgId',

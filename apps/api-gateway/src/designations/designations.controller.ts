@@ -82,10 +82,20 @@ export class DesignationsController {
   }
 
   @Post('/platform/designations/:id/approve')
-  @ApiOperation({ summary: 'Approve a Kind E proposal as the second Platform Admin (S2)' })
+  @ApiOperation({
+    summary:
+      'Approve a Kind E proposal as the second Platform Admin (S2), sending the official the OWNER invitation (A1a)'
+  })
   async approve(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
     const data = await this.designations.approve(reqUser.id, id);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation approved', data });
+  }
+
+  @Post('/platform/designations/:id/handover-invitation/resend')
+  @ApiOperation({ summary: 'Send the handover email to the official again, while its invitation is pending (A1a)' })
+  async resendHandover(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.resendHandover(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Handover email sent again', data });
   }
 
   @Post('/platform/designations/:id/refuse')

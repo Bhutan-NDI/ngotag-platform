@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Invitation } from '@credebl/enum/enum';
 import { DesignationsService } from './designations.service';
 import {
   DESIGNATION_STORE,
@@ -8,8 +9,11 @@ import {
   DesignationFilter,
   DesignationKind,
   DesignationScopeItem,
+  DesignationStatus,
   DesignationStore,
-  DesignationWithdrawReason
+  DesignationWithdrawReason,
+  HANDOVER_NOTIFIER,
+  HandoverNotifier
 } from './designations.types';
 
 /** A Kind E proposal as a Platform Admin makes it (FLOW-ORG-02 A1, D24). */
@@ -19,6 +23,9 @@ export interface KindEProposal {
   legalBasis: string;
   scope: DesignationScopeItem[];
 }
+
+/** An approved Kind E designation, and whether the official's handover email went (A1a). */
+export type ApprovedDesignation = Designation & { handoverEmailSent: boolean };
 
 /**
  * What the Platform Admins' endpoints may do with the register (FLOW-ORG-02 A1, A3, E12).
@@ -31,7 +38,8 @@ export interface KindEProposal {
 export class PlatformDesignations {
   constructor(
     private readonly designations: DesignationsService,
-    @Inject(DESIGNATION_STORE) private readonly store: DesignationStore
+    @Inject(DESIGNATION_STORE) private readonly store: DesignationStore,
+    @Inject(HANDOVER_NOTIFIER) private readonly notifier: HandoverNotifier
   ) {}
 
   propose(userId: string, proposal: KindEProposal): Promise<Designation> {
@@ -45,9 +53,31 @@ export class PlatformDesignations {
     });
   }
 
-  async approve(userId: string, id: string): Promise<Designation> {
+  /**
+   * A1, A1a: the approval creates the official's OWNER invitation; the email follows once it is committed. An email that
+   * did not go leaves the invitation PENDING and is reported, so an administrator can send it again.
+   */
+  async approve(userId: string, id: string): Promise<ApprovedDesignation> {
     await this.requireKindE(id);
-    return this.designations.approve(id, userId);
+    const approved = await this.designations.approve(id, userId);
+    return { ...approved, handoverEmailSent: await this.notifier.handoverSent(approved) };
+  }
+
+  /** A1a, E15: sends the handover email again, while the designation and its invitation are both PENDING. */
+  async resendHandover(userId: string, id: string): Promise<{ emailSent: boolean }> {
+    await this.requirePlatformAdmin(userId);
+    const found = await this.designations.get(id);
+    if (
+      DesignationStatus.PENDING !== found.status ||
+      !found.handoverInvitationId ||
+      Invitation.PENDING !== (await this.store.invitationStatus(found.handoverInvitationId))
+    ) {
+      throw new DesignationError(
+        DesignationErrorCode.WRONG_STATE,
+        'No handover invitation to this official is waiting for an answer.'
+      );
+    }
+    return { emailSent: await this.notifier.handoverSent(found) };
   }
 
   /** E12: the second Platform Admin refuses, with a reason. */

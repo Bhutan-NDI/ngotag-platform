@@ -43,7 +43,8 @@ function buildService(org: { idpId?: string | null } = {}): {
       await grantIdpRoles?.();
     }),
     rejectOrgInvitation: jest.fn(async () => undefined),
-    revokeOrgInvitation: jest.fn(async () => undefined)
+    revokeOrgInvitation: jest.fn(async () => undefined),
+    isHandoverInvitation: jest.fn(async () => false)
   };
   const createUserClientRole = jest.fn(async () => undefined);
   const getAllClientRoles = jest.fn(async () => [{ id: 'kc-role-1', name: 'member' }]);
@@ -207,6 +208,20 @@ describe('Revoking an organisation member invitation', () => {
     expect((error as RpcException).getError()).toEqual(
       expect.objectContaining({ message: ResponseMessages.organisation.error.invitationActorRequired })
     );
+    expect(repo.revokeOrgInvitation).not.toHaveBeenCalled();
+  });
+
+  it('is refused for a designation handover, which only NDI cancels by withdrawing the designation (A1a)', async () => {
+    const { service, repo, pending } = buildService();
+    repo.isHandoverInvitation.mockResolvedValueOnce(true);
+
+    const error = await service.deleteOrganizationInvitation(ORG_ID, pending.id as string, INVITER_ID).catch((e) => e);
+
+    expect(error).toBeInstanceOf(RpcException);
+    expect((error as RpcException).getError()).toEqual(
+      expect.objectContaining({ message: ResponseMessages.organisation.error.handoverInvitationRevoke })
+    );
+    expect(repo.isHandoverInvitation).toHaveBeenCalledWith(pending.id);
     expect(repo.revokeOrgInvitation).not.toHaveBeenCalled();
   });
 });

@@ -40,6 +40,10 @@ export class DesignationsService {
     return this.nats.sendNatsMessage(this.proxy, CMD.withdraw, { userId, designationId, reason });
   }
 
+  resendHandover(userId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.resendHandover, { userId, designationId });
+  }
+
   list(userId: string, query: ListDesignationsQueryDto): Promise<unknown> {
     const { status, kind, orgId, pageNumber, pageSize } = query;
     return this.nats.sendNatsMessage(this.proxy, CMD.list, {
