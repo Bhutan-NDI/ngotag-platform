@@ -11,6 +11,7 @@ import { AnchoredIdentityCheck } from '../../organisation-invitations/organisati
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { RegisterInvitationDesignations } from '../invitation-designations.adapter';
+import { PlatformDesignations } from '../platform-designations';
 import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
   DesignationError,
@@ -31,6 +32,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 (url ? describe : describe.skip)('designation register service — PostgreSQL', () => {
   let prisma: PrismaClient;
   let service: DesignationsService;
+  let platform: PlatformDesignations;
   const ids = {
     root: randomUUID(),
     dorji: randomUUID(),
@@ -142,6 +144,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
     const db = prisma as unknown as PrismaService;
     service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
+    platform = new PlatformDesignations(service, new PrismaDesignationStore(db));
   });
 
   beforeEach(async () => {
@@ -329,6 +332,101 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         reason: 'Stale'
       });
       await refused(service.requestInformation(id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
+    });
+  });
+
+  describe('the Platform Admin endpoints (PlatformDesignations)', () => {
+    const proposal = {
+      orgId: '',
+      officialEmail: ' Official@Agency.bt',
+      legalBasis: 'Companies Act of Bhutan 2016, section 4',
+      scope: SCOPE
+    };
+    const kindN = async (): Promise<string> =>
+      (await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null })).id;
+
+    it('proposes Kind E only, naming the official', async () => {
+      const created = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      expect(created).toMatchObject({
+        kind: 'EXISTING_ORGANISATION',
+        orgId: ids.authority,
+        officialEmail: 'official@agency.bt',
+        createdBy: ids.dorji
+      });
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialEmail: '' }),
+        DesignationErrorCode.OFFICIAL_REQUIRED
+      );
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: '' }),
+        DesignationErrorCode.ORGANISATION_REQUIRED
+      );
+    });
+
+    it('E12: the second Platform Admin refuses with a reason; the proposer cannot, nor anyone once approved', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await refused(platform.refuse(ids.dorji, id, 'Mine'), DesignationErrorCode.SELF_APPROVAL);
+      await refused(platform.refuse(ids.pema, id, ' '), DesignationErrorCode.REASON_REQUIRED);
+
+      expect(await platform.refuse(ids.pema, id, 'No legal basis for marriages')).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'REFUSED',
+        withdrawnBy: ids.pema,
+        reason: 'No legal basis for marriages'
+      });
+
+      const approved = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await platform.approve(ids.pema, approved.id);
+      await refused(platform.refuse(ids.root, approved.id, 'Late'), DesignationErrorCode.ROOT_CANNOT_APPROVE);
+      await refused(platform.refuse(ids.pema, approved.id, 'Late'), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('A3: a Platform Admin withdraws with a reason, before or after approval', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await platform.approve(ids.pema, id);
+      await refused(platform.withdraw(ids.outsider, id, 'Stale'), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      expect(await platform.withdraw(ids.dorji, id, 'Stale')).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'WITHDRAWN_BY_NDI',
+        withdrawnBy: ids.dorji
+      });
+    });
+
+    it('asks, replies and approves through the register, with its checks (AC-06)', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await refused(platform.approve(ids.dorji, id), DesignationErrorCode.SELF_APPROVAL);
+      await platform.requestInformation(ids.pema, id, 'Which section?');
+      await platform.respondToInformationRequest(ids.dorji, id, 'Section 4.');
+      expect(await platform.approve(ids.pema, id)).toMatchObject({ approvedBy: ids.pema, infoResponse: 'Section 4.' });
+    });
+
+    it('decides nothing about a Kind N designation, which is decided on its invitation', async () => {
+      const id = await kindN();
+      for (const call of [
+        (): Promise<unknown> => platform.approve(ids.pema, id),
+        (): Promise<unknown> => platform.refuse(ids.pema, id, 'No'),
+        (): Promise<unknown> => platform.withdraw(ids.pema, id, 'No'),
+        (): Promise<unknown> => platform.requestInformation(ids.pema, id, 'Why?'),
+        (): Promise<unknown> => platform.respondToInformationRequest(ids.dorji, id, 'Because')
+      ]) {
+        await refused(call(), DesignationErrorCode.WRONG_STATE);
+      }
+      expect((await service.get(id)).status).toBe('PENDING');
+    });
+
+    it('lets Platform Admins read and list both kinds, and nobody else', async () => {
+      const kindE = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await kindN();
+
+      expect((await platform.read(ids.pema, kindE.id)).officialEmail).toBe('official@agency.bt');
+      expect((await platform.list(ids.pema, {})).total).toBe(2);
+      expect(await platform.list(ids.pema, { kind: DesignationKind.EXISTING_ORGANISATION })).toMatchObject({
+        total: 1,
+        items: [{ id: kindE.id }]
+      });
+      await refused(platform.read(ids.outsider, kindE.id), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(platform.list(ids.officer, {}), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(platform.read(ids.pema, randomUUID()), DesignationErrorCode.NOT_FOUND);
     });
   });
 

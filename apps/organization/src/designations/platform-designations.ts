@@ -1,0 +1,112 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { DesignationsService } from './designations.service';
+import {
+  DESIGNATION_STORE,
+  Designation,
+  DesignationError,
+  DesignationErrorCode,
+  DesignationFilter,
+  DesignationKind,
+  DesignationScopeItem,
+  DesignationStore,
+  DesignationWithdrawReason
+} from './designations.types';
+
+/** A Kind E proposal as a Platform Admin makes it (FLOW-ORG-02 A1, D24). */
+export interface KindEProposal {
+  orgId: string;
+  officialEmail: string;
+  legalBasis: string;
+  scope: DesignationScopeItem[];
+}
+
+/**
+ * What the Platform Admins' endpoints may do with the register (FLOW-ORG-02 A1, A3, E12).
+ *
+ * Every decision is Kind E's: a Kind N designation is proposed, approved, asked about and ended on its Kind O
+ * invitation, which calls the register itself, so these calls refuse one. Reading is for Platform Admins, who see
+ * both kinds. Who may do each thing is still the register's to decide (S2): this layer only narrows what is offered.
+ */
+@Injectable()
+export class PlatformDesignations {
+  constructor(
+    private readonly designations: DesignationsService,
+    @Inject(DESIGNATION_STORE) private readonly store: DesignationStore
+  ) {}
+
+  propose(userId: string, proposal: KindEProposal): Promise<Designation> {
+    return this.designations.propose({
+      kind: DesignationKind.EXISTING_ORGANISATION,
+      proposedBy: userId,
+      orgId: proposal?.orgId,
+      officialEmail: proposal?.officialEmail,
+      legalBasis: proposal?.legalBasis,
+      scope: proposal?.scope
+    });
+  }
+
+  async approve(userId: string, id: string): Promise<Designation> {
+    await this.requireKindE(id);
+    return this.designations.approve(id, userId);
+  }
+
+  /** E12: the second Platform Admin refuses, with a reason. */
+  async refuse(userId: string, id: string, reason: string): Promise<Designation> {
+    await this.requireKindE(id);
+    return this.designations.withdraw(id, {
+      withdrawReason: DesignationWithdrawReason.REFUSED,
+      withdrawnBy: userId,
+      reason
+    });
+  }
+
+  requestInformation(userId: string, id: string, question: string): Promise<Designation> {
+    return this.designations.requestInformation(id, userId, question);
+  }
+
+  async respondToInformationRequest(userId: string, id: string, answer: string): Promise<Designation> {
+    await this.requireKindE(id);
+    return this.designations.respondToInformationRequest(id, userId, answer);
+  }
+
+  /** A3: a Platform Admin withdraws a designation that has not activated, with a reason. */
+  async withdraw(userId: string, id: string, reason: string): Promise<Designation> {
+    await this.requireKindE(id);
+    return this.designations.withdraw(id, {
+      withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+      withdrawnBy: userId,
+      reason
+    });
+  }
+
+  async list(
+    userId: string,
+    filter: DesignationFilter
+  ): Promise<{ items: Designation[]; total: number; page: number; pageSize: number }> {
+    await this.requirePlatformAdmin(userId);
+    const { status, kind, orgId, page, pageSize } = filter ?? {};
+    return this.designations.list({ status, kind, orgId, page, pageSize });
+  }
+
+  async read(userId: string, id: string): Promise<Designation> {
+    await this.requirePlatformAdmin(userId);
+    return this.designations.get(id);
+  }
+
+  private async requireKindE(id: string): Promise<void> {
+    const found = await this.designations.get(id);
+    if (DesignationKind.EXISTING_ORGANISATION !== found.kind) {
+      throw new DesignationError(
+        DesignationErrorCode.WRONG_STATE,
+        'The designation of a new organisation is decided on its invitation.'
+      );
+    }
+  }
+
+  private async requirePlatformAdmin(userId: string): Promise<void> {
+    const admin = await this.store.adminStatus(userId);
+    if (!admin.exists || !admin.isPlatformAdmin) {
+      throw new DesignationError(DesignationErrorCode.NOT_A_PLATFORM_ADMIN, 'Only a Platform Admin can do this.');
+    }
+  }
+}

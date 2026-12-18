@@ -537,6 +537,10 @@ export class DesignationsService {
       if (found.createdBy === by) {
         throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must refuse this.');
       }
+      if (found.approvedBy) {
+        // E12 is the decision at A1; once approved, ending it is a withdrawal (A3).
+        throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved; withdraw it instead.');
+      }
     } else if (DesignationWithdrawReason.DECLINED === withdrawReason) {
       // A2: the authority's OWNER declines.
       if (!found.orgId || !(await store.isOwner(by, found.orgId))) {

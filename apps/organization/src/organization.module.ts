@@ -48,6 +48,8 @@ import { DesignationsService } from './designations/designations.service';
 import { PrismaDesignationStore } from './designations/designations.repository';
 import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
 import { DESIGNATION_STORE } from './designations/designations.types';
+import { DesignationsController } from './designations/designations.controller';
+import { PlatformDesignations } from './designations/platform-designations';
 @Module({
   imports: [
     ClientsModule.register([
@@ -70,7 +72,7 @@ import { DESIGNATION_STORE } from './designations/designations.types';
     CacheModule.register(),
     ScheduleModule.forRoot()
   ],
-  controllers: [OrganizationController, OrganisationInvitationsController],
+  controllers: [OrganizationController, OrganisationInvitationsController, DesignationsController],
   providers: [
     OrganizationService,
     OrganizationRepository,
@@ -107,7 +109,9 @@ import { DESIGNATION_STORE } from './designations/designations.types';
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
       inject: [PrismaService]
     },
-    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations }
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
+    // The Platform Admins' Kind E endpoints (FLOW-ORG-02 A1, A3, E12)
+    PlatformDesignations
   ],
   exports: [OrganizationRepository]
 })
