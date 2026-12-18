@@ -1,5 +1,11 @@
 import Redis from 'ioredis';
-import { clusterOptions, createRedisClient, readRedisSettings, redisConnectionOptions } from './redis-connection';
+import {
+  clusterOptions,
+  createRedisClient,
+  readRedisSettings,
+  reconnectOnReadOnly,
+  redisConnectionOptions
+} from './redis-connection';
 
 jest.mock('ioredis', () => {
   const RedisMock = jest.fn();
@@ -69,16 +75,24 @@ describe('readRedisSettings', () => {
 describe('redisConnectionOptions', () => {
   it('with the new settings unset, is the plain host, port and password connection used today', () => {
     const settings = readRedisSettings({ REDIS_HOST: 'redis.local', REDIS_PORT: '6379', REDIS_PASSWORD: 'pw' });
-    expect(redisConnectionOptions(settings)).toEqual({ host: 'redis.local', port: 6379, password: 'pw' });
+    expect(redisConnectionOptions(settings)).toEqual({
+      host: 'redis.local',
+      port: 6379,
+      password: 'pw',
+      reconnectOnError: reconnectOnReadOnly
+    });
   });
 
   it('adds no keys for settings that are unset', () => {
     const options = redisConnectionOptions(readRedisSettings({ REDIS_HOST: 'redis.local' }));
-    expect(Object.keys(options).sort()).toEqual(['host', 'port']);
+    expect(Object.keys(options).sort()).toEqual(['host', 'port', 'reconnectOnError']);
   });
 
   it('leaves the host out when REDIS_HOST is unset, so ioredis uses localhost as today', () => {
-    expect(redisConnectionOptions(readRedisSettings({}))).toEqual({ port: 6379 });
+    expect(redisConnectionOptions(readRedisSettings({}))).toEqual({
+      port: 6379,
+      reconnectOnError: reconnectOnReadOnly
+    });
   });
 
   it('adds the username and TLS when set', () => {
@@ -93,13 +107,35 @@ describe('redisConnectionOptions', () => {
       port: 6379,
       username: 'verification',
       password: 'pw',
-      tls: {}
+      tls: {},
+      reconnectOnError: reconnectOnReadOnly
     });
   });
 
   it('adds the options the caller passes', () => {
     const options = redisConnectionOptions(readRedisSettings({ REDIS_HOST: 'h' }), { keyPrefix: 'x:' });
-    expect(options).toEqual({ host: 'h', port: 6379, keyPrefix: 'x:' });
+    expect(options).toEqual({ host: 'h', port: 6379, keyPrefix: 'x:', reconnectOnError: reconnectOnReadOnly });
+  });
+});
+
+describe('reconnectOnReadOnly', () => {
+  it('reconnects and fails the command on a READONLY reply, as after an ElastiCache failover', () => {
+    expect(reconnectOnReadOnly(new Error('READONLY You cannot write against a read only replica.'))).toBe(1);
+  });
+
+  it('leaves every other error to ioredis', () => {
+    expect(reconnectOnReadOnly(new Error('MOVED 3999 127.0.0.1:6381'))).toBe(false);
+    expect(reconnectOnReadOnly(new Error('ERR unknown command'))).toBe(false);
+    expect(reconnectOnReadOnly(new Error('LOADING Redis is loading the dataset in memory'))).toBe(false);
+    expect(reconnectOnReadOnly(new Error(''))).toBe(false);
+  });
+
+  it('is on every connection, in plain and cluster mode, unless the caller passes its own', () => {
+    const settings = readRedisSettings({ REDIS_HOST: 'h', REDIS_CLUSTER: 'true' });
+    expect(redisConnectionOptions(settings).reconnectOnError).toBe(reconnectOnReadOnly);
+    expect(clusterOptions(settings).redisOptions.reconnectOnError).toBe(reconnectOnReadOnly);
+    const own = (): boolean => false;
+    expect(redisConnectionOptions(settings, { reconnectOnError: own }).reconnectOnError).toBe(own);
   });
 });
 
@@ -114,7 +150,13 @@ describe('clusterOptions', () => {
 
   it('gives every node the credentials and TLS, but not the seed host and port', () => {
     const options = clusterOptions(serverless, { redis: { maxRetriesPerRequest: 1 } });
-    expect(options.redisOptions).toEqual({ username: 'platform', password: 'pw', tls: {}, maxRetriesPerRequest: 1 });
+    expect(options.redisOptions).toEqual({
+      username: 'platform',
+      password: 'pw',
+      tls: {},
+      maxRetriesPerRequest: 1,
+      reconnectOnError: reconnectOnReadOnly
+    });
   });
 
   it('with TLS, passes hostnames through unresolved so the certificate check works', () => {
@@ -140,12 +182,18 @@ describe('createRedisClient', () => {
     const settings = readRedisSettings({ REDIS_HOST: 'redis.local', REDIS_PORT: '6379', REDIS_PASSWORD: 'pw' });
     createRedisClient({ redis: verificationExtras }, settings);
     expect(ClusterMock).not.toHaveBeenCalled();
-    expect(RedisMock).toHaveBeenCalledWith({ host: 'redis.local', port: 6379, password: 'pw', ...verificationExtras });
+    expect(RedisMock).toHaveBeenCalledWith({
+      host: 'redis.local',
+      port: 6379,
+      password: 'pw',
+      reconnectOnError: reconnectOnReadOnly,
+      ...verificationExtras
+    });
   });
 
   it('ignores cluster-only options in plain mode', () => {
     createRedisClient({ cluster: { scaleReads: 'slave' } }, readRedisSettings({ REDIS_HOST: 'h' }));
-    expect(RedisMock).toHaveBeenCalledWith({ host: 'h', port: 6379 });
+    expect(RedisMock).toHaveBeenCalledWith({ host: 'h', port: 6379, reconnectOnError: reconnectOnReadOnly });
   });
 
   it('opens a cluster client seeded with the configured endpoint when REDIS_CLUSTER is true', () => {
@@ -153,7 +201,7 @@ describe('createRedisClient', () => {
     createRedisClient({ redis: verificationExtras }, settings);
     expect(RedisMock).not.toHaveBeenCalled();
     expect(ClusterMock).toHaveBeenCalledWith([{ host: 'cfg.cache', port: 6379 }], {
-      redisOptions: verificationExtras
+      redisOptions: { reconnectOnError: reconnectOnReadOnly, ...verificationExtras }
     });
   });
 
@@ -174,7 +222,7 @@ describe('createRedisClient', () => {
       delete process.env.REDIS_USERNAME;
       delete process.env.REDIS_PASSWORD;
       createRedisClient();
-      expect(RedisMock).toHaveBeenCalledWith({ host: 'from-env', port: 6390 });
+      expect(RedisMock).toHaveBeenCalledWith({ host: 'from-env', port: 6390, reconnectOnError: reconnectOnReadOnly });
     } finally {
       process.env = saved;
     }
