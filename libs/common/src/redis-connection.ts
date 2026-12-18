@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import Redis, { Cluster, ClusterOptions, RedisOptions } from 'ioredis';
 
 /**
@@ -81,17 +82,42 @@ export function readRedisSettings(env: Env = process.env): RedisSettings {
   };
 }
 
+const readOnlyLogger = new Logger('RedisConnection');
+const READONLY_LOG_INTERVAL_MS = 10_000;
+let lastReadOnlyLog = 0;
+
+/**
+ * reconnectOnError for every connection: a READONLY reply means this connection reached a node that no longer takes
+ * writes, as happens when ElastiCache fails over. ioredis does nothing about it by default, so the connection keeps
+ * failing every write for as long as it stays open (PROD, 2026-12-17: 23 hours, until a restart). Returning 1 closes
+ * the connection and fails this command with the READONLY error, so callers get an error at once instead of waiting
+ * out the failover; the next command goes over a new connection. A plain client reconnects itself; in cluster mode
+ * ioredis drops the node and opens a new connection to the endpoint. A READONLY reply on the new connection repeats
+ * this until a connection reaches the primary.
+ */
+export function reconnectOnReadOnly(error: Error): 1 | false {
+  if (!error?.message?.startsWith('READONLY')) {
+    return false;
+  }
+  const now = Date.now();
+  if (now - lastReadOnlyLog >= READONLY_LOG_INTERVAL_MS) {
+    lastReadOnlyLog = now;
+    readOnlyLogger.warn(`Redis READONLY reply, reconnecting to reach the primary: ${error.message}`);
+  }
+  return 1;
+}
+
 /**
  * Options for one Redis connection: host, port, credentials and TLS. On their own they suit libraries that open
  * their own connections from options (Bull, cache stores) in plain mode; in cluster mode the same options, minus host
  * and port, go to every node (see clusterOptions). Unset settings add nothing; with no REDIS_HOST, ioredis connects
- * to localhost, as today.
+ * to localhost, as today. Every connection reconnects on a READONLY reply (see reconnectOnReadOnly).
  */
 export function redisConnectionOptions(
   settings: RedisSettings = readRedisSettings(),
   extra: RedisOptions = {}
 ): RedisOptions {
-  const options: RedisOptions = { port: settings.port };
+  const options: RedisOptions = { port: settings.port, reconnectOnError: reconnectOnReadOnly };
   if (settings.host) {
     options.host = settings.host;
   }
