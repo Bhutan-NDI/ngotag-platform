@@ -10,6 +10,8 @@ import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
+import { RegisterInvitationDesignations } from '../invitation-designations.adapter';
+import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
   DesignationError,
   DesignationErrorCode,
@@ -517,6 +519,83 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(id).not.toBe('');
       expect(await prisma.foundational_designations.count()).toBe(0);
       expect(await auditOf(id)).toEqual([]);
+    });
+  });
+
+  describe('as the invitation flow calls it', () => {
+    let adapter: RegisterInvitationDesignations;
+    beforeAll(() => {
+      adapter = new RegisterInvitationDesignations(service);
+    });
+
+    /** What an invitation change hands the adapter: a store that exposes its transaction. */
+    const inInvitation = async <T>(work: (store: never) => Promise<T>): Promise<T> =>
+      prisma.$transaction(async (tx) => work({ transactionClient: () => tx } as never));
+
+    const kindN = (): Promise<string> =>
+      inInvitation((store) => adapter.propose(store, { proposedBy: ids.dorji, legalBasis: 'Act', scope: SCOPE }));
+
+    it('proposes a Kind N designation with no organisation, and describes it', async () => {
+      const id = await kindN();
+      expect(await service.get(id)).toMatchObject({
+        kind: 'NEW_ORGANISATION',
+        orgId: null,
+        holderType: 'ORGANISATION'
+      });
+      const [inTx, outside] = await Promise.all([
+        inInvitation((store) => adapter.describe(store, [id, randomUUID()])),
+        adapter.describe(null, [id])
+      ]);
+      expect(inTx.size).toBe(1);
+      expect(outside.get(id)).toMatchObject({ id, status: 'PENDING', legalBasis: 'Act' });
+      expect(outside.get(id)?.scope).toHaveLength(2);
+    });
+
+    it('records approval then acceptance, and reports false once the designation has moved on', async () => {
+      const id = await kindN();
+      expect(await inInvitation((store) => adapter.recordApproval(store, id, ids.pema))).toBe(true);
+      expect(await inInvitation((store) => adapter.recordApproval(store, id, ids.pema))).toBe(false);
+      expect(await inInvitation((store) => adapter.recordAcceptance(store, id, ids.officer))).toBe(true);
+      expect(await inInvitation((store) => adapter.recordAcceptance(store, id, ids.officer))).toBe(false);
+      expect(await service.get(id)).toMatchObject({ approvedBy: ids.pema, acceptedBy: ids.officer, orgId: null });
+
+      const gone = await kindN();
+      await service.withdraw(gone, {
+        withdrawReason: DesignationWithdrawReason.INVITATION_REVOKED,
+        withdrawnBy: ids.dorji
+      });
+      expect(await inInvitation((store) => adapter.recordApproval(store, gone, ids.pema))).toBe(false);
+    });
+
+    it('refuses an acceptance before approval or by an unanchored account', async () => {
+      const id = await kindN();
+      await refused(service.acceptByInvitation(id, ids.officer), DesignationErrorCode.NOT_APPROVED);
+      await service.approve(id, ids.pema);
+      await refused(service.acceptByInvitation(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      const { id: kindE } = await propose();
+      await service.approve(kindE, ids.pema);
+      await refused(service.acceptByInvitation(kindE, ids.officer), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('withdraws with the invitation’s own reason and actor, and leaves a withdrawn one alone', async () => {
+      const id = await kindN();
+      const withdrawal = {
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        reason: null,
+        withdrawnBy: null,
+        changedBy: ids.pema,
+        at: new Date()
+      };
+      await inInvitation((store) => adapter.withdraw(store, id, withdrawal));
+      await inInvitation((store) => adapter.withdraw(store, id, withdrawal));
+      expect(await service.get(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'INVITATION_EXPIRED',
+        withdrawnBy: null
+      });
+      const [row] = await prisma.$queryRaw<{ lastChangedBy: string }[]>`
+        SELECT "lastChangedBy"::text AS "lastChangedBy" FROM "foundational_designations" WHERE "id" = ${id}::uuid`;
+      expect(row.lastChangedBy).toBe(ids.pema);
     });
   });
 
