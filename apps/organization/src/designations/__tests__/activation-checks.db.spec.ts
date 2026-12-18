@@ -146,8 +146,22 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     await prisma?.$disconnect();
   });
 
-  it('passes for an accepted designation, an organisation with a did:ethr agent, the principal granted and the entitlements', async () => {
-    const id = await accepted(ids.authority);
+  const acceptedKindN = async (orgId: string): Promise<string> => {
+    const { id } = await service.propose({
+      kind: DesignationKind.NEW_ORGANISATION,
+      proposedBy: ids.dorji,
+      legalBasis: 'Companies Act of Bhutan 2016, section 4',
+      scope: SCOPE,
+      orgId: null
+    });
+    await service.approve(id, ids.pema);
+    await service.linkOrganisation(id, orgId, ids.officer);
+    await service.accept(id, ids.officer);
+    return id;
+  };
+
+  it('passes for an accepted Kind N designation, an organisation with a did:ethr agent, the principal granted and the entitlements', async () => {
+    const id = await acceptedKindN(ids.authority);
 
     const report = await evaluate(id);
 
@@ -160,6 +174,31 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       ledgerId: ids.ethr
     });
     expect(resultOf(report, 'P2')?.observed).toEqual({ principal: 'GRANTED' });
+  });
+
+  it('cannot pass for Kind E until P8 is checked, though P1 to P6 pass', async () => {
+    const report = await evaluate(await accepted(ids.authority));
+
+    expect(report.results.map((r) => [r.check, r.status])).toEqual([
+      ['P1', 'PASSED'],
+      ['P2', 'PASSED'],
+      ['P3', 'PASSED'],
+      ['P4', 'PASSED'],
+      ['P5', 'PASSED'],
+      ['P6', 'PASSED'],
+      ['P8', 'NOT_CHECKED']
+    ]);
+    expect(report.passed).toBe(false);
+  });
+
+  it('reads the designation from the register once', async () => {
+    const id = await accepted(ids.authority);
+    const get = jest.spyOn(service, 'get');
+
+    await evaluate(id);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockRestore();
   });
 
   it('changes nothing: the agent, DIDs, roles, invitations and designations are as they were', async () => {

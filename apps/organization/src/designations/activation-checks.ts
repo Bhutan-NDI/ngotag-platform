@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Ledgers } from '@credebl/enum/enum';
+import { AgentSpinUpStatus, Ledgers } from '@credebl/enum/enum';
 import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { DesignationsService } from './designations.service';
 import {
   Designation,
   DesignationError,
   DesignationErrorCode,
+  DesignationKind,
   DesignationStatus,
   Incumbent,
   NDI_SERVICE_PRINCIPAL,
@@ -15,8 +16,6 @@ import {
 export const ACTIVATION_READINGS = 'ACTIVATION_READINGS';
 export const ENTITLEMENT_READER = 'ENTITLEMENT_READER';
 
-/** An agent whose wallet exists has reached this spin-up status (a DID makes it 2). */
-const WALLET_CREATED = 1;
 const DID_METHOD = 'ethr';
 const REQUIRED_ENTITLEMENTS = ['schemaCreate', 'issuance', 'verification'];
 
@@ -38,7 +37,7 @@ export interface EntitlementReader {
   features(orgId: string): Promise<Record<string, boolean>>;
 }
 
-export type ActivationCheckId = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6';
+export type ActivationCheckId = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P8';
 export type ActivationFailureCode = 'E1' | 'E2' | 'E3' | 'E4' | 'E5';
 export type ActivationCheckStatus = 'PASSED' | 'FAILED' | 'NOT_CHECKED';
 
@@ -115,13 +114,20 @@ export class ActivationChecks {
     const p1 = designation.approvedBy
       ? passed('P1', 'Two administrators approved it.')
       : failed('P1', undefined, 'This designation has not been approved yet.');
-    const p2 = await this.accepted(designation, organisation);
-    const agent = orgId ? await this.readings.agentOf(orgId) : null;
+    const [p2, agent, p5, p6] = await Promise.all([
+      this.accepted(designation, organisation),
+      orgId ? this.readings.agentOf(orgId) : null,
+      this.entitled(orgId, organisation),
+      this.noIncumbent(designation)
+    ]);
     const p3 = this.agent(orgId, agent, organisation);
     const p4 = this.did(agent, 'PASSED' === p3.status);
-    const p5 = await this.entitled(orgId, organisation);
-    const p6 = await this.noIncumbent(designationId);
     const results = [p1, p2, p3, p4, p5, p6];
+    if (DesignationKind.EXISTING_ORGANISATION === designation.kind) {
+      results.push(
+        notChecked('P8', "Who holds OWNER in the organisation is not checked yet: the ownership handover isn't built.")
+      );
+    }
 
     const observation =
       orgId && agent?.orgDid && agent.ledgerId && 'PASSED' === p3.status && 'PASSED' === p4.status
@@ -163,7 +169,7 @@ export class ActivationChecks {
     if (!orgId) {
       return notChecked('P3', 'No organisation is linked to this designation yet.');
     }
-    if (!agent || null === agent.agentSpinUpStatus || WALLET_CREATED > agent.agentSpinUpStatus) {
+    if (!agent || null === agent.agentSpinUpStatus || AgentSpinUpStatus.WALLET_CREATED > agent.agentSpinUpStatus) {
       return failed(
         'P3',
         'E2',
@@ -222,8 +228,8 @@ export class ActivationChecks {
   }
 
   /** P6 (E5): no other designation is ACTIVE for an entity type in scope. */
-  private async noIncumbent(designationId: string): Promise<ActivationCheckResult> {
-    const incumbent: Incumbent | null = await this.designations.findIncumbent(designationId);
+  private async noIncumbent(designation: Designation): Promise<ActivationCheckResult> {
+    const incumbent: Incumbent | null = await this.designations.findIncumbent(designation);
     return incumbent
       ? failed(
           'P6',

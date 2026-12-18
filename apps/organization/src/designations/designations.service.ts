@@ -444,8 +444,8 @@ export class DesignationsService {
   }
 
   /** E5, read-only: the authority that already holds an entity type in scope, if any. */
-  async findIncumbent(id: string): Promise<Incumbent | null> {
-    return this.incumbent(this.store, await this.get(id));
+  async findIncumbent(designation: Designation): Promise<Incumbent | null> {
+    return this.incumbent(this.store, designation);
   }
 
   /** An activation attempt its checks refused (E1–E5), for the audit chain. */

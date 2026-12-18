@@ -21,6 +21,7 @@ const designation = (extra: Partial<Designation> = {}): Designation =>
   ({
     id: ID,
     status: 'PENDING',
+    kind: 'NEW_ORGANISATION',
     orgId: ORG,
     approvedBy: 'user-approver',
     acceptedBy: 'user-officer',
@@ -289,6 +290,45 @@ describe('ActivationChecks', () => {
     expect(p6?.message).toContain('Rival Registry is already the foundational issuer for PRIVATE_LIMITED_COMPANY');
   });
 
+  describe('P8 — who holds OWNER (Kind E)', () => {
+    it('is not checked for Kind E yet, so the report cannot pass, though everything else does', async () => {
+      const report = await build({
+        designation: designation({ kind: 'EXISTING_ORGANISATION' as never })
+      }).checks.evaluate(ID);
+
+      expect(result(report, 'P8')).toMatchObject({ status: 'NOT_CHECKED' });
+      expect(report.results.filter((r) => 'P8' !== r.check).every((r) => 'PASSED' === r.status)).toBe(true);
+      expect(report.passed).toBe(false);
+      expect(report.observation).not.toBeNull();
+    });
+
+    it('is not part of a Kind N report, which passes', async () => {
+      const report = await build().checks.evaluate(ID);
+
+      expect(report.results.map((r) => r.check)).toEqual(['P1', 'P2', 'P3', 'P4', 'P5', 'P6']);
+      expect(report.passed).toBe(true);
+    });
+  });
+
+  it('loads the designation once and starts the independent reads together', async () => {
+    let release!: (features: Record<string, boolean>) => void;
+    const pending = new Promise<Record<string, boolean>>((resolve) => (release = resolve));
+    const { checks, designations, readings, entitlements } = build();
+    entitlements.features.mockReturnValue(pending);
+
+    const report = checks.evaluate(ID);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(entitlements.features).toHaveBeenCalled();
+    expect(readings.agentOf).toHaveBeenCalled();
+    expect(designations.ndiAccessGranted).toHaveBeenCalled();
+    expect(designations.findIncumbent).toHaveBeenCalled();
+    release({ schemaCreate: true, issuance: true, verification: true });
+    await report;
+    expect(designations.get).toHaveBeenCalledTimes(1);
+    expect(designations.findIncumbent).toHaveBeenCalledWith(expect.objectContaining({ id: ID }));
+  });
+
   it('writes nothing: it only calls the read methods', async () => {
     const { checks, designations, readings } = build();
 
@@ -336,6 +376,31 @@ describe('MarketplaceEntitlementReader', () => {
       await expect(reader(answer).reader.features(ORG)).rejects.toThrow('without entitlements');
     }
   );
+
+  describe('when the marketplace does not answer', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('gives up after 10 s, so P5 can report it unreadable', async () => {
+      const { natsClient, reader: subject } = reader(null);
+      natsClient.send.mockReturnValue(new Promise(() => undefined));
+
+      const call = expect(subject.features(ORG)).rejects.toThrow('did not answer in time');
+      await jest.advanceTimersByTimeAsync(9_999);
+      expect(jest.getTimerCount()).toBe(1);
+      await jest.advanceTimersByTimeAsync(1);
+
+      await call;
+    });
+
+    it('leaves no timer behind once it has an answer', async () => {
+      const { reader: subject } = reader({ features: { schemaCreate: true } });
+
+      await subject.features(ORG);
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
 
   it('lets a failed call through, so P5 reports it unreadable', async () => {
     await expect(reader(null, new Error('no responders')).reader.features(ORG)).rejects.toThrow('no responders');
