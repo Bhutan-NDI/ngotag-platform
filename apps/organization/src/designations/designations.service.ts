@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AuditTransaction, redactLinks } from '@credebl/audit-chain';
+import { AuditDetail, AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
   IDENTITY_CONFIRMATION_CHECK,
   IdentityConfirmationCheck
 } from '../organisation-invitations/organisation-invitations.types';
 import {
   AcceptedDesignation,
+  ActivationFailure,
   ActivationInput,
   DEFAULT_PAGE_SIZE,
   DESIGNATION_STORE,
@@ -19,6 +20,7 @@ import {
   DesignationStatus,
   DesignationStore,
   DesignationWithdrawReason,
+  Incumbent,
   MAX_CREDENTIAL_TYPES,
   MAX_LEGAL_BASIS,
   MAX_PAGE_SIZE,
@@ -439,6 +441,31 @@ export class DesignationsService {
       });
       return this.reload(store, id);
     });
+  }
+
+  /** E5, read-only: the authority that already holds an entity type in scope, if any. */
+  async findIncumbent(designation: Designation): Promise<Incumbent | null> {
+    return this.incumbent(this.store, designation);
+  }
+
+  /** An activation attempt its checks refused (E1–E5), for the audit chain. */
+  async recordActivationRefusal(
+    id: string,
+    requestedBy: string,
+    failed: ActivationFailure[],
+    join: Joined = {}
+  ): Promise<void> {
+    const detail = JSON.parse(JSON.stringify({ failed })) as AuditDetail;
+    await this.run(join, (store) =>
+      store.appendAudit({
+        actorType: 'USER',
+        actorId: requestedBy,
+        action: 'DESIGNATION_ACTIVATION_REFUSED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail
+      })
+    );
   }
 
   async get(id: string): Promise<Designation> {
