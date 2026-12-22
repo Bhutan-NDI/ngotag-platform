@@ -207,7 +207,7 @@ describe('HttpPrincipalGateway', () => {
   it.each([
     ['a wrong password', 401, 'Invalid credentials'],
     ['a reached session limit', 400, 'Session limit reached'],
-    ['Keycloak refusing connections', 500, 'connect ECONNREFUSED keycloak']
+    ['the gateway failing', 500, 'Internal server error']
   ])("carries the gateway's words when sign-in fails with %s", async (_name, status, message) => {
     const { http } = fake({ '/auth/signin': [{ status, data: { message } }] });
     const error = await new HttpPrincipalGateway(SETTINGS, http).acceptInvitation(ORG, INVITATION).catch((e) => e);
