@@ -1,6 +1,7 @@
 import { Controller, Logger, Body } from '@nestjs/common';
 import { MessagePattern } from '@nestjs/microservices';
 import { OrganizationService } from './organization.service';
+import { InvitedRegistrationService } from './designations/invited-registration.service';
 import { CreateOrganizationDto } from '../dtos/create-organization.dto';
 import { BulkSendInvitationDto } from '../dtos/send-invitation.dto';
 import { UpdateInvitationDto } from '../dtos/update-invitation.dt';
@@ -30,7 +31,10 @@ import { ClientTokenDto } from '../dtos/client-token.dto';
 
 @Controller()
 export class OrganizationController {
-  constructor(private readonly organizationService: OrganizationService) {}
+  constructor(
+    private readonly organizationService: OrganizationService,
+    private readonly invitedRegistrations: InvitedRegistrationService
+  ) {}
   private readonly logger = new Logger('OrganizationController');
 
   /**
@@ -43,7 +47,10 @@ export class OrganizationController {
   async createOrganization(
     @Body() payload: { createOrgDto: CreateOrganizationDto; userId: string; keycloakUserId: string }
   ): Promise<organisation> {
-    return this.organizationService.createOrganization(payload.createOrgDto, payload.userId, payload.keycloakUserId);
+    const { createOrgDto, userId, keycloakUserId } = payload;
+    return createOrgDto.invitationId
+      ? this.invitedRegistrations.register(createOrgDto, userId, keycloakUserId)
+      : this.organizationService.createOrganization(createOrgDto, userId, keycloakUserId);
   }
 
   /**
