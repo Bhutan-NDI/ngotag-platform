@@ -1013,6 +1013,10 @@ export class OrganizationRepository {
     return this.prisma.organisation_invitations.count({ where: { registeredOrgId: orgId } });
   }
 
+  async hasActiveDesignation(orgId: string): Promise<boolean> {
+    return 0 < (await this.prisma.foundational_designations.count({ where: { orgId, status: 'ACTIVE' } }));
+  }
+
   /** Designations naming this organisation, in any state: the register keeps them for good (orgId is RESTRICT). */
   async countDesignationsNamingOrg(orgId: string): Promise<number> {
     return this.prisma.foundational_designations.count({ where: { orgId } });

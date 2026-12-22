@@ -669,4 +669,34 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(0);
     });
   });
+
+  describe('whether an organisation has an active designation', () => {
+    const organisations = (): OrganizationRepository =>
+      new OrganizationRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never, {} as never);
+
+    it('is false while the designation is pending or withdrawn, and true once it is active', async () => {
+      const { id } = await propose();
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Superseded'
+      });
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(true);
+    });
+
+    it('is false for an organisation another authority’s active designation does not name', async () => {
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      const other = randomUUID();
+      await prisma.organisation.create({
+        data: { id: other, name: `Agency ${other.slice(0, 8)}`, createdBy: ids.officer, lastChangedBy: ids.officer }
+      });
+
+      expect(await organisations().hasActiveDesignation(other)).toBe(false);
+    });
+  });
 });

@@ -27,7 +27,7 @@ import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { CreateOrganizationDto } from '../dtos/create-organization.dto';
 import { BulkSendInvitationDto } from '../dtos/send-invitation.dto';
 import { UpdateInvitationDto } from '../dtos/update-invitation.dt';
-import { Invitation, Ledgers, PrismaTables, SessionType, TokenType, transition } from '@credebl/enum/enum';
+import { DidMethod, Invitation, Ledgers, PrismaTables, SessionType, TokenType, transition } from '@credebl/enum/enum';
 import {
   IGetOrgById,
   IGetOrganization,
@@ -242,6 +242,9 @@ export class OrganizationService {
     try {
       await this.ensureOrganizationExists(orgId);
       await this.ensureNotExistingPrimaryDid(orgId, did);
+      if (DidMethod.ETHEREUM !== did.split(':')[1] && (await this.organizationRepository.hasActiveDesignation(orgId))) {
+        throw new BadRequestException(ResponseMessages.organisation.error.designatedPrimaryDidMethod);
+      }
 
       //check user DID exist in the organization's did list
       await this.ensureDidBelongsToOrg(orgId, did);
