@@ -1,4 +1,5 @@
 import { escapeHtml } from '@credebl/common/common.utils';
+import { inviteeEmailFragment } from '@credebl/common/invitation-links';
 
 export class OrganizationInviteTemplate {
   public sendInviteEmailTemplate(
@@ -11,7 +12,10 @@ export class OrganizationInviteTemplate {
   ): string {
     let validUrl: string;
     if (isUserExist) {
-      validUrl = `${process.env.FRONT_END_URL}/sign-in?redirectTo=${encodeURIComponent('/invitations')}`;
+      // Studio fills the address in on the sign-in page; see inviteeEmailFragment.
+      validUrl = `${process.env.FRONT_END_URL}/sign-in?redirectTo=${encodeURIComponent('/invitations')}${inviteeEmailFragment(
+        email
+      )}`;
     } else if (invitationId) {
       validUrl = `${process.env.FRONT_END_URL}/sign-up?invitationId=${encodeURIComponent(invitationId)}&email=${encodeURIComponent(email)}`;
     } else {
