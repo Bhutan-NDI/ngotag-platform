@@ -17,6 +17,7 @@ import { RegisterInvitationDesignations } from '../invitation-designations.adapt
 import { PlatformDesignations } from '../platform-designations';
 import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
+  Designation,
   DesignationError,
   DesignationErrorCode,
   DesignationKind,
@@ -41,11 +42,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   // A1a: the handover email, recorded instead of sent; emailWorks decides what it answers.
   let emailWorks = true;
   const handoverEmails: string[] = [];
+  // E12: the refusal emails, recorded the same way.
+  const refusalEmails: Designation[] = [];
   const notifier: HandoverNotifier = {
     handoverSent: async (designation) => {
       handoverEmails.push(designation.id);
       return emailWorks;
-    }
+    },
+    refused: async (designation) => {
+      refusalEmails.push(designation);
+      return emailWorks;
+    },
+    handoverDeclined: async () => emailWorks
   };
   const ids = {
     root: randomUUID(),
@@ -432,21 +440,37 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
 
     it('E12: the second Platform Admin refuses with a reason; the proposer cannot, nor anyone once approved', async () => {
+      refusalEmails.length = 0;
       const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
       await refused(platform.refuse(ids.dorji, id, 'Mine'), DesignationErrorCode.SELF_APPROVAL);
       await refused(platform.refuse(ids.pema, id, ' '), DesignationErrorCode.REASON_REQUIRED);
+      expect(refusalEmails).toEqual([]);
 
-      expect(await platform.refuse(ids.pema, id, 'No legal basis for marriages')).toMatchObject({
+      const refusal = await platform.refuse(ids.pema, id, 'No legal basis for marriages');
+      expect(refusal).toMatchObject({
         status: 'WITHDRAWN',
         withdrawReason: 'REFUSED',
         withdrawnBy: ids.pema,
         reason: 'No legal basis for marriages'
       });
+      expect(refusalEmails).toEqual([refusal]);
 
       const approved = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
       await platform.approve(ids.pema, approved.id);
       await refused(platform.refuse(ids.root, approved.id, 'Late'), DesignationErrorCode.ROOT_CANNOT_APPROVE);
       await refused(platform.refuse(ids.pema, approved.id, 'Late'), DesignationErrorCode.WRONG_STATE);
+      expect(refusalEmails).toHaveLength(1);
+    });
+
+    it('E12: a refusal stands when the email to the proposer does not go', async () => {
+      emailWorks = false;
+      try {
+        const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+        expect((await platform.refuse(ids.pema, id, 'No')).status).toBe('WITHDRAWN');
+        expect((await service.get(id)).withdrawReason).toBe('REFUSED');
+      } finally {
+        emailWorks = true;
+      }
     });
 
     it('A3: a Platform Admin withdraws with a reason, before or after approval', async () => {

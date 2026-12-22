@@ -80,14 +80,17 @@ export class PlatformDesignations {
     return { emailSent: await this.notifier.handoverSent(found) };
   }
 
-  /** E12: the second Platform Admin refuses, with a reason. */
+  /** E12: the second Platform Admin refuses, with a reason; the proposer is emailed once it is committed. */
   async refuse(userId: string, id: string, reason: string): Promise<Designation> {
     await this.requireKindE(id);
-    return this.designations.withdraw(id, {
+    const refused = await this.designations.withdraw(id, {
       withdrawReason: DesignationWithdrawReason.REFUSED,
       withdrawnBy: userId,
       reason
     });
+    // The refusal stands without the email: the proposer also sees it on the designation (SCR-DSG-02).
+    await this.notifier.refused(refused);
+    return refused;
   }
 
   requestInformation(userId: string, id: string, question: string): Promise<Designation> {

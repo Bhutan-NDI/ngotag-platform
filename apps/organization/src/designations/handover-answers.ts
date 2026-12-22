@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 // eslint-disable-next-line camelcase
 import type { org_invitations as MemberInvitation } from '@prisma/client';
@@ -12,7 +12,12 @@ import { OrgRoles } from 'libs/org-roles/enums';
 import { INVITATION_ANSWER_TX_TIMEOUT_MS } from '../../repositories/organization.repository';
 import { memberInvitationAuditEntry } from '../member-invitation-audit';
 import { DesignationsService } from './designations.service';
-import { DesignationStatus, DesignationWithdrawReason } from './designations.types';
+import {
+  DesignationStatus,
+  DesignationWithdrawReason,
+  HANDOVER_NOTIFIER,
+  HandoverNotifier
+} from './designations.types';
 
 /** Each account's identity-provider write is tried this many times before it is left to P8 (E16). */
 export const STEP_DOWN_ATTEMPTS = 3;
@@ -71,6 +76,7 @@ export class HandoverAnswers {
     private readonly prisma: PrismaService,
     private readonly designations: DesignationsService,
     private readonly clientRegistration: ClientRegistrationService,
+    @Inject(HANDOVER_NOTIFIER) private readonly notifier: HandoverNotifier,
     private readonly logger: Logger
   ) {}
 
@@ -188,28 +194,39 @@ export class HandoverAnswers {
     return steppedDown;
   }
 
-  /** E14: the official declines; each designation it hands over ends, and the organisation is unchanged. */
+  /**
+   * E14: the official declines; each designation it hands over ends, and the organisation is unchanged. NDI is emailed
+   * once that is committed, and the decline stands without the email.
+   */
   async decline(invitation: MemberInvitation, userId: string): Promise<void> {
-    await this.prisma.$transaction(
+    const ids = await this.prisma.$transaction(
       async (tx) => {
-        const ids = await this.openDesignations(tx, invitation.id);
+        const declined = await this.openDesignations(tx, invitation.id);
         await this.answer(tx, invitation, Invitation.REJECTED, userId);
         // The invitation's record first: see AUDIT_LOCK_ORDER.
         await append(
           tx as unknown as AuditTransaction,
-          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: ids })
+          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: declined })
         );
         const join = { tx: tx as unknown as AuditTransaction };
-        for (const id of ids) {
+        for (const id of declined) {
           await this.designations.withdraw(
             id,
             { withdrawReason: DesignationWithdrawReason.HANDOVER_DECLINED, withdrawnBy: userId },
             join
           );
         }
+        return declined;
       },
       { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
     );
+    try {
+      for (const designation of (await this.designations.describe(ids)).values()) {
+        await this.notifier.handoverDeclined(designation, userId);
+      }
+    } catch (error) {
+      this.logger.warn(`Handover of invitation ${invitation.id} declined, but NDI was not emailed: ${errorName(error)}`);
+    }
   }
 
   /**

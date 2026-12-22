@@ -14,7 +14,13 @@ import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
-import { DesignationKind, DesignationStatus, DesignationWithdrawReason } from '../designations.types';
+import {
+  Designation,
+  DesignationKind,
+  DesignationStatus,
+  DesignationWithdrawReason,
+  HandoverNotifier
+} from '../designations.types';
 import { HandoverAnswers, STEP_DOWN_ATTEMPTS } from '../handover-answers';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
@@ -100,6 +106,9 @@ class FakeKeycloak {
   let designations: DesignationsService;
   let keycloak: FakeKeycloak;
   let answers: HandoverAnswers;
+  /** E14: the emails to NDI, recorded instead of sent. */
+  let declinedEmails: { designation: Designation; declinedBy: string }[];
+  let notifier: jest.Mocked<HandoverNotifier>;
   const logger = { warn: jest.fn(), error: jest.fn(), log: jest.fn(), debug: jest.fn() };
   const ids = {
     root: randomUUID(),
@@ -288,7 +297,22 @@ class FakeKeycloak {
     keycloak.mappings.set(kc(ids.staffOwner), new Set([KC.owner, KC.admin]));
     keycloak.mappings.set(kc(ids.staffAdmin), new Set([KC.admin]));
     keycloak.mappings.set(kc(ids.staffMember), new Set([KC.member]));
-    answers = new HandoverAnswers(prisma as unknown as PrismaService, designations, keycloak as never, logger as never);
+    declinedEmails = [];
+    notifier = {
+      handoverSent: jest.fn<Promise<boolean>, [Designation]>(async () => true),
+      refused: jest.fn<Promise<boolean>, [Designation]>(async () => true),
+      handoverDeclined: jest.fn(async (designation: Designation, declinedBy: string) => {
+        declinedEmails.push({ designation, declinedBy });
+        return true;
+      })
+    };
+    answers = new HandoverAnswers(
+      prisma as unknown as PrismaService,
+      designations,
+      keycloak as never,
+      notifier,
+      logger as never
+    );
     jest.clearAllMocks();
   });
 
@@ -576,6 +600,37 @@ class FakeKeycloak {
         detail: { designationIds: [id] }
       });
       expect((await auditOf(id)).at(-1)?.action).toBe('DESIGNATION_WITHDRAWN');
+    });
+
+    it('emails NDI once the decline is committed, naming who declined', async () => {
+      const { id, invitation } = await handedOver();
+
+      await answers.decline(invitation, ids.official);
+
+      expect(declinedEmails).toHaveLength(1);
+      expect(declinedEmails[0].declinedBy).toBe(ids.official);
+      expect(declinedEmails[0].designation).toMatchObject({
+        id,
+        status: DesignationStatus.WITHDRAWN,
+        withdrawReason: DesignationWithdrawReason.HANDOVER_DECLINED
+      });
+    });
+
+    it('stands when NDI cannot be emailed, and emails nobody when the decline is refused', async () => {
+      const { id, invitation } = await handedOver();
+      notifier.handoverDeclined.mockRejectedValueOnce(new Error('mail down'));
+
+      await answers.decline(invitation, ids.official);
+      expect((await designations.get(id)).status).toBe(DesignationStatus.WITHDRAWN);
+
+      await expect(answers.decline(invitation, ids.official)).rejects.toBeInstanceOf(ConflictException);
+      expect(notifier.handoverDeclined).toHaveBeenCalledTimes(1);
+    });
+
+    it('emails nobody when the official accepts', async () => {
+      const { invitation } = await handedOver();
+      await answers.accept(invitation, official, null);
+      expect(notifier.handoverDeclined).not.toHaveBeenCalled();
     });
 
     it('takes the audit locks in the order an approval does: the organisation’s before the Platform Admin’s', async () => {

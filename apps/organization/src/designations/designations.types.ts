@@ -201,9 +201,14 @@ export const DESIGNATION_STORE = 'DESIGNATION_STORE';
 
 export const HANDOVER_NOTIFIER = 'HANDOVER_NOTIFIER';
 
-/** A1a: tells the official that NDI is handing their organisation over. False, never a throw, when no email went. */
+/** The Kind E emails, each sent once its decision has committed. False, never a throw, when one did not go. */
 export interface HandoverNotifier {
+  /** A1a: tells the official that NDI is handing their organisation over. */
   handoverSent(designation: Designation): Promise<boolean>;
+  /** E12: tells the proposer that the second Platform Admin refused, with the reason as written. */
+  refused(designation: Designation): Promise<boolean>;
+  /** E14: tells NDI, through the two Platform Admins who proposed and approved it, that the official declined. */
+  handoverDeclined(designation: Designation, declinedBy: string): Promise<boolean>;
 }
 
 export const NDI_SERVICE_PRINCIPAL = 'NDI_SERVICE_PRINCIPAL';
