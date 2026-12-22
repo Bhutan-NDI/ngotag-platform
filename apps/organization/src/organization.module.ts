@@ -7,6 +7,7 @@ import { OrgRolesService } from '@credebl/org-roles';
 import { OrganizationController } from './organization.controller';
 import { OrganizationRepository } from '../repositories/organization.repository';
 import { OrganizationService } from './organization.service';
+import { InvitedRegistrationService } from './designations/invited-registration.service';
 import { PrismaService } from '@credebl/prisma-service';
 import { UserActivityRepository } from 'libs/user-activity/repositories';
 import { UserActivityService } from '@credebl/user-activity';
@@ -76,6 +77,7 @@ import { RegisterInvitationDesignations } from './designations/invitation-design
   controllers: [OrganizationController, OrganisationInvitationsController, DesignationsController],
   providers: [
     OrganizationService,
+    InvitedRegistrationService,
     OrganizationRepository,
     PrismaService,
     Logger,

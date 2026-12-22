@@ -1,5 +1,5 @@
 import { ApiExtraModels, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString, IsUrl, MaxLength, MinLength } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsUUID, IsUrl, MaxLength, MinLength } from 'class-validator';
 
 import { Transform } from 'class-transformer';
 import { IsNotSQLInjection, trim } from '@credebl/common/cast.helper';
@@ -53,4 +53,12 @@ export class CreateOrganizationDto extends GeoLocationDto {
   @Transform(({ value }) => trim(value))
   @IsString({ message: 'registrationNumber must be in string format.' })
   registrationNumber?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'The accepted foundational-issuer invitation this registers the organisation for. The name must be the one on the invitation.'
+  })
+  @IsOptional()
+  @IsUUID(undefined, { message: 'invitationId must be a valid UUID.' })
+  invitationId?: string;
 }
