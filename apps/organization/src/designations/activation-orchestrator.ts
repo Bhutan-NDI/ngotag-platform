@@ -1,0 +1,191 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { redactLinks } from '@credebl/audit-chain';
+import {
+  ACTIVATION_READINGS,
+  ActivationCheckResult,
+  ActivationChecks,
+  ActivationObservation,
+  ActivationReadings,
+  ActivationReport
+} from './activation-checks';
+import { DesignationsService } from './designations.service';
+import { ActivationFailure, Designation, DesignationError, DesignationStatus } from './designations.types';
+
+export const PRINCIPAL_ACCEPTANCE = 'PRINCIPAL_ACCEPTANCE';
+export const TRUST_REGISTRY_LISTING = 'TRUST_REGISTRY_LISTING';
+
+/** Step 4. `PrincipalAcceptance` satisfies it; its errors carry a `code`. */
+export interface PrincipalAcceptancePort {
+  accept(orgId: string): Promise<'ACCEPTED' | 'ALREADY_ACCEPTED'>;
+}
+
+export type ListingResult =
+  | { result: 'CONFIRMED'; entryId: number }
+  /** E17: the registry could not be reached. */
+  | { result: 'RETRY'; reason: string }
+  /** E18, E19, E21: the registry refused, or does not trust the DID. Not retried. */
+  | { result: 'REFUSED'; code: 'E18' | 'E19' | 'E21'; reason: string };
+
+export type UndoResult = { result: 'UNDONE' } | { result: 'RETRY'; reason: string };
+
+/** Step 4a, one attempt per call. The sync component records what it did, so a repeat resumes it. */
+export interface TrustRegistryListing {
+  list(designationId: string, observation: ActivationObservation): Promise<ListingResult>;
+  /** E20: put back what `list` recorded before its first write. */
+  undo(designationId: string): Promise<UndoResult>;
+}
+
+export type ActivationStep = 'CHECKS' | 'PRINCIPAL' | 'LISTING' | 'DID' | 'ACTIVATION';
+
+export type ActivationOutcome =
+  | { outcome: 'ACTIVATED' | 'ALREADY_ACTIVE'; designation: Designation }
+  /** Nothing is retried. For NDI to act on, then re-submit. */
+  | { outcome: 'REFUSED'; step: ActivationStep; reason: string; code?: string; report?: ActivationReport }
+  /** Transient; the designation is still PENDING, and submitting again resumes. */
+  | { outcome: 'RETRY'; step: ActivationStep; reason: string }
+  /** The designation did not activate and the registry listing could not be put back yet. */
+  | { outcome: 'UNDO_PENDING'; step: ActivationStep; reason: string };
+
+const REFUSED_BY_PRINCIPAL = ['NOT_CONFIGURED', 'NO_GRANT', 'REFUSED'];
+const RETRIED_PRINCIPAL = ['SIGN_IN_FAILED', 'UNAVAILABLE'];
+
+const failureOf = (result: ActivationCheckResult): ActivationFailure => ({
+  check: result.check,
+  code: result.code,
+  observed: result.observed
+});
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * FLOW-ORG-02 steps 3 to 5: the checks, the principal accepting its grant, the Trust Registry listing, a last read of
+ * the primary DID, and the move to ACTIVE. Safe to submit again at any point: it resumes from what the database holds.
+ */
+@Injectable()
+export class ActivationOrchestrator {
+  private readonly inFlight = new Map<string, Promise<ActivationOutcome>>();
+
+  constructor(
+    private readonly designations: DesignationsService,
+    private readonly checks: ActivationChecks,
+    @Inject(ACTIVATION_READINGS) private readonly readings: ActivationReadings,
+    @Inject(PRINCIPAL_ACCEPTANCE) private readonly principal: PrincipalAcceptancePort,
+    @Inject(TRUST_REGISTRY_LISTING) private readonly listing: TrustRegistryListing
+  ) {}
+
+  /** A second submit of the same designation while one is running waits for that one. */
+  submit(designationId: string, submittedBy: string): Promise<ActivationOutcome> {
+    const running = this.inFlight.get(designationId);
+    if (running) {
+      return running;
+    }
+    const work = this.run(designationId, submittedBy).finally(() => this.inFlight.delete(designationId));
+    this.inFlight.set(designationId, work);
+    return work;
+  }
+
+  private async run(id: string, submittedBy: string): Promise<ActivationOutcome> {
+    const current = await this.designations.get(id);
+    if (DesignationStatus.ACTIVE === current.status) {
+      return { outcome: 'ALREADY_ACTIVE', designation: current };
+    }
+
+    const report = await this.checks.evaluate(id);
+    const { observation } = report;
+    if (!report.passed || !observation) {
+      const failed = report.results.filter((result) => 'PASSED' !== result.status);
+      await this.refuse(id, submittedBy, failed.map(failureOf));
+      return { outcome: 'REFUSED', step: 'CHECKS', reason: failed[0]?.message ?? 'A check did not pass.', report };
+    }
+
+    const refusedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
+    if (refusedAtPrincipal) {
+      return refusedAtPrincipal;
+    }
+
+    const listed = await this.listing.list(id, observation);
+    if ('RETRY' === listed.result) {
+      return { outcome: 'RETRY', step: 'LISTING', reason: listed.reason };
+    }
+    if ('REFUSED' === listed.result) {
+      await this.refuse(id, submittedBy, [
+        { check: 'LISTING', code: listed.code, observed: { reason: listed.reason } }
+      ]);
+      return { outcome: 'REFUSED', step: 'LISTING', code: listed.code, reason: listed.reason };
+    }
+
+    const moved = await this.didMoved(observation);
+    if (moved) {
+      return this.undo(id, submittedBy, 'DID', moved);
+    }
+
+    try {
+      const designation = await this.designations.activate(
+        id,
+        {
+          publishingDid: observation.publishingDid,
+          didMethodAtActivation: observation.didMethod,
+          trustRegistryEntryId: listed.entryId,
+          checksPassed: report.results.map((result) => result.check)
+        },
+        submittedBy
+      );
+      return { outcome: 'ACTIVATED', designation };
+    } catch (error) {
+      if (!(error instanceof DesignationError)) {
+        throw error;
+      }
+      return this.undo(id, submittedBy, 'ACTIVATION', error.message, error.code);
+    }
+  }
+
+  private async acceptPrincipal(id: string, submittedBy: string, orgId: string): Promise<ActivationOutcome | null> {
+    try {
+      await this.principal.accept(orgId);
+      return null;
+    } catch (error) {
+      const code = (error as { code?: string })?.code ?? '';
+      const reason = reasonOf(error);
+      if (RETRIED_PRINCIPAL.includes(code)) {
+        return { outcome: 'RETRY', step: 'PRINCIPAL', reason };
+      }
+      if (!REFUSED_BY_PRINCIPAL.includes(code)) {
+        throw error;
+      }
+      await this.refuse(id, submittedBy, [{ check: 'PRINCIPAL', code, observed: { reason } }]);
+      return { outcome: 'REFUSED', step: 'PRINCIPAL', code, reason };
+    }
+  }
+
+  /** The primary DID can be changed by any member, so it is read once more before the designation is switched on. */
+  private async didMoved(observation: ActivationObservation): Promise<string | null> {
+    const agent = await this.readings.agentOf(observation.orgId);
+    return agent?.orgDid === observation.publishingDid && agent.ledgerId === observation.ledgerId
+      ? null
+      : 'The primary DID changed while the designation was being activated.';
+  }
+
+  /** E20: the listing is written but the designation will not activate, so the listing is put back. */
+  private async undo(
+    id: string,
+    submittedBy: string,
+    step: ActivationStep,
+    reason: string,
+    code?: string
+  ): Promise<ActivationOutcome> {
+    await this.refuse(id, submittedBy, [{ check: step, code, observed: { reason } }]);
+    let undone: UndoResult;
+    try {
+      undone = await this.listing.undo(id);
+    } catch (error) {
+      undone = { result: 'RETRY', reason: reasonOf(error) };
+    }
+    return 'UNDONE' === undone.result
+      ? { outcome: 'REFUSED', step, code, reason }
+      : { outcome: 'UNDO_PENDING', step, reason: undone.reason };
+  }
+
+  private refuse(id: string, submittedBy: string, failed: ActivationFailure[]): Promise<void> {
+    return this.designations.recordActivationRefusal(id, submittedBy, redactLinks(failed));
+  }
+}
