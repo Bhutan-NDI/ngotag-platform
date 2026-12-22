@@ -120,7 +120,8 @@ export class PrismaDesignationStore implements DesignationStore {
     const where: Prisma.foundational_designationsWhereInput = {
       ...(filter.status ? { status: filter.status } : {}),
       ...(filter.kind ? { kind: filter.kind } : {}),
-      ...(filter.orgId ? { orgId: filter.orgId } : {})
+      ...(filter.orgId ? { orgId: filter.orgId } : {}),
+      ...(filter.approvedOnly ? { approvedBy: { not: null } } : {})
     };
     const [rows, total] = await Promise.all([
       this.db.foundational_designations.findMany({
@@ -259,6 +260,11 @@ export class PrismaDesignationStore implements DesignationStore {
 
   async lockForDecision(id: string): Promise<void> {
     await this.db.$queryRaw`SELECT 1 FROM "foundational_designations" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  }
+
+  async lockOrganisation(orgId: string): Promise<void> {
+    // NO KEY UPDATE, so inserts that only reference the organisation are not held up.
+    await this.db.$queryRaw`SELECT 1 FROM "organisation" WHERE "id" = ${orgId}::uuid FOR NO KEY UPDATE`;
   }
 
   async ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean> {

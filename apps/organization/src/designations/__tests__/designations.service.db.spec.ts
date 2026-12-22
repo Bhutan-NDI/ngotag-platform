@@ -48,6 +48,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     ownerRole: randomUUID(),
     memberRole: randomUUID(),
     verifierRole: randomUUID(),
+    principal: randomUUID(),
     adminOrg: randomUUID(),
     authority: randomUUID(),
     other: randomUUID()
@@ -106,7 +107,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         { id: ids.officer, email: 'officer@agency.bt', isEmailVerified: true },
         { id: ids.member, email: 'member@agency.bt', isEmailVerified: true },
         { id: ids.bare, email: 'bare@ndi.bt', isEmailVerified: true },
-        { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true }
+        { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true },
+        { id: ids.principal, email: 'NDI-Service@ndi.bt', isEmailVerified: true }
       ]
     });
     await prisma.user_identity_anchor.createMany({
@@ -607,6 +609,98 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
   });
 
+  describe("NDI's access, as activation reads it", () => {
+    const store = (): PrismaDesignationStore => new PrismaDesignationStore(prisma as unknown as PrismaService);
+    const granted = (): Promise<boolean> => store().ndiAccessGranted(ids.authority, PRINCIPAL);
+    const invite = (extra: Record<string, unknown> = {}): Promise<unknown> =>
+      prisma.org_invitations.create({
+        data: {
+          email: PRINCIPAL,
+          userId: ids.officer,
+          orgId: ids.authority,
+          orgRoles: [ids.verifierRole],
+          status: 'pending',
+          createdBy: ids.officer,
+          lastChangedBy: ids.officer,
+          ...extra
+        }
+      });
+    const join = (orgId: string, orgRoleId: string): Promise<unknown> =>
+      prisma.user_org_roles.create({ data: { userId: ids.principal, orgId, orgRoleId } });
+
+    afterEach(async () => {
+      await prisma.user_org_roles.deleteMany({ where: { userId: ids.principal } });
+    });
+
+    it('counts a pending VERIFIER invitation, or a VERIFIER membership, whatever the case of the address', async () => {
+      expect(await granted()).toBe(false);
+      await invite({ email: PRINCIPAL.toUpperCase() });
+      expect(await granted()).toBe(true);
+      await prisma.org_invitations.deleteMany();
+      // The seeded account's address is in mixed case.
+      await join(ids.authority, ids.verifierRole);
+      expect(await granted()).toBe(true);
+    });
+
+    it.each([
+      ['to another organisation', (): Record<string, unknown> => ({ orgId: ids.other })],
+      ['that was deleted', (): Record<string, unknown> => ({ deletedAt: new Date() })],
+      ['for another role', (): Record<string, unknown> => ({ orgRoles: [ids.memberRole] })],
+      ['already answered', (): Record<string, unknown> => ({ status: 'accepted' })],
+      ['to another address', (): Record<string, unknown> => ({ email: 'someone@ndi.bt' })]
+    ])('does not count an invitation %s', async (_what, extra) => {
+      await invite(extra());
+      expect(await granted()).toBe(false);
+    });
+
+    it('does not count a membership in another organisation, or with another role', async () => {
+      await join(ids.other, ids.verifierRole);
+      await join(ids.authority, ids.memberRole);
+      expect(await granted()).toBe(false);
+    });
+  });
+
+  describe('decisions made at the same moment', () => {
+    const acceptedByInvitation = async (): Promise<string> => {
+      const { id } = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
+      await service.approve(id, ids.pema);
+      await service.acceptByInvitation(id, ids.officer);
+      await service.linkOrganisation(id, ids.authority, ids.officer);
+      return id;
+    };
+    const succeeded = (results: PromiseSettledResult<unknown>[]): number =>
+      results.filter((r) => 'fulfilled' === r.status).length;
+
+    it('invites the principal once when a Kind N designation is accepted twice', async () => {
+      const id = await acceptedByInvitation();
+      const results = await Promise.allSettled([service.accept(id, ids.officer), service.accept(id, ids.officer)]);
+      expect(succeeded(results)).toBe(1);
+      expect(await prisma.org_invitations.count()).toBe(1);
+    });
+
+    it('invites the principal once when two designations of one organisation are accepted', async () => {
+      const both = [(await propose()).id, (await propose()).id];
+      await service.approve(both[0], ids.pema);
+      await service.approve(both[1], ids.pema);
+      const results = await Promise.allSettled(both.map((id) => service.accept(id, ids.officer)));
+      expect(succeeded(results)).toBe(2);
+      expect(await prisma.org_invitations.count()).toBe(1);
+    });
+
+    it('waits for a decline in progress, and then grants nothing on the declined Kind N designation', async () => {
+      const id = await acceptedByInvitation();
+      let accepting: Promise<unknown> = Promise.resolve();
+      await prisma.$transaction(async (tx) => {
+        await service.decline(id, ids.officer, 'No', { tx: tx as never });
+        accepting = service.accept(id, ids.officer).catch((error: unknown) => error);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      expect(await accepting).toMatchObject({ code: DesignationErrorCode.WRONG_STATE });
+      expect((await service.get(id)).status).toBe('WITHDRAWN');
+      expect(await prisma.org_invitations.count()).toBe(0);
+    });
+  });
+
   describe('in the caller’s transaction', () => {
     it('rolls the designation and its audit entry back with the caller', async () => {
       let id = '';
@@ -724,6 +818,9 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
       expect((await service.list({ status: DesignationStatus.PENDING })).items.map((d) => d.id)).toEqual([second]);
       expect((await service.list({ orgId: ids.authority })).items.map((d) => d.id)).toEqual([first]);
+      await service.approve(second, ids.pema);
+      expect((await service.list({ approvedOnly: true })).items.map((d) => d.id)).toEqual([second]);
+      expect((await service.list({ orgId: ids.authority, approvedOnly: true })).total).toBe(0);
       expect((await service.list({ page: 2, pageSize: 1 })).items.map((d) => d.id)).toEqual([first]);
       expect((await service.list({ page: -3, pageSize: 100000 })).pageSize).toBe(100);
     });

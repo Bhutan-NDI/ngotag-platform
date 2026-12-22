@@ -203,6 +203,7 @@ export class DesignationsService {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
       await this.requireAnchored(acceptedBy);
+      await store.lockOrganisation(found.orgId);
       const granted = await store.ndiAccessGranted(found.orgId, principalEmail);
       if (found.acceptedBy && granted) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');

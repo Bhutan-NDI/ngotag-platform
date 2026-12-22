@@ -46,7 +46,7 @@ export class DesignationDecisionsService {
   ) {}
 
   async list(userId: string, orgId: string): Promise<AuthorityDesignationView[]> {
-    const { items } = await this.designations.list({ orgId, pageSize: 100 });
+    const { items } = await this.designations.list({ orgId, approvedOnly: true, pageSize: 100 });
     return this.views(userId, items);
   }
 
@@ -87,10 +87,10 @@ export class DesignationDecisionsService {
     return view;
   }
 
-  /** A designation of another organisation reads as unknown, so the route's orgId cannot reach it. */
+  /** Another organisation's designation, or one NDI has not approved, reads as unknown: neither is the caller's to see. */
   private async inOrganisation(orgId: string, designationId: string): Promise<Designation> {
     const found = await this.designations.get(designationId);
-    if (found.orgId !== orgId) {
+    if (found.orgId !== orgId || !found.approvedBy) {
       throw new DesignationError(DesignationErrorCode.NOT_FOUND, 'No such designation.');
     }
     return found;

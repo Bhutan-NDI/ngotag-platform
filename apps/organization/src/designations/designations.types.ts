@@ -124,6 +124,8 @@ export interface DesignationFilter {
   status?: DesignationStatus;
   kind?: DesignationKind;
   orgId?: string;
+  /** Leaves out proposals NDI has not approved, and those it refused or withdrew before approving. */
+  approvedOnly?: boolean;
   page?: number;
   pageSize?: number;
 }
@@ -212,6 +214,8 @@ export interface DesignationStore {
   withdraw(id: string, withdrawal: Withdrawal): Promise<boolean>;
   /** Holds the designation's row until the transaction ends, so an accept and a decline cannot both go through. */
   lockForDecision(id: string): Promise<void>;
+  /** Holds the organisation's row, so two of its designations accepted at once cannot both grant NDI's access. */
+  lockOrganisation(orgId: string): Promise<void>;
   /** A pending VERIFIER invitation or a VERIFIER membership; an accepted invitation whose member was removed doesn't count. */
   ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean>;
   /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */
