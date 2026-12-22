@@ -227,6 +227,8 @@ export interface DesignationStore {
   adminStatus(userId: string): Promise<PlatformAdminStatus>;
   /** FLOW-ORG-02 P2: an OWNER of the authority's organisation accepts. */
   isOwner(userId: string, orgId: string): Promise<boolean>;
+  /** The account's email, or null when there is no such account. */
+  userEmail(userId: string): Promise<string | null>;
   /** The organisation a Kind E proposal names, or null when there is none. */
   organisation(orgId: string): Promise<{ isProtected: boolean } | null>;
   findById(id: string): Promise<Designation | null>;
@@ -297,6 +299,8 @@ export enum DesignationErrorCode {
   OFFICIAL_REQUIRED = 'OFFICIAL_REQUIRED',
   /** A1: only the proposer replies to the approver's question. */
   NOT_THE_PROPOSER = 'NOT_THE_PROPOSER',
+  /** A2: only the official named in a Kind E designation, once they own the organisation, accepts or declines it. */
+  NOT_THE_OFFICIAL = 'NOT_THE_OFFICIAL',
   /** E5: another designation is ACTIVE for an entity type in scope. */
   ALREADY_ACTIVE = 'ALREADY_ACTIVE',
   /** The Platform Admin organisation is never designated: its handover would leave no Platform Admin. */
@@ -321,6 +325,7 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.ORGANISATION_REQUIRED]: HttpStatus.CONFLICT,
   [DesignationErrorCode.OFFICIAL_REQUIRED]: HttpStatus.BAD_REQUEST,
   [DesignationErrorCode.NOT_THE_PROPOSER]: HttpStatus.FORBIDDEN,
+  [DesignationErrorCode.NOT_THE_OFFICIAL]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT,
   [DesignationErrorCode.PROTECTED_ORGANISATION]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE

@@ -106,6 +106,11 @@ export class PrismaDesignationStore implements DesignationStore {
     return 0 < count;
   }
 
+  async userEmail(userId: string): Promise<string | null> {
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: { email: true } });
+    return user?.email ?? null;
+  }
+
   async organisation(orgId: string): Promise<{ isProtected: boolean } | null> {
     return this.db.organisation.findUnique({ where: { id: orgId }, select: { isProtected: true } });
   }

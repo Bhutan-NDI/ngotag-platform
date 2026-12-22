@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Invitation } from '@credebl/enum/enum';
 import { AuditDetail, AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
   EMAIL_PATTERN,
@@ -355,6 +356,7 @@ export class DesignationsService {
       if (!(await store.isOwner(acceptedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
+      await this.requireOfficial(store, found, acceptedBy);
       await this.requireAnchored(acceptedBy);
       await store.lockOrganisation(found.orgId);
       const granted = await store.ndiAccessGranted(found.orgId, principalEmail);
@@ -402,6 +404,7 @@ export class DesignationsService {
       if (!found.orgId || !(await store.isOwner(declinedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
       }
+      await this.requireOfficial(store, found, declinedBy);
       await this.requireAnchored(declinedBy);
       // The grant is per organisation, so Kind E goes by its own acceptance; Kind N, accepted by its invitation, by the grant.
       const decided =
@@ -448,6 +451,21 @@ export class DesignationsService {
 
   async isOwner(userId: string, orgId: string): Promise<boolean> {
     return this.store.isOwner(userId, orgId);
+  }
+
+  /**
+   * Whether this account may accept or decline the designation (A2): an OWNER of its organisation and, for Kind E, the
+   * official it names, once they have taken ownership (A1a). Until then NDI's staff own the organisation and decide
+   * nothing for the authority.
+   */
+  async canDecide(userId: string, designation: Designation): Promise<boolean> {
+    if (!designation.orgId || !(await this.store.isOwner(userId, designation.orgId))) {
+      return false;
+    }
+    return (
+      DesignationKind.EXISTING_ORGANISATION !== designation.kind ||
+      null === (await this.officialRefusal(this.store, designation, userId))
+    );
   }
 
   async isIdentityConfirmed(userId: string): Promise<boolean> {
@@ -746,6 +764,33 @@ export class DesignationsService {
         'Confirm your identity with your NDI wallet before you continue.'
       );
     }
+  }
+
+  /** A2: a Kind E designation is decided by the official it names, once they have taken ownership; Kind N by any OWNER. */
+  private async requireOfficial(store: DesignationStore, found: Designation, userId: string): Promise<void> {
+    if (DesignationKind.EXISTING_ORGANISATION !== found.kind) {
+      return;
+    }
+    const refusal = await this.officialRefusal(store, found, userId);
+    if (refusal) {
+      throw refusal;
+    }
+  }
+
+  private async officialRefusal(
+    store: DesignationStore,
+    found: Designation,
+    userId: string
+  ): Promise<DesignationError | null> {
+    const handover = found.handoverInvitationId ? await store.invitationStatus(found.handoverInvitationId) : null;
+    if (Invitation.ACCEPTED !== handover) {
+      return new DesignationError(E.WRONG_STATE, 'The official has not taken ownership of the organisation yet.');
+    }
+    const email = (await store.userEmail(userId))?.trim().toLowerCase();
+    if (!email || email !== found.officialEmail) {
+      return new DesignationError(E.NOT_THE_OFFICIAL, 'Only the official named in this designation can decide on it.');
+    }
+    return null;
   }
 
   /** A Kind E proposal names an organisation that exists and isn't the Platform Admin organisation. */

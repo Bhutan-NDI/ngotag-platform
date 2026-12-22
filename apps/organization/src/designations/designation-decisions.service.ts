@@ -16,7 +16,10 @@ export interface AuthorityDesignationView extends Designation {
   approvedByName: string | null;
   /** NDI's service account holds, or has been offered, VERIFIER in the organisation. */
   ndiAccessGranted: boolean;
-  /** Only an OWNER decides; anyone else in the organisation reads it with the decision disabled. */
+  /**
+   * Only an OWNER decides, and for Kind E only the official it names, once they own the organisation (A2); anyone else
+   * in the organisation reads it with the decision disabled.
+   */
   viewerIsOwner: boolean;
   /** False sends the viewer to confirm their identity before they can decide. */
   viewerIdentityConfirmed: boolean;
@@ -101,13 +104,11 @@ export class DesignationDecisionsService {
       return [];
     }
     const orgIds = [...new Set(items.map((item) => item.orgId).filter((id): id is string => Boolean(id)))];
-    const [names, confirmed, owners, orgNames] = await Promise.all([
+    const [names, confirmed, orgNames] = await Promise.all([
       this.designations.namesOf(items.flatMap((item) => [item.createdBy, item.approvedBy])),
       this.designations.isIdentityConfirmed(userId),
-      Promise.all(orgIds.map(async (id) => [id, await this.designations.isOwner(userId, id)] as const)),
       Promise.all(orgIds.map(async (id) => [id, await this.designations.organisationName(id)] as const))
     ]);
-    const isOwner = new Map(owners);
     const orgName = new Map(orgNames);
     return Promise.all(
       items.map(async (item) => ({
@@ -117,7 +118,7 @@ export class DesignationDecisionsService {
         approvedByName: item.approvedBy ? (names.get(item.approvedBy) ?? null) : null,
         ndiAccessGranted:
           DesignationStatus.WITHDRAWN === item.status ? false : await this.designations.ndiAccessGranted(item),
-        viewerIsOwner: Boolean(item.orgId && isOwner.get(item.orgId)),
+        viewerIsOwner: await this.designations.canDecide(userId, item),
         viewerIdentityConfirmed: confirmed
       }))
     );
