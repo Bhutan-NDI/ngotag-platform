@@ -1773,6 +1773,9 @@ export class OrganizationService {
       if (0 < (await this.organizationRepository.countInvitationsNamingOrg(orgId))) {
         throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
       }
+      if (0 < (await this.organizationRepository.countDesignationsNamingOrg(orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.orgNamedByDesignation);
+      }
 
       // Refused before any Keycloak role is removed or member emailed; the database refuses it too.
       if (organizationDetails.isProtected) {

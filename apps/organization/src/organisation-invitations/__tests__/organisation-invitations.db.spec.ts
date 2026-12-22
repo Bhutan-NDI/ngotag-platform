@@ -21,9 +21,11 @@ import { verifyChain } from '@credebl/audit-chain';
 import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
-  MarkedRootAccountPolicy,
-  PrismaInvitationDesignations
+  MarkedRootAccountPolicy
 } from '../organisation-invitations.adapters';
+import { DesignationsService } from '../../designations/designations.service';
+import { PrismaDesignationStore } from '../../designations/designations.repository';
+import { RegisterInvitationDesignations } from '../../designations/invitation-designations.adapter';
 import {
   InvitationActor,
   InvitationErrorCode,
@@ -42,6 +44,15 @@ const DESIGNATION = {
     { entityType: 'PUBLIC_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }
   ]
 };
+
+const registerDesignations = (db: PrismaClient): RegisterInvitationDesignations =>
+  new RegisterInvitationDesignations(
+    new DesignationsService(
+      new PrismaDesignationStore(db as unknown as PrismaService),
+      new AnchoredIdentityCheck(db as unknown as PrismaService),
+      { email: 'ndi-service@ndi.bt' }
+    )
+  );
 
 (url ? describe : describe.skip)('organisation invitations — PostgreSQL', () => {
   let prisma: PrismaClient;
@@ -101,7 +112,7 @@ const DESIGNATION = {
         inviterTold: async (): Promise<void> => undefined,
         approverTold: async (): Promise<void> => undefined
       },
-      new PrismaInvitationDesignations(prisma as unknown as PrismaService),
+      registerDesignations(prisma),
       { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
     );
   });
@@ -231,7 +242,7 @@ const DESIGNATION = {
         inviterTold: told,
         approverTold: async (): Promise<void> => undefined
       },
-      new PrismaInvitationDesignations(prisma as unknown as PrismaService),
+      registerDesignations(prisma),
       { log: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger
     );
     const [first, second] = await Promise.all([job.expireOverdue(new Date()), job.expireOverdue(new Date())]);

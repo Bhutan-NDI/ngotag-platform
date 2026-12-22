@@ -116,6 +116,8 @@ export interface WithdrawalInput {
   reason?: string | null;
   /** Null only when the system ends it with its invitation. */
   withdrawnBy?: string | null;
+  /** Who the caller records as changing the row, when that is not who withdrew it. */
+  changedBy?: string;
 }
 
 export interface DesignationFilter {
@@ -142,6 +144,7 @@ export interface PlatformAdminStatus {
 /** The fields the store writes for each transition. The service has already decided they are allowed. */
 export interface NewDesignation {
   kind: DesignationKind;
+  holderType: DesignationHolderType;
   proposedBy: string;
   legalBasis: string;
   scope: DesignationScopeItem[];
@@ -187,6 +190,7 @@ export interface DesignationStore {
   /** FLOW-ORG-02 P2: an OWNER of the authority's organisation accepts. */
   isOwner(userId: string, orgId: string): Promise<boolean>;
   findById(id: string): Promise<Designation | null>;
+  findByIds(ids: string[]): Promise<Designation[]>;
   list(filter: Required<Pick<DesignationFilter, 'page' | 'pageSize'>> & DesignationFilter): Promise<{
     items: Designation[];
     total: number;

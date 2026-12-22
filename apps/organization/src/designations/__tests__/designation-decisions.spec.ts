@@ -79,6 +79,10 @@ class FakeStore implements DesignationStore {
     return found ? { ...found, scope: found.scope.map((item) => ({ ...item })) } : null;
   }
 
+  async findByIds(ids: string[]): Promise<Designation[]> {
+    return ids.map((id) => this.state.designations.get(id)).filter((d): d is Designation => Boolean(d));
+  }
+
   async list(filter: DesignationFilter): Promise<{ items: Designation[]; total: number }> {
     const items = [...this.state.designations.values()].filter((d) => !filter.orgId || d.orgId === filter.orgId);
     return { items, total: items.length };

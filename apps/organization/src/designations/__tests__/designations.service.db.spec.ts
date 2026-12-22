@@ -4,12 +4,17 @@
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so point it only at a
  * throwaway database (see designations.db.spec.ts for one way to make it).
  */
+import { ConflictException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { ResponseMessages } from '@credebl/common/response-messages';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomBytes, randomUUID } from 'crypto';
+import { OrganizationRepository } from '../../../repositories/organization.repository';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
+import { RegisterInvitationDesignations } from '../invitation-designations.adapter';
+import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
   DesignationError,
   DesignationErrorCode,
@@ -626,6 +631,83 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
   });
 
+  describe('as the invitation flow calls it', () => {
+    let adapter: RegisterInvitationDesignations;
+    beforeAll(() => {
+      adapter = new RegisterInvitationDesignations(service);
+    });
+
+    /** What an invitation change hands the adapter: a store that exposes its transaction. */
+    const inInvitation = async <T>(work: (store: never) => Promise<T>): Promise<T> =>
+      prisma.$transaction(async (tx) => work({ transactionClient: () => tx } as never));
+
+    const kindN = (): Promise<string> =>
+      inInvitation((store) => adapter.propose(store, { proposedBy: ids.dorji, legalBasis: 'Act', scope: SCOPE }));
+
+    it('proposes a Kind N designation with no organisation, and describes it', async () => {
+      const id = await kindN();
+      expect(await service.get(id)).toMatchObject({
+        kind: 'NEW_ORGANISATION',
+        orgId: null,
+        holderType: 'ORGANISATION'
+      });
+      const [inTx, outside] = await Promise.all([
+        inInvitation((store) => adapter.describe(store, [id, randomUUID()])),
+        adapter.describe(null, [id])
+      ]);
+      expect(inTx.size).toBe(1);
+      expect(outside.get(id)).toMatchObject({ id, status: 'PENDING', legalBasis: 'Act' });
+      expect(outside.get(id)?.scope).toHaveLength(2);
+    });
+
+    it('records approval then acceptance, and reports false once the designation has moved on', async () => {
+      const id = await kindN();
+      expect(await inInvitation((store) => adapter.recordApproval(store, id, ids.pema))).toBe(true);
+      expect(await inInvitation((store) => adapter.recordApproval(store, id, ids.pema))).toBe(false);
+      expect(await inInvitation((store) => adapter.recordAcceptance(store, id, ids.officer))).toBe(true);
+      expect(await inInvitation((store) => adapter.recordAcceptance(store, id, ids.officer))).toBe(false);
+      expect(await service.get(id)).toMatchObject({ approvedBy: ids.pema, acceptedBy: ids.officer, orgId: null });
+
+      const gone = await kindN();
+      await service.withdraw(gone, {
+        withdrawReason: DesignationWithdrawReason.INVITATION_REVOKED,
+        withdrawnBy: ids.dorji
+      });
+      expect(await inInvitation((store) => adapter.recordApproval(store, gone, ids.pema))).toBe(false);
+    });
+
+    it('refuses an acceptance before approval or by an unanchored account', async () => {
+      const id = await kindN();
+      await refused(service.acceptByInvitation(id, ids.officer), DesignationErrorCode.NOT_APPROVED);
+      await service.approve(id, ids.pema);
+      await refused(service.acceptByInvitation(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      const { id: kindE } = await propose();
+      await service.approve(kindE, ids.pema);
+      await refused(service.acceptByInvitation(kindE, ids.officer), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('withdraws with the invitation’s own reason and actor, and leaves a withdrawn one alone', async () => {
+      const id = await kindN();
+      const withdrawal = {
+        withdrawReason: DesignationWithdrawalReason.INVITATION_EXPIRED,
+        reason: null,
+        withdrawnBy: null,
+        changedBy: ids.pema,
+        at: new Date()
+      };
+      await inInvitation((store) => adapter.withdraw(store, id, withdrawal));
+      await inInvitation((store) => adapter.withdraw(store, id, withdrawal));
+      expect(await service.get(id)).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'INVITATION_EXPIRED',
+        withdrawnBy: null
+      });
+      const [row] = await prisma.$queryRaw<{ lastChangedBy: string }[]>`
+        SELECT "lastChangedBy"::text AS "lastChangedBy" FROM "foundational_designations" WHERE "id" = ${id}::uuid`;
+      expect(row.lastChangedBy).toBe(ids.pema);
+    });
+  });
+
   describe('read', () => {
     it('lists newest first with a filter and a page', async () => {
       const first = (await propose()).id;
@@ -648,6 +730,49 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
     it('refuses an unknown designation', async () => {
       await refused(service.get(randomUUID()), DesignationErrorCode.NOT_FOUND);
+    });
+  });
+
+  describe('deleting an organisation a designation names', () => {
+    const newOrg = async (): Promise<string> => {
+      const id = randomUUID();
+      await prisma.organisation.create({
+        data: { id, name: `Agency ${id.slice(0, 8)}`, createdBy: ids.officer, lastChangedBy: ids.officer }
+      });
+      return id;
+    };
+    const organisations = (): OrganizationRepository =>
+      new OrganizationRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never, {} as never);
+
+    it.each([['PENDING'], ['WITHDRAWN']])('is refused while the designation is %s, rows unchanged', async (state) => {
+      const orgId = await newOrg();
+      const { id } = await propose({ orgId });
+      if ('WITHDRAWN' === state) {
+        await service.withdraw(id, {
+          withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+          withdrawnBy: ids.pema,
+          reason: 'Not needed'
+        });
+      }
+
+      expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(1);
+      const refusal = await organisations()
+        .deleteOrg(orgId)
+        .catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(ConflictException);
+      expect(refusal.message).toBe(ResponseMessages.organisation.error.orgNamedByDesignation);
+      expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(1);
+      expect(await prisma.foundational_designations.count({ where: { id } })).toBe(1);
+    });
+
+    it('does not count a designation that names another organisation, and the organisation is deleted', async () => {
+      const orgId = await newOrg();
+      await propose();
+
+      expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(0);
+      await expect(organisations().deleteOrg(orgId)).resolves.toMatchObject({ deleteOrg: { id: orgId } });
+      expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(0);
     });
   });
 });
