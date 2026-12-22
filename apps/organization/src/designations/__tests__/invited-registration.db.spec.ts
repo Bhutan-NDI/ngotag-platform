@@ -24,6 +24,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   let prisma: PrismaClient;
   let service: InvitedRegistrationService;
   let designations: DesignationsService;
+  let organizations: OrganizationService;
   const previousLimit = process.env.MAX_ORG_LIMIT;
   const ids = {
     root: randomUUID(),
@@ -135,7 +136,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     const userOrgRoles = new UserOrgRolesService(new UserOrgRolesRepository(db, logger));
     const repository = new OrganizationRepository(db, logger, userOrgRoles);
     designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
-    const organizations = new OrganizationService(
+    organizations = new OrganizationService(
       db,
       {} as never,
       {} as never,
@@ -246,5 +247,73 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       idpId: expect.any(String)
     });
     expect(await prisma.user_org_roles.count({ where: { orgId: org.id, userId: ids.official } })).toBe(1);
+  });
+
+  it('finishes when the failed attempt had already made the official its owner', async () => {
+    const invitation = await invite('Labour Registry');
+    const ownerRows = async (): Promise<number> =>
+      prisma.user_org_roles.count({
+        where: { userId: ids.official, organisation: { name: 'Labour Registry' } }
+      });
+    keycloak.createUserClientRole.mockImplementationOnce(async () => {
+      while (0 === (await ownerRows())) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error('Keycloak is down');
+    });
+    await refused(register(invitation.id, 'Labour Registry'), 500);
+    expect(await ownerRows()).toBe(1);
+
+    const org = await register(invitation.id, 'Labour Registry');
+    expect(await linked(invitation)).toEqual([org.id, org.id]);
+    expect(await ownerRows()).toBe(1);
+  });
+
+  it('registers another invitation while the first is still being set up', async () => {
+    const [first, second] = [await invite('Forest Registry'), await invite('Water Registry')];
+    keycloak.createClient.mockImplementationOnce(async (_name: string, orgId: string) => {
+      await register(second.id, 'Water Registry');
+      return { clientId: orgId, idpId: randomUUID(), clientSecret: 'secret' };
+    });
+    const org = await register(first.id, 'Forest Registry');
+
+    expect(await linked(first)).toEqual([org.id, org.id]);
+    expect(await linked(second)).toEqual([expect.any(String), expect.any(String)]);
+  });
+
+  it('keeps the client a retry made when the first attempt ends after it', async () => {
+    const invitation = await invite('Mines Registry');
+    keycloak.createClient.mockRejectedValueOnce(new Error('Keycloak is down'));
+    await refused(register(invitation.id, 'Mines Registry'), 500);
+    const [orgId] = await linked(invitation);
+    const org = await prisma.organisation.findUniqueOrThrow({ where: { id: orgId } });
+    const dto = { name: org.name, description: org.description };
+
+    // The first attempt gets its client, then the retry replaces it before the first attempt can save.
+    keycloak.createClient.mockImplementationOnce(async () => {
+      await register(invitation.id, 'Mines Registry');
+      return { clientId: orgId, idpId: 'deleted-client', clientSecret: 'secret' };
+    });
+    await expect(
+      organizations.completeRegistration({ ...org }, dto, ids.official, `kc-${ids.official}`)
+    ).rejects.toThrow('Unable to create client');
+
+    const saved = await prisma.organisation.findUniqueOrThrow({ where: { id: orgId } });
+    expect(saved.idpId).toEqual(expect.any(String));
+    expect(saved.idpId).not.toBe('deleted-client');
+  });
+
+  it('lets a retry replace a client the first attempt saved while the retry was running', async () => {
+    const invitation = await invite('Roads Registry');
+    keycloak.createClient.mockRejectedValueOnce(new Error('Keycloak is down'));
+    await refused(register(invitation.id, 'Roads Registry'), 500);
+    const [orgId] = await linked(invitation);
+
+    keycloak.createClient.mockImplementationOnce(async () => {
+      await prisma.organisation.update({ where: { id: orgId }, data: { idpId: 'deleted-client' } });
+      return { clientId: orgId, idpId: 'current-client', clientSecret: 'secret' };
+    });
+    await register(invitation.id, 'Roads Registry');
+    expect((await prisma.organisation.findUniqueOrThrow({ where: { id: orgId } })).idpId).toBe('current-client');
   });
 });

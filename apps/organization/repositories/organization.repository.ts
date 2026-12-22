@@ -429,10 +429,10 @@ export class OrganizationRepository {
     return this.getOrgInvitationsPagination(query, pageNumber, pageSize);
   }
 
-  async updateOrganizationById(data: object, orgId: string): Promise<organisation> {
+  async updateOrganizationById(data: object, orgId: string, onlyIf: { idpId?: null } = {}): Promise<organisation> {
     try {
       const orgDetails = await this.prisma.organisation.update({
-        where: { id: orgId },
+        where: { ...onlyIf, id: orgId },
         data
       });
       return orgDetails;

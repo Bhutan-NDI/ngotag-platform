@@ -151,6 +151,6 @@ export class InvitedRegistrationService {
       this.logger.error(`Organisation ${org.id} could not be finished: ${error?.name ?? 'unknown error'}`);
       throw new InternalServerErrorException('Unable to create client');
     }
-    return this.organizations.completeRegistration(org, createOrgDto, userId, keycloakUserId);
+    return this.organizations.completeRegistration(org, createOrgDto, userId, keycloakUserId, true);
   }
 }

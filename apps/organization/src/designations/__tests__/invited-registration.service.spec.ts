@@ -1,5 +1,6 @@
 /* eslint-disable camelcase */
 import { RpcException } from '@nestjs/microservices';
+import { ClientRegistrationService } from '@credebl/client-registration';
 import { InvitedRegistrationService } from '../invited-registration.service';
 import { DesignationError, DesignationErrorCode } from '../designations.types';
 
@@ -20,8 +21,9 @@ const held = (extra: object = {}): object => ({
 function build(
   invitation: object | null,
   locked = true
-): Record<string, jest.Mock> & { register: () => Promise<unknown> } {
+): Record<string, jest.Mock> & { register: (invitationId?: string) => Promise<unknown> } {
   const mocks = {
+    lock: jest.fn().mockResolvedValue([{ locked }]),
     findInvitation: jest.fn().mockResolvedValue(invitation),
     claim: jest.fn().mockResolvedValue({ count: 1 }),
     otherMembers: jest.fn().mockResolvedValue(0),
@@ -37,7 +39,7 @@ function build(
     })
   };
   const prisma = {
-    $transaction: (work: (tx: object) => Promise<unknown>) => work({ $queryRaw: async () => [{ locked }] }),
+    $transaction: (work: (tx: object) => Promise<unknown>) => work({ $queryRaw: mocks.lock }),
     organisation_invitations: { findFirst: mocks.findInvitation },
     user_org_roles: { count: mocks.otherMembers }
   };
@@ -53,7 +55,9 @@ function build(
     } as never,
     { deleteOrgRoles: mocks.deleteOrgRoles } as never
   );
-  return { ...mocks, register: () => service.register({ ...DTO }, USER, KEYCLOAK_USER) } as never;
+  const register = (invitationId = DTO.invitationId): Promise<unknown> =>
+    service.register({ ...DTO, invitationId }, USER, KEYCLOAK_USER);
+  return { ...mocks, register } as never;
 }
 
 async function refused(work: Promise<unknown>, statusCode: number, message: RegExp): Promise<void> {
@@ -123,6 +127,15 @@ describe('InvitedRegistrationService', () => {
     expect(ctx.findInvitation).not.toHaveBeenCalled();
   });
 
+  it('locks each invitation separately, so officials do not hold each other up', async () => {
+    const ctx = build(held());
+    await ctx.register('invitation-1');
+    await ctx.register('invitation-2');
+    const [first, second] = ctx.lock.mock.calls.map(([, key]) => key);
+    expect(first).toContain('invitation-1');
+    expect(second).toContain('invitation-2');
+  });
+
   describe('once the invitation has an organisation', () => {
     const org = { id: 'org-1', name: NAME, idpId: null };
 
@@ -137,15 +150,32 @@ describe('InvitedRegistrationService', () => {
       ctx.fetchClientDetails.mockResolvedValue([{ id: 'half-made-client' }]);
 
       await expect(ctx.register()).resolves.toMatchObject({ id: 'org-1' });
+      // Only other people count as members: the failed attempt may have left the official's own owner role.
+      expect(ctx.otherMembers).toHaveBeenCalledWith({ where: { orgId: 'org-1', userId: { not: USER } } });
       expect(ctx.deleteClient).toHaveBeenCalledWith('half-made-client', 'token');
       expect(ctx.deleteOrgRoles).toHaveBeenCalledWith(USER, 'org-1');
       expect(ctx.completeRegistration).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'org-1' }),
         expect.objectContaining({ name: NAME }),
         USER,
-        KEYCLOAK_USER
+        KEYCLOAK_USER,
+        true
       );
       expect(ctx.createOrganization).not.toHaveBeenCalled();
+    });
+
+    it('finishes on the first retry with the real deleteClient, whose response refers to itself', async () => {
+      const ctx = build(held({ registeredOrg: { ...org } }));
+      const response: Record<string, unknown> = { status: 204 };
+      response.request = { res: response };
+      const real = new ClientRegistrationService(
+        { httpDelete: async () => response } as never,
+        { GetClientIdpURL: async () => 'https://keycloak.example.com/clients/half-made-client' } as never
+      );
+      ctx.fetchClientDetails.mockResolvedValue([{ id: 'half-made-client' }]);
+      ctx.deleteClient.mockImplementation((id: string, token: string) => real.deleteClient(id, token));
+
+      await expect(ctx.register()).resolves.toMatchObject({ id: 'org-1' });
     });
 
     it('never gives it back to someone other people have since joined or replaced', async () => {

@@ -175,7 +175,8 @@ export class OrganizationService {
     organizationDetails: organisation,
     createOrgDto: CreateOrganizationDto,
     userId: string,
-    keycloakUserId: string
+    keycloakUserId: string,
+    isRetry = false
   ): Promise<organisation> {
     // To return selective object data
     delete organizationDetails.lastChangedBy;
@@ -199,9 +200,11 @@ export class OrganizationService {
         idpId
       };
 
+      // A retry replaces the first attempt's client, so a first attempt that ends late must not save its own over it.
       const updatedOrg = await this.organizationRepository.updateOrganizationById(
         updateOrgData,
-        organizationDetails.id
+        organizationDetails.id,
+        isRetry ? {} : { idpId: null }
       );
 
       if (!updatedOrg) {
