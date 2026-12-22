@@ -31,7 +31,7 @@ export type UndoResult = { result: 'UNDONE' } | { result: 'RETRY'; reason: strin
 /** Step 4a, one attempt per call. The sync component records what it did, so a repeat resumes it. */
 export interface TrustRegistryListing {
   list(designationId: string, observation: ActivationObservation): Promise<ListingResult>;
-  /** E20: put back what `list` recorded before its first write. */
+  /** E20: put back what `list` recorded before its first write. One attempt; the resume worker retries (not built). */
   undo(designationId: string): Promise<UndoResult>;
 }
 
@@ -173,12 +173,25 @@ export class ActivationOrchestrator {
     reason: string,
     code?: string
   ): Promise<ActivationOutcome> {
-    await this.refuse(id, submittedBy, [{ check: step, code, observed: { reason } }]);
+    // Another instance may have activated it, and the listing is then the live one.
+    const current = await this.designations.get(id);
+    if (DesignationStatus.ACTIVE === current.status) {
+      return { outcome: 'ALREADY_ACTIVE', designation: current };
+    }
+    let unrecorded: { error: unknown } | null = null;
+    try {
+      await this.refuse(id, submittedBy, [{ check: step, code, observed: { reason } }]);
+    } catch (error) {
+      unrecorded = { error };
+    }
     let undone: UndoResult;
     try {
       undone = await this.listing.undo(id);
     } catch (error) {
       undone = { result: 'RETRY', reason: reasonOf(error) };
+    }
+    if (unrecorded) {
+      throw unrecorded.error;
     }
     return 'UNDONE' === undone.result
       ? { outcome: 'REFUSED', step, code, reason }

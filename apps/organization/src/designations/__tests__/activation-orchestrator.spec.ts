@@ -353,6 +353,39 @@ describe('ActivationOrchestrator', () => {
     });
   });
 
+  describe('putting the listing back', () => {
+    it.each([
+      [
+        'the register refuses',
+        {
+          activate: async (): Promise<unknown> =>
+            Promise.reject(new DesignationError(DesignationErrorCode.WRONG_STATE, 'moved on'))
+        }
+      ],
+      ['the DID has moved', { agent: null }]
+    ])('leaves it alone when %s but another run has activated the designation', async (_name, setup) => {
+      const { orchestrator, designations, listing } = build(setup);
+      designations.get
+        .mockResolvedValueOnce({ id: ID, status: 'PENDING' })
+        .mockResolvedValueOnce({ id: ID, status: 'ACTIVE' });
+
+      expect(await orchestrator.submit(ID, BY)).toMatchObject({
+        outcome: 'ALREADY_ACTIVE',
+        designation: { status: 'ACTIVE' }
+      });
+      expect(listing.undo).not.toHaveBeenCalled();
+      expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
+    });
+
+    it('still undoes when the refusal cannot be recorded, then reports that failure', async () => {
+      const { orchestrator, designations, listing } = build({ agent: null });
+      designations.recordActivationRefusal.mockRejectedValueOnce(new Error('audit write failed'));
+
+      await expect(orchestrator.submit(ID, BY)).rejects.toThrow('audit write failed');
+      expect(listing.undo).toHaveBeenCalledWith(ID);
+    });
+  });
+
   describe('submitting twice', () => {
     it('shares one run between two submits of the same designation made together', async () => {
       const { orchestrator, listing } = build();

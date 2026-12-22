@@ -24,6 +24,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   let prisma: PrismaClient;
   let service: DesignationsService;
   let orchestrator: ActivationOrchestrator;
+  let readings: PrismaActivationReadings;
+  let checksOverRegister: ActivationChecks;
   let beforeListing: () => Promise<void> = async (): Promise<void> => undefined;
   const listing = { list: jest.fn(), undo: jest.fn() };
   const principal = { accept: jest.fn() };
@@ -126,14 +128,14 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
       email: PRINCIPAL_EMAIL
     });
-    const readings = new PrismaActivationReadings(db);
-    const checks = new ActivationChecks(
+    readings = new PrismaActivationReadings(db);
+    checksOverRegister = new ActivationChecks(
       service,
       readings,
       { features: async (): Promise<Record<string, boolean>> => features },
       { email: PRINCIPAL_EMAIL }
     );
-    orchestrator = new ActivationOrchestrator(service, checks, readings, principal, listing);
+    orchestrator = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing);
   });
 
   beforeEach(async () => {
@@ -199,6 +201,29 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
     expect(await orchestrator.submit(id, ids.dorji)).toMatchObject({ outcome: 'ALREADY_ACTIVE' });
     expect(listing.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the listing when two instances activate the same designation at once', async () => {
+    const id = await acceptedKindN(ids.authority);
+    const other = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing);
+    let arrived = 0;
+    let release: () => void;
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    beforeListing = async (): Promise<void> => {
+      arrived += 1;
+      if (2 === arrived) {
+        release();
+      }
+      await both;
+    };
+
+    const results = await Promise.all([orchestrator.submit(id, ids.dorji), other.submit(id, ids.dorji)]);
+
+    expect(results.map((result) => result.outcome).sort()).toEqual(['ACTIVATED', 'ALREADY_ACTIVE']);
+    expect(listing.undo).not.toHaveBeenCalled();
+    expect((await stateOf(id)).status).toBe('ACTIVE');
   });
 
   it('refuses with every failed check recorded, and touches neither the principal nor the registry', async () => {
