@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 // eslint-disable-next-line camelcase
 import type { org_invitations as MemberInvitation } from '@prisma/client';
@@ -21,6 +21,10 @@ const STEP_DOWN_BACKOFF_MS = 500;
 const MAX_LISTED_ACCOUNTS = 50;
 /** The official's OWNER grant is made inside the acceptance's transaction, as an ordinary acceptance's is. */
 const KEYCLOAK_GRANT_TIMEOUT_MS = INVITATION_ANSWER_TX_TIMEOUT_MS - 5_000;
+/** Each Keycloak call after the commit; a stall counts as a failed attempt. */
+const STEP_DOWN_CALL_TIMEOUT_MS = 5_000;
+/** All Keycloak changes after the commit; what isn't done by then is recorded as outstanding (E16). */
+const STEP_DOWN_BUDGET_MS = 20_000;
 
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,6 +68,9 @@ export class HandoverAnswers {
     private readonly logger: Logger
   ) {}
 
+  /** The Keycloak time limits after the commit; tests shorten them. */
+  readonly limits = { callTimeoutMs: STEP_DOWN_CALL_TIMEOUT_MS, budgetMs: STEP_DOWN_BUDGET_MS };
+
   async accept(invitation: MemberInvitation, official: HandoverOfficial, idpId: string | null): Promise<SteppedDown[]> {
     const [owner, member] = await this.orgRoles();
     const idp = idpId ? await this.identityProvider(idpId, official.userId) : null;
@@ -73,7 +80,16 @@ export class HandoverAnswers {
 
     const { designationIds, steppedDown, others } = await this.prisma.$transaction(
       async (tx) => {
-        await tx.$queryRaw`SELECT 1 FROM "organisation" WHERE "id" = ${invitation.orgId}::uuid FOR UPDATE`;
+        // NO KEY UPDATE puts two handovers of one organisation one after the other, without blocking the rows that
+        // only reference it (their foreign keys take KEY SHARE) while the Keycloak grant below runs.
+        const [org] = await tx.$queryRaw<{ isProtected: boolean }[]>`
+          SELECT "isProtected" FROM "organisation" WHERE "id" = ${invitation.orgId}::uuid FOR NO KEY UPDATE`;
+        if (!org) {
+          throw new NotFoundException(ResponseMessages.organisation.error.orgNotFound);
+        }
+        if (org.isProtected) {
+          throw new ForbiddenException(ResponseMessages.organisation.error.protectedOrgHandover);
+        }
         const ids = await this.openDesignations(tx, invitation.id);
         await this.answer(tx, invitation, Invitation.ACCEPTED, official.userId);
 
@@ -201,11 +217,12 @@ export class HandoverAnswers {
   ): Promise<void> {
     const accounts = [{ ...official, keep: idp.owner }, ...others.map((account) => ({ ...account, keep: idp.member }))];
     const outstanding: string[] = [];
+    const deadline = Date.now() + this.limits.budgetMs;
     for (const { userId, keycloakUserId, keep } of accounts) {
       if (!keycloakUserId) {
         continue;
       }
-      if (!(await this.withRetries(() => this.keepOnly(idp, keycloakUserId, keep)))) {
+      if (!(await this.withRetries(() => this.keepOnly(idp, keycloakUserId, keep), deadline))) {
         outstanding.push(userId);
       }
     }
@@ -240,20 +257,34 @@ export class HandoverAnswers {
   }
 
   private async keepOnly(idp: IdentityProvider, keycloakUserId: string, keep: IClientRoles): Promise<void> {
-    await this.clientRegistration.createUserClientRole(idp.idpId, idp.token, keycloakUserId, [
-      { id: keep.id, name: keep.name }
-    ]);
-    const held = await this.clientRegistration.getUserClientRoles(idp.idpId, idp.token, keycloakUserId);
+    await this.clientRegistration.createUserClientRole(
+      idp.idpId,
+      idp.token,
+      keycloakUserId,
+      [{ id: keep.id, name: keep.name }],
+      this.limits.callTimeoutMs
+    );
+    const held = await this.clientRegistration.getUserClientRoles(
+      idp.idpId,
+      idp.token,
+      keycloakUserId,
+      this.limits.callTimeoutMs
+    );
     await this.clientRegistration.removeUserClientRoles(
       idp.idpId,
       idp.token,
       keycloakUserId,
-      held.filter((role) => role.id !== keep.id).map((role) => ({ id: role.id, name: role.name }))
+      held.filter((role) => role.id !== keep.id).map((role) => ({ id: role.id, name: role.name })),
+      this.limits.callTimeoutMs
     );
   }
 
-  private async withRetries(work: () => Promise<void>): Promise<boolean> {
+  /** Up to STEP_DOWN_ATTEMPTS tries, none started after the deadline. */
+  private async withRetries(work: () => Promise<void>, deadline: number): Promise<boolean> {
     for (let attempt = 1; attempt <= STEP_DOWN_ATTEMPTS; attempt++) {
+      if (Date.now() >= deadline) {
+        return false;
+      }
       try {
         await work();
         return true;

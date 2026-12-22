@@ -140,6 +140,9 @@ export class DesignationsService {
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
+      if (orgId) {
+        await this.requireDesignatable(store, orgId);
+      }
       const created = await store.create({
         kind: input.kind,
         holderType: DesignationHolderType.ORGANISATION,
@@ -632,6 +635,20 @@ export class DesignationsService {
       throw new DesignationError(
         E.IDENTITY_NOT_CONFIRMED,
         'Confirm your identity with your NDI wallet before you continue.'
+      );
+    }
+  }
+
+  /** A Kind E proposal names an organisation that exists and isn't the Platform Admin organisation. */
+  private async requireDesignatable(store: DesignationStore, orgId: string): Promise<void> {
+    const org = await store.organisation(orgId);
+    if (!org) {
+      throw new DesignationError(E.NOT_FOUND, 'The organisation was not found.');
+    }
+    if (org.isProtected) {
+      throw new DesignationError(
+        E.PROTECTED_ORGANISATION,
+        'The Platform Admin organisation cannot be designated: its handover would leave no Platform Admin.'
       );
     }
   }

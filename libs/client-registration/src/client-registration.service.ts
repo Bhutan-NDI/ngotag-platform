@@ -390,11 +390,11 @@ export class ClientRegistrationService {
   }
 
   /** The client roles mapped to the user in Keycloak. A failure is thrown. */
-  async getUserClientRoles(idpId: string, token: string, userId: string): Promise<IClientRoles[]> {
+  async getUserClientRoles(idpId: string, token: string, userId: string, timeoutMs?: number): Promise<IClientRoles[]> {
     const realmName = process.env.KEYCLOAK_REALM;
     const roles = await this.commonService.httpGet(
       await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId),
-      this.getAuthHeader(token)
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
     );
     return Array.isArray(roles) ? roles : [];
   }
@@ -404,7 +404,8 @@ export class ClientRegistrationService {
     idpId: string,
     token: string,
     userId: string,
-    roles: { id: string; name: string }[]
+    roles: { id: string; name: string }[],
+    timeoutMs?: number
   ): Promise<void> {
     if (!roles.length) {
       return;
@@ -412,7 +413,8 @@ export class ClientRegistrationService {
     const realmName = process.env.KEYCLOAK_REALM;
     await this.commonService.httpDelete(await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId), {
       ...this.getAuthHeader(token),
-      data: roles
+      data: roles,
+      ...(timeoutMs ? { timeout: timeoutMs } : {})
     });
   }
 

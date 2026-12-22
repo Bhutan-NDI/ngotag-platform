@@ -252,6 +252,31 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(await prisma.foundational_designations.count()).toBe(0);
     });
 
+    it('refuses the Platform Admin organisation, whose handover would leave no Platform Admin', async () => {
+      const orgId = randomUUID();
+      await prisma.organisation.create({
+        data: {
+          id: orgId,
+          name: `Protected ${orgId.slice(0, 8)}`,
+          isProtected: true,
+          createdBy: ids.officer,
+          lastChangedBy: ids.officer
+        }
+      });
+
+      const error = await refused(propose({ orgId }), DesignationErrorCode.PROTECTED_ORGANISATION);
+
+      expect(error.getStatus()).toBe(403);
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('answers not found, not a database error, for an organisation that does not exist', async () => {
+      const error = await refused(propose({ orgId: randomUUID() }), DesignationErrorCode.NOT_FOUND);
+
+      expect(error.getStatus()).toBe(404);
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
     it('refuses an official on a Kind N proposal, whose official is named on its invitation', async () => {
       await refused(
         propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialEmail: 'official@agency.bt' }),

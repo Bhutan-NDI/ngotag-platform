@@ -5,7 +5,7 @@
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so point it only at a throwaway
  * database (see designations.db.spec.ts for one way to make it).
  */
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 // eslint-disable-next-line camelcase
 import type { org_invitations as MemberInvitation } from '@prisma/client';
@@ -28,32 +28,61 @@ const CLIENT_ROLES = [
   { id: KC.member, name: 'member' }
 ];
 
-/** Keycloak's client role mappings, per Keycloak user; a user in `failing` refuses every write. */
+/**
+ * Keycloak's client role mappings, per Keycloak user. A user in `failing` refuses every write. A user in `stalled`
+ * gets no answer: the call fails once its timeout passes, as axios does, and never returns without one.
+ */
 class FakeKeycloak {
   readonly mappings = new Map<string, Set<string>>();
   readonly failing = new Set<string>();
+  readonly stalled = new Set<string>();
   readonly writes: string[] = [];
+  /** How long the next call for this user takes, in ms: the OWNER grant inside the transaction. */
+  readonly slow = new Map<string, number>();
 
   getManagementToken = jest.fn(async () => 'mgmt-token');
   getAllClientRoles = jest.fn(async () => CLIENT_ROLES);
 
-  createUserClientRole = jest.fn(async (_idp: string, _token: string, user: string, roles: { id: string }[]) => {
-    this.writes.push(`add:${user}`);
-    this.refuse(user);
-    const held = this.mappings.get(user) ?? new Set<string>();
-    roles.forEach((role) => held.add(role.id));
-    this.mappings.set(user, held);
-    return 'User client role is assigned';
-  });
-
-  getUserClientRoles = jest.fn(async (_idp: string, _token: string, user: string) =>
-    CLIENT_ROLES.filter((role) => this.mappings.get(user)?.has(role.id))
+  createUserClientRole = jest.fn(
+    async (_idp: string, _token: string, user: string, roles: { id: string }[], timeoutMs?: number) => {
+      this.writes.push(`add:${user}`);
+      await this.answer(user, timeoutMs);
+      this.refuse(user);
+      const held = this.mappings.get(user) ?? new Set<string>();
+      roles.forEach((role) => held.add(role.id));
+      this.mappings.set(user, held);
+      return 'User client role is assigned';
+    }
   );
 
-  removeUserClientRoles = jest.fn(async (_idp: string, _token: string, user: string, roles: { id: string }[]) => {
-    this.refuse(user);
-    roles.forEach((role) => this.mappings.get(user)?.delete(role.id));
+  getUserClientRoles = jest.fn(async (_idp: string, _token: string, user: string, timeoutMs?: number) => {
+    await this.answer(user, timeoutMs);
+    return CLIENT_ROLES.filter((role) => this.mappings.get(user)?.has(role.id));
   });
+
+  removeUserClientRoles = jest.fn(
+    async (_idp: string, _token: string, user: string, roles: { id: string }[], timeoutMs?: number) => {
+      await this.answer(user, timeoutMs);
+      this.refuse(user);
+      roles.forEach((role) => this.mappings.get(user)?.delete(role.id));
+    }
+  );
+
+  private async answer(user: string, timeoutMs?: number): Promise<void> {
+    if (this.slow.has(user)) {
+      const ms = this.slow.get(user);
+      this.slow.delete(user);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+    if (!this.stalled.has(user)) {
+      return;
+    }
+    if (!timeoutMs) {
+      await new Promise(() => undefined);
+    }
+    await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+    throw Object.assign(new Error(`timeout of ${timeoutMs}ms exceeded`), { name: 'AxiosError' });
+  }
 
   holds(user: string): string[] {
     return [...(this.mappings.get(user) ?? [])].sort();
@@ -352,6 +381,83 @@ class FakeKeycloak {
 
       expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
       expect(await prisma.user_org_roles.count({ where: { orgId: ids.authority, userId: ids.official } })).toBe(1);
+    });
+
+    it('does not hold up writes that only reference the organisation while the OWNER grant runs', async () => {
+      keycloak.slow.set(kc(ids.official), 1_500);
+      const { invitation } = await handedOver();
+
+      const accepting = answers.accept(invitation, official, 'idp-1');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const started = Date.now();
+      await prisma.user_activity.create({
+        data: {
+          userId: ids.staffMember,
+          orgId: ids.authority,
+          action: 'Test',
+          details: 'An unrelated write',
+          createdBy: ids.staffMember,
+          lastChangedBy: ids.staffMember
+        }
+      });
+      const waited = Date.now() - started;
+      await accepting;
+
+      expect(waited).toBeLessThan(500);
+    });
+
+    it('is refused for the Platform Admin organisation, changing nothing', async () => {
+      const orgId = randomUUID();
+      await prisma.organisation.create({
+        data: { id: orgId, name: `Protected ${orgId.slice(0, 8)}`, createdBy: ids.root, lastChangedBy: ids.root }
+      });
+      await prisma.user_org_roles.create({ data: { userId: ids.staffOwner, orgRoleId: ids.ownerRole, orgId } });
+      const { id, invitation } = await handedOver(orgId);
+      // Protected after the approval: propose refuses a protected organisation, so this is the only way here.
+      await prisma.organisation.update({ where: { id: orgId }, data: { isProtected: true } });
+
+      await expect(answers.accept(invitation, official, 'idp-1')).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(await rolesIn(orgId)).toEqual({ [ids.staffOwner]: ['owner'] });
+      expect((await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitation.id } })).status).toBe('pending');
+      expect(keycloak.createUserClientRole).not.toHaveBeenCalled();
+      expect((await auditOf(id)).map((entry) => entry.action)).not.toContain('DESIGNATION_HANDOVER_ACCEPTED');
+    });
+
+    it('counts a Keycloak call that gets no answer as a failed attempt, and records it as outstanding (E16)', async () => {
+      Object.assign(answers.limits, { callTimeoutMs: 50 });
+      keycloak.stalled.add(kc(ids.staffAdmin));
+      const { id, invitation } = await handedOver();
+
+      await answers.accept(invitation, official, 'idp-1');
+
+      expect(keycloak.writes.filter((write) => `add:${kc(ids.staffAdmin)}` === write)).toHaveLength(STEP_DOWN_ATTEMPTS);
+      expect(keycloak.holds(kc(ids.staffOwner))).toEqual([KC.member]);
+      expect((await auditOf(id)).at(-1)).toMatchObject({
+        action: 'DESIGNATION_HANDOVER_INCOMPLETE',
+        detail: { outstandingCount: 1, outstandingUserIds: [ids.staffAdmin] }
+      });
+    });
+
+    it('stops at its time budget and records every account not done as outstanding (E16)', async () => {
+      Object.assign(answers.limits, { callTimeoutMs: 100, budgetMs: 250 });
+      [ids.staffOwner, ids.staffAdmin, ids.staffMember].forEach((userId) => keycloak.stalled.add(kc(userId)));
+      const { id, invitation } = await handedOver();
+
+      const started = Date.now();
+      await answers.accept(invitation, official, 'idp-1');
+
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(keycloak.writes.filter((write) => write !== `add:${kc(ids.official)}`).length).toBeLessThan(
+        3 * STEP_DOWN_ATTEMPTS
+      );
+      expect((await auditOf(id)).at(-1)).toMatchObject({
+        action: 'DESIGNATION_HANDOVER_INCOMPLETE',
+        detail: {
+          outstandingCount: 3,
+          outstandingUserIds: expect.arrayContaining([ids.staffOwner, ids.staffAdmin, ids.staffMember])
+        }
+      });
     });
   });
 

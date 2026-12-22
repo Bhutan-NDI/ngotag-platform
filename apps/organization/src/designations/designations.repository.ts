@@ -106,6 +106,10 @@ export class PrismaDesignationStore implements DesignationStore {
     return 0 < count;
   }
 
+  async organisation(orgId: string): Promise<{ isProtected: boolean } | null> {
+    return this.db.organisation.findUnique({ where: { id: orgId }, select: { isProtected: true } });
+  }
+
   async findById(id: string): Promise<Designation | null> {
     const row = await this.db.foundational_designations.findUnique({ where: { id }, include: WITH_SCOPE });
     return row ? toDesignation(row) : null;
