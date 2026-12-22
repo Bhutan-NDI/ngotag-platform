@@ -3,6 +3,7 @@ import { PrismaService } from '@credebl/prisma-service';
 import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { escapeHtml } from '@credebl/common/common.utils';
+import { inviteeEmailFragment } from '@credebl/common/invitation-links';
 import { Designation, HandoverNotifier } from './designations.types';
 
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
@@ -43,7 +44,11 @@ export class EmailHandoverNotifier implements HandoverNotifier {
       const name = organisation?.name ?? 'your organisation';
       const front = process.env.FRONT_END_URL;
       const button = account
-        ? { label: 'Open your invitations', href: `${front}/sign-in?redirectTo=${encodeURIComponent('/invitations')}` }
+        ? {
+            label: 'Open your invitations',
+            // As the colleague invitation's link: Studio fills the address in at sign-in, and it stays out of every request.
+            href: `${front}/sign-in?redirectTo=${encodeURIComponent('/invitations')}${inviteeEmailFragment(officialEmail)}`
+          }
         : {
             label: 'Set up your account',
             href: `${front}/sign-up?invitationId=${encodeURIComponent(handoverInvitationId)}&email=${encodeURIComponent(
