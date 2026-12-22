@@ -504,7 +504,11 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     const invitationsOf = (orgId: string = ids.authority): ReturnType<PrismaClient['org_invitations']['findMany']> =>
       prisma.org_invitations.findMany({ where: { orgId }, orderBy: { createDateTime: 'asc' } });
 
-    const memberInvitation = async (email: string, orgId: string = ids.authority): Promise<string> =>
+    const memberInvitation = async (
+      email: string,
+      orgId: string = ids.authority,
+      status: 'pending' | 'accepted' | 'rejected' = 'pending'
+    ): Promise<string> =>
       (
         await prisma.org_invitations.create({
           data: {
@@ -512,7 +516,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
             lastChangedBy: ids.officer,
             userId: ids.officer,
             orgId,
-            status: 'pending',
+            status,
             orgRoles: [ids.memberRole],
             email
           }
@@ -565,6 +569,25 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(await auditDetailsOf(earlier)).toEqual([
         { action: 'ORG_MEMBER_INVITATION_REVOKED', detail: { designationId: id } }
       ]);
+    });
+
+    it('leaves an invitation the official already accepted or declined, and sends the handover', async () => {
+      const accepted = await memberInvitation(OFFICIAL, ids.authority, 'accepted');
+      const declined = await memberInvitation('Official@Agency.bt', ids.authority, 'rejected');
+      const { id } = await propose();
+
+      const approved = await service.approve(id, ids.pema);
+
+      const statuses = new Map((await invitationsOf()).map((row) => [row.id, row.status]));
+      expect(statuses).toEqual(
+        new Map([
+          [accepted, 'accepted'],
+          [declined, 'rejected'],
+          [approved.handoverInvitationId, 'pending']
+        ])
+      );
+      expect(await auditDetailsOf(accepted)).toEqual([]);
+      expect(await auditDetailsOf(declined)).toEqual([]);
     });
 
     it('leaves another designation’s handover alone, and sends its own', async () => {
