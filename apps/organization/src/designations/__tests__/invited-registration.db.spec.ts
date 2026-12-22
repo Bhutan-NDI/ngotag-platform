@@ -135,7 +135,9 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as never;
     const userOrgRoles = new UserOrgRolesService(new UserOrgRolesRepository(db, logger));
     const repository = new OrganizationRepository(db, logger, userOrgRoles);
-    designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
+    designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
+      email: null
+    });
     organizations = new OrganizationService(
       db,
       {} as never,
