@@ -49,7 +49,8 @@ const registerDesignations = (db: PrismaClient): RegisterInvitationDesignations 
   new RegisterInvitationDesignations(
     new DesignationsService(
       new PrismaDesignationStore(db as unknown as PrismaService),
-      new AnchoredIdentityCheck(db as unknown as PrismaService)
+      new AnchoredIdentityCheck(db as unknown as PrismaService),
+      { email: 'ndi-service@ndi.bt' }
     )
   );
 

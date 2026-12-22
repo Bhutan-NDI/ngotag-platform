@@ -3,6 +3,8 @@ import { PrismaService } from '@credebl/prisma-service';
 import { AuditEntry, AuditTransaction, append } from '@credebl/audit-chain';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { OrgRoles } from 'libs/org-roles/enums';
+import { Invitation } from '@credebl/enum/enum';
+import { memberInvitationAuditEntry } from '../member-invitation-audit';
 import {
   Activation,
   Designation,
@@ -118,7 +120,8 @@ export class PrismaDesignationStore implements DesignationStore {
     const where: Prisma.foundational_designationsWhereInput = {
       ...(filter.status ? { status: filter.status } : {}),
       ...(filter.kind ? { kind: filter.kind } : {}),
-      ...(filter.orgId ? { orgId: filter.orgId } : {})
+      ...(filter.orgId ? { orgId: filter.orgId } : {}),
+      ...(filter.approvedOnly ? { approvedBy: { not: null } } : {})
     };
     const [rows, total] = await Promise.all([
       this.db.foundational_designations.findMany({
@@ -253,6 +256,79 @@ export class PrismaDesignationStore implements DesignationStore {
         }
       })
     );
+  }
+
+  async lockForDecision(id: string): Promise<void> {
+    await this.db.$queryRaw`SELECT 1 FROM "foundational_designations" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  }
+
+  async lockOrganisation(orgId: string): Promise<void> {
+    // NO KEY UPDATE, so inserts that only reference the organisation are not held up.
+    await this.db.$queryRaw`SELECT 1 FROM "organisation" WHERE "id" = ${orgId}::uuid FOR NO KEY UPDATE`;
+  }
+
+  async ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean> {
+    const role = await this.verifierRole();
+    if (!role) {
+      return false;
+    }
+    const email = { equals: principalEmail, mode: Prisma.QueryMode.insensitive };
+    const [invited, member] = await Promise.all([
+      this.db.org_invitations.count({
+        where: { orgId, email, deletedAt: null, status: Invitation.PENDING, orgRoles: { has: role.id } }
+      }),
+      this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email } } })
+    ]);
+    return 0 < invited || 0 < member;
+  }
+
+  async grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string> {
+    const role = await this.verifierRole();
+    if (!role) {
+      throw new Error('The verifier role is missing');
+    }
+    // The same record and audit entry as the members screen writes, so the principal accepts it the usual way.
+    const created = await this.db.org_invitations.create({
+      data: {
+        email: principalEmail,
+        userId: grantedBy,
+        orgId,
+        orgRoles: [role.id],
+        status: Invitation.PENDING,
+        createdBy: grantedBy,
+        lastChangedBy: grantedBy
+      }
+    });
+    await append(
+      this.db as unknown as AuditTransaction,
+      memberInvitationAuditEntry('SENT', created, grantedBy, { orgRoleIds: [role.id] })
+    );
+    return created.id;
+  }
+
+  async organisationName(orgId: string): Promise<string | null> {
+    const org = await this.db.organisation.findUnique({ where: { id: orgId }, select: { name: true } });
+    return org?.name ?? null;
+  }
+
+  async namesOf(userIds: string[]): Promise<Map<string, string>> {
+    const users = await this.db.user.findMany({
+      where: { id: { in: userIds } },
+      select: { id: true, firstName: true, lastName: true, identityAnchor: { select: { verifiedName: true } } }
+    });
+    const names = new Map<string, string>();
+    for (const user of users) {
+      const name =
+        user.identityAnchor?.verifiedName || [user.firstName, user.lastName].filter(Boolean).join(' ') || null;
+      if (name) {
+        names.set(user.id, name);
+      }
+    }
+    return names;
+  }
+
+  private verifierRole(): Promise<{ id: string } | null> {
+    return this.db.org_roles.findFirst({ where: { name: OrgRoles.VERIFIER }, select: { id: true } });
   }
 
   private async changed(update: Promise<{ count: number }>): Promise<boolean> {
