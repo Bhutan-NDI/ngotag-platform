@@ -312,7 +312,6 @@ const registerDesignations = (db: PrismaClient): RegisterInvitationDesignations 
       orgName: 'Department of Revenue',
       purpose: 'BUSINESS_REGISTRATION' as never
     });
-    // FLOW-ORG-02 sets registeredOrgId once the agency is set up; it isn't built yet.
     await prisma.organisation_invitations.update({ where: { id: invitation.id }, data: { registeredOrgId: agency } });
     const organisations = new OrganizationRepository(
       prisma as unknown as PrismaService,

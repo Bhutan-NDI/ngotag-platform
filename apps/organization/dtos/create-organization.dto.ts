@@ -15,6 +15,7 @@ export class CreateOrganizationDto {
   countryId?: number;
   cityId?: number;
   stateId?: number;
+  invitationId?: string;
 }
 
 export class CreateUserRoleOrgDto {
