@@ -95,6 +95,15 @@ const isOk = (status: number): boolean => 200 <= status && 300 > status;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && 'object' === typeof value && !Array.isArray(value);
 
+/** The gateway's own words, which carry no secret, so NDI's alert can say why. */
+const reasonOf = (data: unknown): string =>
+  isRecord(data) && 'string' === typeof data.message ? data.message.slice(0, 200) : '';
+
+const withReason = (what: string, data: unknown): string => {
+  const reason = reasonOf(data);
+  return reason ? `${what}: ${reason}` : what;
+};
+
 /**
  * FLOW-ORG-02 step 4, D13, D23: the platform's gateway, as the NDI service principal. It signs in once and then
  * refreshes, since every sign-in is a session against SESSIONS_LIMIT; it signs in again only when the refresh fails.
@@ -127,10 +136,9 @@ export class HttpPrincipalGateway implements PrincipalGateway {
       return;
     }
     if (408 === status || 429 === status || 500 <= status) {
-      throw new PrincipalGatewayUnavailableError(String(status));
+      throw new PrincipalGatewayUnavailableError(withReason(String(status), data));
     }
-    const message = isRecord(data) && 'string' === typeof data.message ? data.message.slice(0, 200) : '';
-    throw new PrincipalGatewayRefusedError(status, message);
+    throw new PrincipalGatewayRefusedError(status, reasonOf(data));
   }
 
   private async send(url: string, body: unknown, token: string): Promise<Reply> {
@@ -164,7 +172,7 @@ export class HttpPrincipalGateway implements PrincipalGateway {
   private async open(): Promise<Session> {
     const refreshToken = this.session?.refreshToken;
     const renewed = refreshToken ? await this.token('/auth/refresh-token', { refreshToken }) : null;
-    this.session = renewed ?? (await this.signIn());
+    this.session = renewed && 'string' !== typeof renewed ? renewed : await this.signIn();
     return this.session;
   }
 
@@ -175,14 +183,14 @@ export class HttpPrincipalGateway implements PrincipalGateway {
 
   private async tokenOrFail(path: string, body: unknown): Promise<Session> {
     const session = await this.token(path, body);
-    if (!session) {
-      throw new PrincipalSignInError('the gateway did not give a session');
+    if ('string' === typeof session) {
+      throw new PrincipalSignInError(session);
     }
     return session;
   }
 
-  /** A session from the gateway's answer, or null when it refuses; an unreachable gateway is thrown. */
-  private async token(path: string, body: unknown): Promise<Session | null> {
+  /** A session from the gateway's answer, or why it gave none; an unreachable gateway is thrown. */
+  private async token(path: string, body: unknown): Promise<Session | string> {
     let reply: Reply;
     try {
       reply = await this.http.post(`${this.settings.gatewayUrl}${path}`, body, {
@@ -193,16 +201,16 @@ export class HttpPrincipalGateway implements PrincipalGateway {
       throw new PrincipalGatewayUnavailableError(errorName(error));
     }
     if (408 === reply.status || 429 === reply.status || 500 <= reply.status) {
-      throw new PrincipalGatewayUnavailableError(String(reply.status));
+      throw new PrincipalGatewayUnavailableError(withReason(String(reply.status), reply.data));
     }
     const data = isRecord(reply.data) && isRecord(reply.data.data) ? reply.data.data : null;
     if (!isOk(reply.status) || !data) {
-      return null;
+      return withReason(`the gateway answered ${reply.status}`, reply.data);
     }
     const { access_token, refresh_token, expires_in } = data;
     const seconds = Number(expires_in);
     if ('string' !== typeof access_token || 'string' !== typeof refresh_token || !(0 < seconds)) {
-      return null;
+      return 'the gateway did not give a session';
     }
     const lifetimeMs = seconds * 1000;
     return { accessToken: access_token, refreshToken: refresh_token, expiresAt: this.now() + lifetimeMs };

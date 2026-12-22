@@ -204,6 +204,35 @@ describe('HttpPrincipalGateway', () => {
     );
   });
 
+  it.each([
+    ['a wrong password', 401, 'Invalid credentials'],
+    ['a reached session limit', 400, 'Session limit reached'],
+    ['Keycloak refusing connections', 500, 'connect ECONNREFUSED keycloak']
+  ])("carries the gateway's words when sign-in fails with %s", async (_name, status, message) => {
+    const { http } = fake({ '/auth/signin': [{ status, data: { message } }] });
+    const error = await new HttpPrincipalGateway(SETTINGS, http).acceptInvitation(ORG, INVITATION).catch((e) => e);
+
+    expect(error).toBeInstanceOf(500 === status ? PrincipalGatewayUnavailableError : PrincipalSignInError);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain(SETTINGS.password);
+  });
+
+  it("carries the gateway's words when it answers an acceptance with a 5xx", async () => {
+    const { http } = fake({
+      '/auth/signin': [tokens(1)],
+      accept: [
+        {
+          status: 500,
+          data: { code: 'marketplace_user_limit_reached', message: 'Marketplace plan allows 1 Studio user' }
+        }
+      ]
+    });
+    const error = await new HttpPrincipalGateway(SETTINGS, http).acceptInvitation(ORG, INVITATION).catch((e) => e);
+
+    expect(error).toBeInstanceOf(PrincipalGatewayUnavailableError);
+    expect(error.message).toContain('500: Marketplace plan allows 1 Studio user');
+  });
+
   it('treats a sign-in the gateway cannot serve as unavailable, not as a bad password', async () => {
     const { http } = fake({ '/auth/signin': [{ status: 503, data: {} }] });
     await expect(new HttpPrincipalGateway(SETTINGS, http).acceptInvitation(ORG, INVITATION)).rejects.toBeInstanceOf(

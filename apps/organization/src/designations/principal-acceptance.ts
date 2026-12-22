@@ -29,15 +29,21 @@ export class PrismaPrincipalGrants implements PrincipalGrants {
     if (!role) {
       throw new Error('The verifier role is missing');
     }
-    const email = { equals: principalEmail, mode: 'insensitive' as const };
+    // The gateway compares the invitation's email exactly, and grants every role the invitation carries.
     const member = await this.prisma.user_org_roles.count({
-      where: { orgId, orgRoleId: role.id, user: { email } }
+      where: { orgId, orgRoleId: role.id, user: { email: principalEmail } }
     });
     if (0 < member) {
       return { state: 'MEMBER' };
     }
     const invitation = await this.prisma.org_invitations.findFirst({
-      where: { orgId, email, deletedAt: null, status: Invitation.PENDING, orgRoles: { has: role.id } },
+      where: {
+        orgId,
+        email: principalEmail,
+        deletedAt: null,
+        status: Invitation.PENDING,
+        orgRoles: { equals: [role.id] }
+      },
       orderBy: [{ createDateTime: 'asc' }, { id: 'asc' }],
       select: { id: true }
     });
