@@ -57,6 +57,7 @@ function buildService(
       }),
     getLedger: jest.fn().mockResolvedValue(NOT_APPLICABLE_LEDGER),
     getOrgDid: jest.fn().mockResolvedValue([]),
+    hasActiveDesignation: jest.fn().mockResolvedValue(false),
     persistDidWithUpdates: jest.fn().mockResolvedValue({ id: 'org-did-1' })
   };
 
@@ -297,5 +298,56 @@ describe("AgentServiceService.createDid — network check against the org's own 
     await result.catch((error) => expect(JSON.stringify(error)).toContain('The network is mismatched.'));
     expect(agentCall(service)).not.toHaveBeenCalled();
     expect(repository.persistDidWithUpdates).not.toHaveBeenCalled();
+  });
+});
+
+describe('AgentServiceService.createDid — a primary DID for an organisation with an active designation', () => {
+  const create = (service: AgentServiceService, method: string, isPrimaryDid: boolean): Promise<object> =>
+    service.createDid({ method, keyType: 'secp256k1', isPrimaryDid } as never, ORG_ID, { id: 'user-1' } as never);
+
+  it.each(['polygon', 'indy', 'key', 'web'])(
+    'refuses a primary did:%s before the agent is asked to create it',
+    async (method) => {
+      const { service, repository } = buildService();
+      repository.hasActiveDesignation.mockResolvedValue(true);
+      const agent = jest.spyOn(service as unknown as { getDidDetails: () => Promise<object> }, 'getDidDetails');
+
+      const error = await create(service, method, true).catch((e) => e);
+
+      expect(error.getError()).toMatchObject({ statusCode: 400, message: expect.stringContaining('did:ethr') });
+      expect(repository.hasActiveDesignation).toHaveBeenCalledWith(ORG_ID);
+      expect(agent).not.toHaveBeenCalled();
+      expect(repository.persistDidWithUpdates).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still creates a primary did:ethr, without reading the register', async () => {
+    const { service, repository } = buildService();
+    repository.hasActiveDesignation.mockResolvedValue(true);
+    mockAgentDidResponse(service, 'did:ethr:sepolia:0x1234567890abcdef1234567890abcdef12345678');
+
+    await create(service, 'ethr', true);
+
+    expect(repository.hasActiveDesignation).not.toHaveBeenCalled();
+    expect(repository.persistDidWithUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('still creates a DID of another method that is not made primary', async () => {
+    const { service, repository } = buildService();
+    repository.hasActiveDesignation.mockResolvedValue(true);
+    mockAgentDidResponse(service, 'did:key:z6Mk');
+
+    await create(service, 'key', false);
+
+    expect(repository.persistDidWithUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an organisation with no active designation free to use any method', async () => {
+    const { service, repository } = buildService();
+    mockAgentDidResponse(service, 'did:key:z6Mk');
+
+    await create(service, 'key', true);
+
+    expect(repository.persistDidWithUpdates).toHaveBeenCalledTimes(1);
   });
 });
