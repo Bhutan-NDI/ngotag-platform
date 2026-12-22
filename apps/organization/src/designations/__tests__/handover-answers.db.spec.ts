@@ -151,6 +151,68 @@ class FakeKeycloak {
 
   const official = { userId: ids.official, keycloakUserId: kc(ids.official) };
 
+  /** The advisory lock an audit record takes on its principal's chain, as @credebl/audit-chain names it. */
+  const auditLock = (orgId: string): string => `audit:ORGANISATION:${orgId}`;
+
+  /** Holds an organisation's audit lock in a transaction of its own until released. */
+  const holdAuditLock = async (orgId: string): Promise<() => Promise<void>> => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let taken!: () => void;
+    const isTaken = new Promise<void>((resolve) => (taken = resolve));
+    const done = prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${auditLock(orgId)}, 0))`;
+        taken();
+        await released;
+      },
+      { timeout: 30_000 }
+    );
+    await isTaken;
+    return async () => {
+      release();
+      await done;
+    };
+  };
+
+  /** Whether another transaction holds the organisation's audit lock now. */
+  const auditLockHeld = async (orgId: string): Promise<boolean> =>
+    prisma.$transaction(async (tx) => {
+      const [row] = await tx.$queryRaw<{ free: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${auditLock(orgId)}, 0)) AS "free"`;
+      return !row.free;
+    });
+
+  /** Until some transaction is waiting for an advisory lock. */
+  const someoneWaitsOnAnAuditLock = async (): Promise<void> => {
+    for (let tries = 0; 200 > tries; tries++) {
+      const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+        SELECT count(*)::int AS "waiting" FROM pg_locks WHERE "locktype" = 'advisory' AND NOT "granted"`;
+      if (waiting) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('Nothing waited on an audit lock');
+  };
+
+  /**
+   * Starts the answer while another transaction holds the Platform Admin organisation's audit lock, and reports whether
+   * the answer held the authority's audit lock while it waited.
+   */
+  const heldTheAuthorityLockFirst = async (answer: () => Promise<unknown>): Promise<boolean> => {
+    const release = await holdAuditLock(ids.adminOrg);
+    let answering: Promise<unknown> | undefined;
+    try {
+      answering = answer();
+      await someoneWaitsOnAnAuditLock();
+      return await auditLockHeld(ids.authority);
+    } finally {
+      await release();
+      await answering;
+    }
+  };
+
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
@@ -408,6 +470,35 @@ class FakeKeycloak {
       expect(waited).toBeLessThan(500);
     });
 
+    it('takes the audit locks in the order an approval does: the organisation’s before the Platform Admin’s', async () => {
+      const { invitation } = await handedOver();
+      expect(await heldTheAuthorityLockFirst(() => answers.accept(invitation, official, null))).toBe(true);
+    });
+
+    it('does not deadlock with the approval of another designation of the same organisation', async () => {
+      for (let round = 0; 8 > round; round++) {
+        const { invitation } = await handedOver();
+        const { id: next } = await designations.propose({
+          kind: DesignationKind.EXISTING_ORGANISATION,
+          proposedBy: ids.dorji,
+          legalBasis: 'Act',
+          scope: SCOPE,
+          orgId: ids.authority,
+          officialEmail: 'official@agency.bt'
+        });
+
+        const results = await Promise.allSettled([
+          answers.accept(invitation, official, null),
+          designations.approve(next, ids.pema)
+        ]);
+
+        expect(results.map((result) => ('rejected' === result.status ? String(result.reason) : 'ok'))).toEqual([
+          'ok',
+          'ok'
+        ]);
+      }
+    });
+
     it('is refused for the Platform Admin organisation, changing nothing', async () => {
       const orgId = randomUUID();
       await prisma.organisation.create({
@@ -485,6 +576,35 @@ class FakeKeycloak {
         detail: { designationIds: [id] }
       });
       expect((await auditOf(id)).at(-1)?.action).toBe('DESIGNATION_WITHDRAWN');
+    });
+
+    it('takes the audit locks in the order an approval does: the organisation’s before the Platform Admin’s', async () => {
+      const { invitation } = await handedOver();
+      expect(await heldTheAuthorityLockFirst(() => answers.decline(invitation, ids.official))).toBe(true);
+    });
+
+    it('does not deadlock with the approval of another designation of the same organisation', async () => {
+      for (let round = 0; 8 > round; round++) {
+        const { invitation } = await handedOver();
+        const { id: next } = await designations.propose({
+          kind: DesignationKind.EXISTING_ORGANISATION,
+          proposedBy: ids.dorji,
+          legalBasis: 'Act',
+          scope: SCOPE,
+          orgId: ids.authority,
+          officialEmail: 'official@agency.bt'
+        });
+
+        const results = await Promise.allSettled([
+          answers.decline(invitation, ids.official),
+          designations.approve(next, ids.pema)
+        ]);
+
+        expect(results.map((result) => ('rejected' === result.status ? String(result.reason) : 'ok'))).toEqual([
+          'ok',
+          'ok'
+        ]);
+      }
     });
 
     it('is refused once answered, and leaves the other designation of the organisation alone', async () => {

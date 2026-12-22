@@ -26,6 +26,12 @@ const STEP_DOWN_CALL_TIMEOUT_MS = 5_000;
 /** All Keycloak changes after the commit; what isn't done by then is recorded as outstanding (E16). */
 const STEP_DOWN_BUDGET_MS = 20_000;
 
+/**
+ * AUDIT_LOCK_ORDER. Each audit record locks its principal's chain until the transaction ends: an invitation's record
+ * the authority organisation's, a designation's the Platform Admin organisation's. Approving a Kind E designation
+ * and withdrawing one write the invitation's record first, so the handover's answers do too. In the opposite order,
+ * an answer and the approval of another designation of the same organisation could each wait on the other's lock.
+ */
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -141,6 +147,14 @@ export class HandoverAnswers {
           );
         }
 
+        // The invitation's record first: see AUDIT_LOCK_ORDER.
+        await append(
+          tx as unknown as AuditTransaction,
+          memberInvitationAuditEntry('ACCEPTED', invitation, official.userId, {
+            orgRoleIds: [owner.id],
+            designationIds: ids
+          })
+        );
         const join = { tx: tx as unknown as AuditTransaction };
         for (const id of ids) {
           await this.designations.recordHandover(
@@ -156,13 +170,6 @@ export class HandoverAnswers {
             join
           );
         }
-        await append(
-          tx as unknown as AuditTransaction,
-          memberInvitationAuditEntry('ACCEPTED', invitation, official.userId, {
-            orgRoleIds: [owner.id],
-            designationIds: ids
-          })
-        );
         return {
           designationIds: ids,
           steppedDown: changed,
@@ -187,6 +194,11 @@ export class HandoverAnswers {
       async (tx) => {
         const ids = await this.openDesignations(tx, invitation.id);
         await this.answer(tx, invitation, Invitation.REJECTED, userId);
+        // The invitation's record first: see AUDIT_LOCK_ORDER.
+        await append(
+          tx as unknown as AuditTransaction,
+          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: ids })
+        );
         const join = { tx: tx as unknown as AuditTransaction };
         for (const id of ids) {
           await this.designations.withdraw(
@@ -195,10 +207,6 @@ export class HandoverAnswers {
             join
           );
         }
-        await append(
-          tx as unknown as AuditTransaction,
-          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: ids })
-        );
       },
       { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
     );
