@@ -483,9 +483,9 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         status: DesignationStatus.WITHDRAWN,
         withdrawReason: 'DECLINED',
         reason: 'Not within our mandate',
-        withdrawnBy: officer,
         ndiAccessGranted: false
       });
+      expect((await register.get(id)).withdrawnBy).toBe(officer);
       expect(store.state.grants).toEqual([]);
       expect(notifier.declined).toHaveBeenCalledWith(
         expect.objectContaining({ id, createdBy: dorji, approvedBy: pema, reason: 'Not within our mandate' }),
@@ -602,6 +602,51 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         approvedByName: 'Pema Choden',
         viewerIsOwner: false
       });
+    });
+
+    it('returns only what the authority screen shows, leaving out NDI working data and any column added later', async () => {
+      const id = await approved();
+      const row = store.state.designations.get(id) as Designation;
+      store.state.designations.set(id, {
+        ...row,
+        infoRequestedBy: pema,
+        infoRequestedAt: new Date(),
+        infoRequest: 'Which section of the Act?',
+        infoRespondedAt: new Date(),
+        infoResponse: 'Section 4',
+        // A column the database row carries but `Designation` does not declare.
+        trustRegistryLastError: 'timeout'
+      } as Designation);
+
+      const shown = [
+        'id',
+        'kind',
+        'status',
+        'holderType',
+        'orgId',
+        'legalBasis',
+        'scope',
+        'approvedAt',
+        'acceptedBy',
+        'acceptedAt',
+        'activatedAt',
+        'effectiveFrom',
+        'effectiveTo',
+        'withdrawnAt',
+        'withdrawReason',
+        'reason',
+        'createDateTime',
+        'lastChangedDateTime',
+        'organisationName',
+        'proposedByName',
+        'approvedByName',
+        'ndiAccessGranted',
+        'viewerIsOwner',
+        'viewerIdentityConfirmed'
+      ].sort();
+      expect(Object.keys(await decisions.read(member, authority, id)).sort()).toEqual(shown);
+      expect(Object.keys((await decisions.list(member, authority))[0]).sort()).toEqual(shown);
+      expect(Object.keys(await decisions.accept(officer, authority, id)).sort()).toEqual(shown);
     });
 
     it('keeps a Kind E proposal from the authority until NDI approves it, and one NDI refused or withdrew first', async () => {
