@@ -46,8 +46,11 @@ import {
 } from './organisation-invitations/organisation-invitations.types';
 import { DesignationsService } from './designations/designations.service';
 import { PrismaDesignationStore } from './designations/designations.repository';
+import { DESIGNATION_STORE, NDI_SERVICE_PRINCIPAL, NdiServicePrincipal } from './designations/designations.types';
+import { DesignationsController } from './designations/designations.controller';
+import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
+import { EmailDesignationNotifier } from './designations/designation-notifier';
 import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
-import { DESIGNATION_STORE } from './designations/designations.types';
 @Module({
   imports: [
     ClientsModule.register([
@@ -70,7 +73,7 @@ import { DESIGNATION_STORE } from './designations/designations.types';
     CacheModule.register(),
     ScheduleModule.forRoot()
   ],
-  controllers: [OrganizationController, OrganisationInvitationsController],
+  controllers: [OrganizationController, OrganisationInvitationsController, DesignationsController],
   providers: [
     OrganizationService,
     OrganizationRepository,
@@ -100,14 +103,22 @@ import { DESIGNATION_STORE } from './designations/designations.types';
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier },
-    // The designation register (FLOW-ORG-02), which the invitation flow calls for a Kind N designation
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
+    // The designation register and the authority's decision on it
     DesignationsService,
+    DesignationDecisionsService,
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
       inject: [PrismaService]
     },
-    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations }
+    {
+      provide: NDI_SERVICE_PRINCIPAL,
+      useFactory: (): NdiServicePrincipal => ({
+        email: process.env.NDI_SERVICE_PRINCIPAL_EMAIL?.trim().toLowerCase() || null
+      })
+    },
+    { provide: DESIGNATION_NOTIFIER, useClass: EmailDesignationNotifier }
   ],
   exports: [OrganizationRepository]
 })
