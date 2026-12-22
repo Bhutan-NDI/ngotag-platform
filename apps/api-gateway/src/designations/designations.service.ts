@@ -4,7 +4,7 @@ import { NATSClient } from '@credebl/common/NATSClient';
 import { DESIGNATION_COMMANDS as CMD } from 'apps/organization/src/designations/designations.commands';
 import { ListDesignationsQueryDto, ProposeDesignationDto } from './dtos/designation.dto';
 
-/** Forwards to the organisation service. Only the user's id is sent; it reads the rest itself (S2, S3). */
+/** Forwards to the organisation service, which decides every rule against its own records. Only the user's id is sent (S2, S3). */
 @Injectable()
 export class DesignationsService {
   constructor(
@@ -44,7 +44,7 @@ export class DesignationsService {
     return this.nats.sendNatsMessage(this.proxy, CMD.resendHandover, { userId, designationId });
   }
 
-  list(userId: string, query: ListDesignationsQueryDto): Promise<unknown> {
+  listForPlatform(userId: string, query: ListDesignationsQueryDto): Promise<unknown> {
     const { status, kind, orgId, pageNumber, pageSize } = query;
     return this.nats.sendNatsMessage(this.proxy, CMD.list, {
       userId,
@@ -52,7 +52,23 @@ export class DesignationsService {
     });
   }
 
-  read(userId: string, designationId: string): Promise<unknown> {
+  readForPlatform(userId: string, designationId: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.read, { userId, designationId });
+  }
+
+  list(userId: string, orgId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.listForOrganisation, { userId, orgId });
+  }
+
+  read(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.readForOrganisation, { userId, orgId, designationId });
+  }
+
+  accept(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.accept, { userId, orgId, designationId });
+  }
+
+  decline(userId: string, orgId: string, designationId: string, reason: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.decline, { userId, orgId, designationId, reason });
   }
 }

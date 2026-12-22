@@ -22,8 +22,12 @@ import {
 } from '@nestjs/swagger';
 import { Response } from 'express';
 import { user } from '@prisma/client';
+import { OrgRoles } from 'libs/org-roles/enums';
 import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler';
 import { User } from '../authz/decorators/user.decorator';
+import { Roles } from '../authz/decorators/roles.decorator';
+import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { UserAccessGuard } from '../authz/guards/user-access-guard';
 import { ForbiddenErrorDto } from '../dtos/forbidden-error.dto';
 import { UnauthorizedErrorDto } from '../dtos/unauthorized-error.dto';
 import {
@@ -31,7 +35,12 @@ import {
   InformationResponseDto
 } from '../organisation-invitations/dtos/organisation-invitation.dto';
 import { DesignationsService } from './designations.service';
-import { DesignationReasonDto, ListDesignationsQueryDto, ProposeDesignationDto } from './dtos/designation.dto';
+import {
+  DeclineDesignationDto,
+  DesignationReasonDto,
+  ListDesignationsQueryDto,
+  ProposeDesignationDto
+} from './dtos/designation.dto';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -51,7 +60,7 @@ const uuid = new ParseUUIDPipe({ version: '4' });
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
 @ApiTags('designations')
 @Controller()
-export class DesignationsController {
+export class PlatformDesignationsController {
   constructor(private readonly designations: DesignationsService) {}
 
   @Post('/platform/designations')
@@ -70,14 +79,14 @@ export class DesignationsController {
   @Get('/platform/designations')
   @ApiOperation({ summary: 'List designations, newest first (Platform Admins)' })
   async list(@User() reqUser: user, @Query() query: ListDesignationsQueryDto, @Res() res: Response): Promise<Response> {
-    const data = await this.designations.list(reqUser.id, query);
+    const data = await this.designations.listForPlatform(reqUser.id, query);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designations fetched', data });
   }
 
   @Get('/platform/designations/:id')
   @ApiOperation({ summary: 'Read one designation (Platform Admins)' })
   async read(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
-    const data = await this.designations.read(reqUser.id, id);
+    const data = await this.designations.readForPlatform(reqUser.id, id);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation fetched', data });
   }
 
@@ -144,5 +153,79 @@ export class DesignationsController {
   ): Promise<Response> {
     const data = await this.designations.withdraw(reqUser.id, id, body.reason);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation withdrawn', data });
+  }
+}
+
+/** The authority's side of a designation; errors carry the register's code in `error`, e.g. IDENTITY_NOT_CONFIRMED. */
+@UseFilters(CustomExceptionFilter)
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
+@ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
+@ApiTags('designations')
+@Controller('orgs/:orgId/designations')
+export class DesignationsController {
+  constructor(private readonly designations: DesignationsService) {}
+
+  @Get()
+  @ApiOperation({ summary: "The organisation's foundational-issuer designations, newest first" })
+  @Roles(OrgRoles.OWNER, OrgRoles.ADMIN, OrgRoles.ISSUER, OrgRoles.VERIFIER, OrgRoles.MEMBER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard)
+  async list(@User() reqUser: user, @Param('orgId', uuid) orgId: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.list(reqUser.id, orgId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designations fetched', data });
+  }
+
+  @Get(':designationId')
+  @ApiOperation({
+    summary: 'What is being proposed (SCR-DSG-03)',
+    description:
+      'Readable by any member. viewerIsOwner and viewerIdentityConfirmed say whether the viewer can decide, or must first confirm their identity.'
+  })
+  @Roles(OrgRoles.OWNER, OrgRoles.ADMIN, OrgRoles.ISSUER, OrgRoles.VERIFIER, OrgRoles.MEMBER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard)
+  async read(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.read(reqUser.id, orgId, designationId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation fetched', data });
+  }
+
+  @Post(':designationId/accept')
+  @ApiOperation({
+    summary: "Accept the designation and grant NDI's service account VERIFIER",
+    description:
+      "OWNER, identity confirmed, in their own session: an organisation's client token is refused. Kind N, already accepted by its invitation, only grants NDI's access."
+  })
+  @Roles(OrgRoles.OWNER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard, UserAccessGuard)
+  async accept(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.accept(reqUser.id, orgId, designationId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation accepted', data });
+  }
+
+  @Post(':designationId/decline')
+  @ApiOperation({
+    summary: 'Decline the designation, with a reason',
+    description: 'OWNER, identity confirmed, in their own session. It ends WITHDRAWN and NDI is told.'
+  })
+  @Roles(OrgRoles.OWNER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard, UserAccessGuard)
+  async decline(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Body() body: DeclineDesignationDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.decline(reqUser.id, orgId, designationId, body.reason);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation declined', data });
   }
 }

@@ -16,7 +16,7 @@ describe('DesignationsController (NATS)', () => {
     read: jest.fn()
   };
   const logger = { error: jest.fn() } as unknown as Logger;
-  const controller = new DesignationsController(platform as unknown as PlatformDesignations, logger);
+  const controller = new DesignationsController(platform as unknown as PlatformDesignations, {} as never, logger);
 
   const rpcError = async (work: Promise<unknown>): Promise<Record<string, unknown>> => {
     const error = await work.then(

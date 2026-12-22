@@ -98,6 +98,12 @@ export interface Designation {
   scope: DesignationScopeItem[];
 }
 
+/** `invitationId` is null when the organisation had already granted NDI's service account its access. */
+export interface AcceptedDesignation {
+  designation: Designation;
+  invitationId: string | null;
+}
+
 export interface ProposeDesignationInput {
   kind: DesignationKind;
   proposedBy: string;
@@ -132,6 +138,8 @@ export interface DesignationFilter {
   status?: DesignationStatus;
   kind?: DesignationKind;
   orgId?: string;
+  /** Leaves out proposals NDI has not approved, and those it refused or withdrew before approving. */
+  approvedOnly?: boolean;
   page?: number;
   pageSize?: number;
 }
@@ -198,6 +206,13 @@ export interface HandoverNotifier {
   handoverSent(designation: Designation): Promise<boolean>;
 }
 
+export const NDI_SERVICE_PRINCIPAL = 'NDI_SERVICE_PRINCIPAL';
+
+/** The one platform account NDI's services sign in as; null when the environment has not set it. */
+export interface NdiServicePrincipal {
+  email: string | null;
+}
+
 /**
  * Where designations are kept. Every write is guarded by the status it expects and returns false when the
  * record has moved on, so two concurrent changes cannot both succeed. The database's triggers hold the same
@@ -247,6 +262,17 @@ export interface DesignationStore {
   sendHandoverInvitation(id: string, handover: Handover): Promise<string | null>;
   /** The member invitation's status, or null when there is no such invitation. */
   invitationStatus(invitationId: string): Promise<string | null>;
+  /** Holds the designation's row until the transaction ends, so an accept and a decline cannot both go through. */
+  lockForDecision(id: string): Promise<void>;
+  /** Holds the organisation's row, so two of its designations accepted at once cannot both grant NDI's access. */
+  lockOrganisation(orgId: string): Promise<void>;
+  /** A pending VERIFIER invitation or a VERIFIER membership; an accepted invitation whose member was removed doesn't count. */
+  ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean>;
+  /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */
+  grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string>;
+  organisationName(orgId: string): Promise<string | null>;
+  /** The verified name, else the profile name, of each user that has one. */
+  namesOf(userIds: string[]): Promise<Map<string, string>>;
 }
 
 export enum DesignationErrorCode {
@@ -274,7 +300,9 @@ export enum DesignationErrorCode {
   /** E5: another designation is ACTIVE for an entity type in scope. */
   ALREADY_ACTIVE = 'ALREADY_ACTIVE',
   /** The Platform Admin organisation is never designated: its handover would leave no Platform Admin. */
-  PROTECTED_ORGANISATION = 'PROTECTED_ORGANISATION'
+  PROTECTED_ORGANISATION = 'PROTECTED_ORGANISATION',
+  /** The environment has not named the NDI service principal, so its access cannot be granted or checked. */
+  NDI_PRINCIPAL_NOT_CONFIGURED = 'NDI_PRINCIPAL_NOT_CONFIGURED'
 }
 
 const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
@@ -294,7 +322,8 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.OFFICIAL_REQUIRED]: HttpStatus.BAD_REQUEST,
   [DesignationErrorCode.NOT_THE_PROPOSER]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT,
-  [DesignationErrorCode.PROTECTED_ORGANISATION]: HttpStatus.FORBIDDEN
+  [DesignationErrorCode.PROTECTED_ORGANISATION]: HttpStatus.FORBIDDEN,
+  [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
 export class DesignationError extends HttpException {

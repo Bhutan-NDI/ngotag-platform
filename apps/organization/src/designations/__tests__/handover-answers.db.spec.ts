@@ -202,7 +202,9 @@ class FakeKeycloak {
       }))
     });
     const db = prisma as unknown as PrismaService;
-    designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db));
+    designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
+      email: 'ndi-service@ndi.bt'
+    });
   });
 
   beforeEach(async () => {

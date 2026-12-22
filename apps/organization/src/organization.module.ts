@@ -46,12 +46,20 @@ import {
 } from './organisation-invitations/organisation-invitations.types';
 import { DesignationsService } from './designations/designations.service';
 import { PrismaDesignationStore } from './designations/designations.repository';
-import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
-import { DESIGNATION_STORE, HANDOVER_NOTIFIER } from './designations/designations.types';
+import {
+  DESIGNATION_STORE,
+  HANDOVER_NOTIFIER,
+  NDI_SERVICE_PRINCIPAL,
+  NdiServicePrincipal
+} from './designations/designations.types';
 import { DesignationsController } from './designations/designations.controller';
+import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
+import { EmailDesignationNotifier } from './designations/designation-notifier';
+import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
 import { PlatformDesignations } from './designations/platform-designations';
 import { EmailHandoverNotifier } from './designations/handover-notifier';
 import { HandoverAnswers } from './designations/handover-answers';
+
 @Module({
   imports: [
     ClientsModule.register([
@@ -104,8 +112,10 @@ import { HandoverAnswers } from './designations/handover-answers';
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier },
-    // The designation register (FLOW-ORG-02), which the invitation flow calls for a Kind N designation
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
+    // The designation register and the authority's decision on it
     DesignationsService,
+    DesignationDecisionsService,
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
@@ -116,7 +126,14 @@ import { HandoverAnswers } from './designations/handover-answers';
     PlatformDesignations,
     { provide: HANDOVER_NOTIFIER, useClass: EmailHandoverNotifier },
     // The official's answer to a handover invitation (A1a, E14)
-    HandoverAnswers
+    HandoverAnswers,
+    {
+      provide: NDI_SERVICE_PRINCIPAL,
+      useFactory: (): NdiServicePrincipal => ({
+        email: process.env.NDI_SERVICE_PRINCIPAL_EMAIL?.trim().toLowerCase() || null
+      })
+    },
+    { provide: DESIGNATION_NOTIFIER, useClass: EmailDesignationNotifier }
   ],
   exports: [OrganizationRepository]
 })

@@ -96,3 +96,11 @@ export class ListDesignationsQueryDto {
   @Max(100)
   pageSize?: number;
 }
+
+export class DeclineDesignationDto {
+  @ApiProperty({ description: "The officer's reason, recorded on the designation and sent to NDI" })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  reason: string;
+}
