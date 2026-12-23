@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 // eslint-disable-next-line camelcase
 import type { org_invitations as MemberInvitation } from '@prisma/client';
@@ -12,7 +12,12 @@ import { OrgRoles } from 'libs/org-roles/enums';
 import { INVITATION_ANSWER_TX_TIMEOUT_MS } from '../../repositories/organization.repository';
 import { memberInvitationAuditEntry } from '../member-invitation-audit';
 import { DesignationsService } from './designations.service';
-import { DesignationStatus, DesignationWithdrawReason } from './designations.types';
+import {
+  DesignationStatus,
+  DesignationWithdrawReason,
+  NDI_SERVICE_PRINCIPAL,
+  NdiServicePrincipal
+} from './designations.types';
 
 /** Each account's identity-provider write is tried this many times before it is left to P8 (E16). */
 export const STEP_DOWN_ATTEMPTS = 3;
@@ -25,6 +30,8 @@ const KEYCLOAK_GRANT_TIMEOUT_MS = INVITATION_ANSWER_TX_TIMEOUT_MS - 5_000;
 const STEP_DOWN_CALL_TIMEOUT_MS = 5_000;
 /** All Keycloak changes after the commit; what isn't done by then is recorded as outstanding (E16). */
 const STEP_DOWN_BUDGET_MS = 20_000;
+/** Q7, P8: the roles NDI's service principal keeps at the handover, of those it holds, when one is VERIFIER. */
+const PRINCIPAL_KEEPS: string[] = [OrgRoles.VERIFIER, OrgRoles.MEMBER];
 
 /**
  * AUDIT_LOCK_ORDER. Each audit record locks its principal's chain until the transaction ends: an invitation's record
@@ -40,7 +47,7 @@ export interface HandoverOfficial {
   keycloakUserId: string | null;
 }
 
-/** An account stepped down to MEMBER at the handover, with the roles it held. */
+/** An account stepped down at the handover, to MEMBER or, for NDI's service principal, to its VERIFIER; with the roles it held. */
 export interface SteppedDown {
   userId: string;
   roles: string[];
@@ -51,13 +58,33 @@ interface IdentityProvider {
   token: string;
   owner: IClientRoles;
   member: IClientRoles;
+  /** Every role of the organisation's client, so the service principal's VERIFIER can be kept. */
+  roles: IClientRoles[];
+}
+
+/** An account other than the official, with the roles it holds in the organisation and those it keeps. */
+interface OtherAccount {
+  userId: string;
+  keycloakUserId: string | null;
+  roles: string[];
+  /** The rows of roles it gives up. */
+  dropped: string[];
+  keeps: string[];
+}
+
+/** Whoever goes to Keycloak after the commit, with the roles to keep there. */
+interface AlignedAccount {
+  userId: string;
+  keycloakUserId: string | null;
+  keeps: string[];
 }
 
 /**
  * FLOW-ORG-02 A1a, E14, S8: the official's answer to a Kind E handover invitation.
  *
  * Accepting makes the official the organisation's only OWNER and replaces every other account's roles with MEMBER;
- * nobody is removed. The database changes, the official's OWNER grant in Keycloak and the audit records are one
+ * nobody is removed. NDI's service principal keeps its VERIFIER (Q7, P8), so the organisation's other designations
+ * can still be verified in its name; any other role it holds goes. The database changes, the official's OWNER grant in Keycloak and the audit records are one
  * transaction. The other accounts' Keycloak roles follow it, each retried; any still outstanding are recorded, and
  * P8 refuses activation until they are fixed (E16). The organisation's row is locked first, so two handovers of one
  * organisation are answered one after the other.
@@ -71,7 +98,8 @@ export class HandoverAnswers {
     private readonly prisma: PrismaService,
     private readonly designations: DesignationsService,
     private readonly clientRegistration: ClientRegistrationService,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal
   ) {}
 
   /** The Keycloak time limits after the commit; tests shorten them. */
@@ -111,20 +139,23 @@ export class HandoverAnswers {
 
         const held = await tx.user_org_roles.findMany({
           where: { orgId: invitation.orgId, userId: { not: official.userId } },
-          select: { userId: true, orgRole: { select: { name: true } }, user: { select: { keycloakUserId: true } } }
+          select: {
+            id: true,
+            userId: true,
+            orgRole: { select: { name: true } },
+            user: { select: { keycloakUserId: true, email: true } }
+          }
         });
-        const byAccount = new Map<string, { roles: string[]; keycloakUserId: string | null }>();
-        for (const row of held) {
-          const account = byAccount.get(row.userId) ?? { roles: [], keycloakUserId: row.user.keycloakUserId };
-          account.roles.push(row.orgRole.name);
-          byAccount.set(row.userId, account);
-        }
-        const changed: SteppedDown[] = [...byAccount.entries()]
-          .filter(([, account]) => !(1 === account.roles.length && OrgRoles.MEMBER === account.roles[0]))
-          .map(([userId, account]) => ({ userId, roles: [...new Set(account.roles)].sort() }))
+        const accounts = this.otherAccounts(held);
+        const changed: SteppedDown[] = accounts
+          .filter((account) => account.dropped.length)
+          .map(({ userId, roles }) => ({ userId, roles: [...new Set(roles)].sort() }))
           .sort((a, b) => a.userId.localeCompare(b.userId));
-        if (changed.length) {
-          const userIds = changed.map((account) => account.userId);
+        const toMember = accounts.filter(
+          (account) => account.dropped.length && !account.keeps.includes(OrgRoles.VERIFIER)
+        );
+        if (toMember.length) {
+          const userIds = toMember.map((account) => account.userId);
           await tx.user_org_roles.deleteMany({ where: { orgId: invitation.orgId, userId: { in: userIds } } });
           await tx.user_org_roles.createMany({
             data: userIds.map((userId) => ({
@@ -134,6 +165,13 @@ export class HandoverAnswers {
               ...(idp ? { idpRoleId: idp.member.id } : {})
             }))
           });
+        }
+        // The service principal's VERIFIER row, and its MEMBER row if it has one, stay as they are.
+        const principalDrops = accounts
+          .filter((account) => account.keeps.includes(OrgRoles.VERIFIER))
+          .flatMap((account) => account.dropped);
+        if (principalDrops.length) {
+          await tx.user_org_roles.deleteMany({ where: { id: { in: principalDrops } } });
         }
 
         // After the claim, so an answered or revoked invitation never reaches Keycloak; before the audit records.
@@ -173,10 +211,7 @@ export class HandoverAnswers {
         return {
           designationIds: ids,
           steppedDown: changed,
-          others: [...byAccount.entries()].map(([userId, account]) => ({
-            userId,
-            keycloakUserId: account.keycloakUserId
-          }))
+          others: accounts.map(({ userId, keycloakUserId, keeps }) => ({ userId, keycloakUserId, keeps }))
         };
       },
       { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
@@ -213,17 +248,57 @@ export class HandoverAnswers {
   }
 
   /**
-   * After the acceptance commits: the official keeps OWNER alone and everyone else MEMBER alone in Keycloak too. Each
-   * account gets its role before the others are removed, so a failure part-way never leaves it with none.
+   * Each account but the official's, with the roles it gives up. Everyone keeps MEMBER alone, except NDI's service
+   * principal when it holds VERIFIER: it keeps that, and MEMBER if it has it (Q7, P8). It is matched by email, as its
+   * VERIFIER invitation is.
+   */
+  private otherAccounts(
+    held: {
+      id: string;
+      userId: string;
+      orgRole: { name: string };
+      user: { keycloakUserId: string | null; email: string | null };
+    }[]
+  ): OtherAccount[] {
+    const principalEmail = this.principal.email?.toLowerCase() ?? null;
+    const byAccount = new Map<string, { keycloakUserId: string | null; email: string | null; rows: typeof held }>();
+    for (const row of held) {
+      const account = byAccount.get(row.userId) ?? {
+        keycloakUserId: row.user.keycloakUserId,
+        email: row.user.email,
+        rows: []
+      };
+      account.rows.push(row);
+      byAccount.set(row.userId, account);
+    }
+    return [...byAccount.entries()].map(([userId, account]) => {
+      const roles = account.rows.map((row) => row.orgRole.name);
+      const isPrincipal = null !== principalEmail && principalEmail === account.email?.toLowerCase();
+      const keeps =
+        isPrincipal && roles.includes(OrgRoles.VERIFIER)
+          ? PRINCIPAL_KEEPS.filter((role) => roles.includes(role))
+          : [OrgRoles.MEMBER as string];
+      const dropped = account.rows.filter((row) => !keeps.includes(row.orgRole.name)).map((row) => row.id);
+      return { userId, keycloakUserId: account.keycloakUserId, roles, dropped, keeps };
+    });
+  }
+
+  /**
+   * After the acceptance commits: the official keeps OWNER alone and everyone else MEMBER alone in Keycloak too, the
+   * service principal its VERIFIER. Each account gets its roles before the others are removed, so a failure part-way
+   * never leaves it with none.
    */
   private async alignIdentityProvider(
     idp: IdentityProvider,
     invitation: MemberInvitation,
     official: HandoverOfficial,
-    others: { userId: string; keycloakUserId: string | null }[],
+    others: AlignedAccount[],
     designationIds: string[]
   ): Promise<void> {
-    const accounts = [{ ...official, keep: idp.owner }, ...others.map((account) => ({ ...account, keep: idp.member }))];
+    const accounts = [
+      { ...official, keep: [idp.owner] },
+      ...others.map((account) => ({ ...account, keep: this.clientRolesFor(idp, account.keeps) }))
+    ];
     const outstanding: string[] = [];
     const deadline = Date.now() + this.limits.budgetMs;
     for (const { userId, keycloakUserId, keep } of accounts) {
@@ -264,12 +339,19 @@ export class HandoverAnswers {
     }
   }
 
-  private async keepOnly(idp: IdentityProvider, keycloakUserId: string, keep: IClientRoles): Promise<void> {
+  /** The client roles of these role names; MEMBER when the client has none of them. */
+  private clientRolesFor(idp: IdentityProvider, names: string[]): IClientRoles[] {
+    const roles = idp.roles.filter((role) => names.includes(role.name));
+    return roles.length ? roles : [idp.member];
+  }
+
+  private async keepOnly(idp: IdentityProvider, keycloakUserId: string, keep: IClientRoles[]): Promise<void> {
+    const keepIds = keep.map((role) => role.id);
     await this.clientRegistration.createUserClientRole(
       idp.idpId,
       idp.token,
       keycloakUserId,
-      [{ id: keep.id, name: keep.name }],
+      keep.map((role) => ({ id: role.id, name: role.name })),
       this.limits.callTimeoutMs
     );
     const held = await this.clientRegistration.getUserClientRoles(
@@ -282,7 +364,7 @@ export class HandoverAnswers {
       idp.idpId,
       idp.token,
       keycloakUserId,
-      held.filter((role) => role.id !== keep.id).map((role) => ({ id: role.id, name: role.name })),
+      held.filter((role) => !keepIds.includes(role.id)).map((role) => ({ id: role.id, name: role.name })),
       this.limits.callTimeoutMs
     );
   }
@@ -363,6 +445,6 @@ export class HandoverAnswers {
     if (!owner || !member) {
       throw new NotFoundException(ResponseMessages.organisation.error.invitationRoleNotInIdp);
     }
-    return { idpId, token, owner, member };
+    return { idpId, token, owner, member, roles };
   }
 }
