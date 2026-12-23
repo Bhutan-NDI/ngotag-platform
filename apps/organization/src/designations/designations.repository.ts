@@ -396,12 +396,18 @@ export class PrismaDesignationStore implements DesignationStore {
     if (!role) {
       return false;
     }
-    const email = { equals: principalEmail, mode: Prisma.QueryMode.insensitive };
+    // As strict as step 4's lookup: it accepts only an invitation for VERIFIER alone, to exactly this address.
     const [invited, member] = await Promise.all([
       this.db.org_invitations.count({
-        where: { orgId, email, deletedAt: null, status: Invitation.PENDING, orgRoles: { has: role.id } }
+        where: {
+          orgId,
+          email: principalEmail,
+          deletedAt: null,
+          status: Invitation.PENDING,
+          orgRoles: { equals: [role.id] }
+        }
       }),
-      this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email } } })
+      this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email: principalEmail } } })
     ]);
     return 0 < invited || 0 < member;
   }

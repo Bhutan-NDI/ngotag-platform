@@ -142,7 +142,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         { id: ids.member, email: 'member@agency.bt', isEmailVerified: true },
         { id: ids.bare, email: 'bare@ndi.bt', isEmailVerified: true },
         { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true },
-        { id: ids.principal, email: 'NDI-Service@ndi.bt', isEmailVerified: true }
+        { id: ids.principal, email: PRINCIPAL, isEmailVerified: true }
       ]
     });
     await prisma.user_identity_anchor.createMany({
@@ -771,6 +771,38 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       ]);
     });
 
+    it.each([
+      [
+        'for VERIFIER and another role',
+        (): Record<string, unknown> => ({ orgRoles: [ids.verifierRole, ids.memberRole] })
+      ],
+      ['to the address in another case', (): Record<string, unknown> => ({ email: PRINCIPAL.toUpperCase() })]
+    ])('still issues it when a pending invitation is %s, which step 4 cannot accept', async (_what, extra) => {
+      await prisma.org_invitations.create({
+        data: {
+          email: PRINCIPAL,
+          userId: ids.officer,
+          orgId: ids.authority,
+          orgRoles: [ids.verifierRole],
+          status: 'pending',
+          createdBy: ids.officer,
+          lastChangedBy: ids.officer,
+          ...extra()
+        }
+      });
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+
+      const { invitationId } = await acceptAsOfficial(id, ids.officer);
+
+      expect(invitationId).not.toBeNull();
+      expect(await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitationId } })).toMatchObject({
+        email: PRINCIPAL,
+        orgRoles: [ids.verifierRole],
+        status: 'pending'
+      });
+    });
+
     it("issues NDI's principal a VERIFIER invitation from the owner, in the same change (A2, S5)", async () => {
       const id = await accepted();
       const grants = await prisma.org_invitations.findMany({ where: { orgId: ids.authority, email: PRINCIPAL } });
@@ -1162,18 +1194,29 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     const join = (orgId: string, orgRoleId: string): Promise<unknown> =>
       prisma.user_org_roles.create({ data: { userId: ids.principal, orgId, orgRoleId } });
 
+    const lookalike = randomUUID();
+
     afterEach(async () => {
-      await prisma.user_org_roles.deleteMany({ where: { userId: ids.principal } });
+      await prisma.user_org_roles.deleteMany({ where: { userId: { in: [ids.principal, lookalike] } } });
+      await prisma.user.deleteMany({ where: { id: lookalike } });
     });
 
-    it('counts a pending VERIFIER invitation, or a VERIFIER membership, whatever the case of the address', async () => {
+    it('counts a pending invitation for VERIFIER alone, or a VERIFIER membership, at the configured address', async () => {
       expect(await granted()).toBe(false);
-      await invite({ email: PRINCIPAL.toUpperCase() });
+      await invite();
       expect(await granted()).toBe(true);
       await prisma.org_invitations.deleteMany();
-      // The seeded account's address is in mixed case.
       await join(ids.authority, ids.verifierRole);
       expect(await granted()).toBe(true);
+    });
+
+    it('does not count a membership held by the same address in another case', async () => {
+      await prisma.user.create({ data: { id: lookalike, email: PRINCIPAL.toUpperCase(), isEmailVerified: true } });
+      await prisma.user_org_roles.create({
+        data: { userId: lookalike, orgId: ids.authority, orgRoleId: ids.verifierRole }
+      });
+
+      expect(await granted()).toBe(false);
     });
 
     it.each([
@@ -1181,7 +1224,12 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       ['that was deleted', (): Record<string, unknown> => ({ deletedAt: new Date() })],
       ['for another role', (): Record<string, unknown> => ({ orgRoles: [ids.memberRole] })],
       ['already answered', (): Record<string, unknown> => ({ status: 'accepted' })],
-      ['to another address', (): Record<string, unknown> => ({ email: 'someone@ndi.bt' })]
+      ['to another address', (): Record<string, unknown> => ({ email: 'someone@ndi.bt' })],
+      ['to the address in another case', (): Record<string, unknown> => ({ email: PRINCIPAL.toUpperCase() })],
+      [
+        'for VERIFIER and another role',
+        (): Record<string, unknown> => ({ orgRoles: [ids.verifierRole, ids.memberRole] })
+      ]
     ])('does not count an invitation %s', async (_what, extra) => {
       await invite(extra());
       expect(await granted()).toBe(false);
