@@ -70,6 +70,8 @@ describe('the agency and admin invitation email (Kind O, Kind A)', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].emailText).toContain(link);
       expect(sent[0].emailHtml).toContain(`href="${link}"`);
+      // Click tracking off, so the email provider never stores the link and the address in it.
+      expect(sent[0].emailHtml).toContain(`<a clicktracking=off href="${link}"`);
       // Nothing before the # carries the address, so no request does.
       expect(link.split('#')[0]).not.toContain('email');
     }

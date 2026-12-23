@@ -241,7 +241,8 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     email.emailText = [...paragraphs, button ? `${button.label}: ${button.href}` : ''].filter(Boolean).join('\n\n');
     email.emailHtml = [
       ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
-      button ? `<p><a href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
+      // clicktracking=off, as the colleague template sets: a tracked link would keep the invitee's address.
+      button ? `<p><a clicktracking=off href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
     ].join('');
     return this.emailService.sendEmail(email);
   }
