@@ -1,10 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AuditTransaction, redactLinks } from '@credebl/audit-chain';
+import { AuditDetail, AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
   IDENTITY_CONFIRMATION_CHECK,
   IdentityConfirmationCheck
 } from '../organisation-invitations/organisation-invitations.types';
 import {
+  AcceptedDesignation,
+  ActivationFailure,
   ActivationInput,
   DEFAULT_PAGE_SIZE,
   DESIGNATION_STORE,
@@ -18,12 +20,15 @@ import {
   DesignationStatus,
   DesignationStore,
   DesignationWithdrawReason,
+  Incumbent,
   MAX_CREDENTIAL_TYPES,
   MAX_LEGAL_BASIS,
   MAX_PAGE_SIZE,
   MAX_REASON,
   MAX_SCOPE_ITEMS,
   MAX_SCOPE_TEXT,
+  NDI_SERVICE_PRINCIPAL,
+  NdiServicePrincipal,
   ProposeDesignationInput,
   REASON_REQUIRED,
   WITHDRAWN_BY_NO_ONE,
@@ -98,7 +103,8 @@ const cut = (text: string | null): string | null =>
 export class DesignationsService {
   constructor(
     @Inject(DESIGNATION_STORE) private readonly store: DesignationStore,
-    @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck
+    @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck,
+    @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal
   ) {}
 
   async propose(input: ProposeDesignationInput, join: Joined = {}): Promise<Designation> {
@@ -183,9 +189,11 @@ export class DesignationsService {
     }
   }
 
-  /** P2: an OWNER of the authority's organisation accepts, after approval. */
-  async accept(id: string, acceptedBy: string, join: Joined = {}): Promise<Designation> {
+  /** An owner accepts and, in the same transaction, invites NDI's service account as VERIFIER; Kind N arrives already accepted. */
+  async accept(id: string, acceptedBy: string, join: Joined = {}): Promise<AcceptedDesignation> {
+    const principalEmail = this.principalEmail();
     return this.run(join, async (store) => {
+      await store.lockForDecision(id);
       const found = await this.pending(store, id);
       if (!found.approvedBy) {
         throw new DesignationError(E.NOT_APPROVED, 'This designation has not been approved yet.');
@@ -193,26 +201,115 @@ export class DesignationsService {
       if (!found.orgId) {
         throw new DesignationError(E.ORGANISATION_REQUIRED, 'This designation has no organisation yet.');
       }
-      if (found.acceptedBy) {
-        throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
-      }
       if (!(await store.isOwner(acceptedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
       await this.requireAnchored(acceptedBy);
-      if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+      await store.lockOrganisation(found.orgId);
+      const granted = await store.ndiAccessGranted(found.orgId, principalEmail);
+      if (found.acceptedBy && granted) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
+      }
+      if (!found.acceptedBy && !(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      // The grant's audit record comes first, so accepts and approvals take the two audit locks in the same order and can't deadlock.
+      const invitationId = granted ? null : await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
+      if (!found.acceptedBy) {
+        await store.appendAudit({
+          actorType: 'USER',
+          actorId: acceptedBy,
+          action: 'DESIGNATION_ACCEPTED',
+          subjectType: SUBJECT,
+          subjectId: id,
+          detail: { orgId: found.orgId }
+        });
+      }
+      if (invitationId) {
+        await store.appendAudit({
+          actorType: 'USER',
+          actorId: acceptedBy,
+          action: 'DESIGNATION_NDI_ACCESS_GRANTED',
+          subjectType: SUBJECT,
+          subjectId: id,
+          detail: { orgId: found.orgId, invitationId }
+        });
+      }
+      return { designation: await this.reload(store, id), invitationId };
+    });
+  }
+
+  /** An owner declines, with a reason, before NDI's access is granted; nothing is created in the organisation. */
+  async decline(id: string, declinedBy: string, reason: string, join: Joined = {}): Promise<Designation> {
+    const text = cleanText(reason, 'A reason', MAX_REASON);
+    return this.run(join, async (store) => {
+      await store.lockForDecision(id);
+      const found = await this.pending(store, id);
+      if (!found.approvedBy) {
+        throw new DesignationError(E.NOT_APPROVED, 'This designation has not been approved yet.');
+      }
+      if (!found.orgId || !(await store.isOwner(declinedBy, found.orgId))) {
+        throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
+      }
+      await this.requireAnchored(declinedBy);
+      // The grant is per organisation, so Kind E goes by its own acceptance; Kind N, accepted by its invitation, by the grant.
+      const decided =
+        DesignationKind.EXISTING_ORGANISATION === found.kind
+          ? Boolean(found.acceptedBy)
+          : null !== this.principal.email && (await store.ndiAccessGranted(found.orgId, this.principal.email));
+      if (decided) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
+      }
+      const at = new Date();
+      const withdrawn = await store.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.DECLINED,
+        reason: text,
+        withdrawnBy: declinedBy,
+        changedBy: declinedBy,
+        at
+      });
+      if (!withdrawn) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
       }
       await store.appendAudit({
         actorType: 'USER',
-        actorId: acceptedBy,
-        action: 'DESIGNATION_ACCEPTED',
+        actorId: declinedBy,
+        action: 'DESIGNATION_WITHDRAWN',
         subjectType: SUBJECT,
         subjectId: id,
-        detail: { orgId: found.orgId }
+        detail: redactLinks({
+          withdrawReason: DesignationWithdrawReason.DECLINED,
+          reason: cut(text),
+          orgId: found.orgId
+        })
       });
       return this.reload(store, id);
     });
+  }
+
+  /** Whether NDI's service account holds, or has been offered, VERIFIER in the designation's organisation. */
+  async ndiAccessGranted(designation: Designation): Promise<boolean> {
+    if (!designation.orgId || !this.principal.email) {
+      return false;
+    }
+    return this.store.ndiAccessGranted(designation.orgId, this.principal.email);
+  }
+
+  async isOwner(userId: string, orgId: string): Promise<boolean> {
+    return this.store.isOwner(userId, orgId);
+  }
+
+  async isIdentityConfirmed(userId: string): Promise<boolean> {
+    return this.identity.isConfirmed(userId);
+  }
+
+  organisationName(orgId: string): Promise<string | null> {
+    return this.store.organisationName(orgId);
+  }
+
+  namesOf(userIds: (string | null)[]): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter((id): id is string => Boolean(id)))];
+    return ids.length ? this.store.namesOf(ids) : Promise.resolve(new Map());
   }
 
   /** Kind N, FLOW-ORG-02 step 2: names the organisation once it is registered. */
@@ -253,6 +350,10 @@ export class DesignationsService {
         throw new DesignationError(E.NOT_APPROVED, 'This designation has not been approved yet.');
       }
       if (!found.acceptedBy || !found.orgId) {
+        throw new DesignationError(E.NOT_ACCEPTED, 'This designation is waiting for the organisation to accept it.');
+      }
+      // Only the owner's invitation lets NDI's service account in; nothing here adds it as a member.
+      if (!(await store.ndiAccessGranted(found.orgId, this.principalEmail()))) {
         throw new DesignationError(E.NOT_ACCEPTED, 'This designation is waiting for the organisation to accept it.');
       }
       await this.requireNoIncumbent(store, found);
@@ -350,6 +451,31 @@ export class DesignationsService {
     });
   }
 
+  /** E5, read-only: the authority that already holds an entity type in scope, if any. */
+  async findIncumbent(designation: Designation): Promise<Incumbent | null> {
+    return this.incumbent(this.store, designation);
+  }
+
+  /** An activation attempt its checks refused (E1–E5), for the audit chain. */
+  async recordActivationRefusal(
+    id: string,
+    requestedBy: string,
+    failed: ActivationFailure[],
+    join: Joined = {}
+  ): Promise<void> {
+    const detail = JSON.parse(JSON.stringify({ failed })) as AuditDetail;
+    await this.run(join, (store) =>
+      store.appendAudit({
+        actorType: 'USER',
+        actorId: requestedBy,
+        action: 'DESIGNATION_ACTIVATION_REFUSED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail
+      })
+    );
+  }
+
   /** Kind N, FLOW-ORG-02 step 2: accepting the Kind O invitation is the authority's acceptance (D4), before any organisation exists. */
   async acceptByInvitation(id: string, acceptedBy: string, join: Joined = {}): Promise<Designation> {
     return this.run(join, async (store) => {
@@ -434,6 +560,16 @@ export class DesignationsService {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
       }
     }
+  }
+
+  private principalEmail(): string {
+    if (!this.principal.email) {
+      throw new DesignationError(
+        E.NDI_PRINCIPAL_NOT_CONFIGURED,
+        "NDI's service account is not set up in this environment, so its access can't be granted or checked."
+      );
+    }
+    return this.principal.email;
   }
 
   private async requireAnchored(userId: string): Promise<void> {

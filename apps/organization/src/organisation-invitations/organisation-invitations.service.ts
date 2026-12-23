@@ -110,6 +110,8 @@ export interface InviteeView {
   purpose: InvitationPurpose | null;
   purposeNote: string | null;
   expiresAt: Date | null;
+  /** The organisation registered with this invitation, so Studio can offer to finish it rather than register again. */
+  registeredOrgId: string | null;
   /** FOUNDATIONAL_ISSUER: what accepting makes the organisation answerable for; otherwise null. */
   designation: DesignationSummary | null;
 }
@@ -800,7 +802,7 @@ export class OrganisationInvitationsService {
           throw invitationError(InvitationErrorCode.WRONG_STATE);
         }
         // Kind O: the ACCEPTED record is the invitee's authorisation to register the organisation,
-        // which FLOW-ORG-02 consumes (Q5); it sets registeredOrgId.
+        // which InvitedRegistrationService uses once and records in registeredOrgId.
         await this.record(tx, 'ACCEPTED', accepted, actor.id);
         return { accepted };
       }
@@ -1162,6 +1164,7 @@ export class OrganisationInvitationsService {
       purpose: invitation.purpose,
       purposeNote: invitation.purposeNote,
       expiresAt: invitation.expiresAt,
+      registeredOrgId: invitation.registeredOrgId,
       designation: known.get(invitation.designationId) ?? null
     };
   }

@@ -8,11 +8,13 @@ import { MarketplaceEntitlementGuard } from './guards/marketplace-entitlement.gu
 import { MarketplaceSubscriptionRequiredGuard } from './guards/marketplace-subscription-required.guard';
 import { MarketplaceService } from './marketplace.service';
 import { NATSClient } from '@credebl/common/NATSClient';
+import { OrganisationInvitationsModule } from '../organisation-invitations/organisation-invitations.module';
 
 @Global()
 @Module({
   imports: [
     ConfigModule.forRoot(),
+    OrganisationInvitationsModule,
     ClientsModule.register([
       {
         name: 'NATS_CLIENT',

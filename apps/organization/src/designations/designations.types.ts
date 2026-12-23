@@ -86,6 +86,12 @@ export interface Designation {
   scope: DesignationScopeItem[];
 }
 
+/** `invitationId` is null when the organisation had already granted NDI's service account its access. */
+export interface AcceptedDesignation {
+  designation: Designation;
+  invitationId: string | null;
+}
+
 export interface ProposeDesignationInput {
   kind: DesignationKind;
   proposedBy: string;
@@ -104,6 +110,13 @@ export interface ActivationInput {
   checksPassed?: string[];
 }
 
+/** One activation check that did not pass (FLOW-ORG-02 step 3), as the audit entry records it. */
+export interface ActivationFailure {
+  check: string;
+  code?: string;
+  observed?: Record<string, unknown>;
+}
+
 export interface WithdrawalInput {
   withdrawReason: DesignationWithdrawReason;
   /** The person's own words. Required for REFUSED, DECLINED and WITHDRAWN_BY_NDI. */
@@ -118,6 +131,8 @@ export interface DesignationFilter {
   status?: DesignationStatus;
   kind?: DesignationKind;
   orgId?: string;
+  /** Leaves out proposals NDI has not approved, and those it refused or withdrew before approving. */
+  approvedOnly?: boolean;
   page?: number;
   pageSize?: number;
 }
@@ -162,6 +177,13 @@ export interface Withdrawal {
 
 export const DESIGNATION_STORE = 'DESIGNATION_STORE';
 
+export const NDI_SERVICE_PRINCIPAL = 'NDI_SERVICE_PRINCIPAL';
+
+/** The one platform account NDI's services sign in as; null when the environment has not set it. */
+export interface NdiServicePrincipal {
+  email: string | null;
+}
+
 /**
  * Where designations are kept. Every write is guarded by the status it expects and returns false when the
  * record has moved on, so two concurrent changes cannot both succeed. The database's triggers hold the same
@@ -197,6 +219,17 @@ export interface DesignationStore {
   activate(id: string, activation: Activation, changedBy: string): Promise<boolean>;
   /** PENDING only; ending an ACTIVE designation is a later change. */
   withdraw(id: string, withdrawal: Withdrawal): Promise<boolean>;
+  /** Holds the designation's row until the transaction ends, so an accept and a decline cannot both go through. */
+  lockForDecision(id: string): Promise<void>;
+  /** Holds the organisation's row, so two of its designations accepted at once cannot both grant NDI's access. */
+  lockOrganisation(orgId: string): Promise<void>;
+  /** A pending VERIFIER invitation or a VERIFIER membership; an accepted invitation whose member was removed doesn't count. */
+  ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean>;
+  /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */
+  grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string>;
+  organisationName(orgId: string): Promise<string | null>;
+  /** The verified name, else the profile name, of each user that has one. */
+  namesOf(userIds: string[]): Promise<Map<string, string>>;
 }
 
 export enum DesignationErrorCode {
@@ -218,7 +251,9 @@ export enum DesignationErrorCode {
   IDENTITY_NOT_CONFIRMED = 'IDENTITY_NOT_CONFIRMED',
   ORGANISATION_REQUIRED = 'ORGANISATION_REQUIRED',
   /** E5: another designation is ACTIVE for an entity type in scope. */
-  ALREADY_ACTIVE = 'ALREADY_ACTIVE'
+  ALREADY_ACTIVE = 'ALREADY_ACTIVE',
+  /** The environment has not named the NDI service principal, so its access cannot be granted or checked. */
+  NDI_PRINCIPAL_NOT_CONFIGURED = 'NDI_PRINCIPAL_NOT_CONFIGURED'
 }
 
 const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
@@ -235,7 +270,8 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.NOT_AN_OWNER]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.IDENTITY_NOT_CONFIRMED]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ORGANISATION_REQUIRED]: HttpStatus.CONFLICT,
-  [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT
+  [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT,
+  [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
 export class DesignationError extends HttpException {
