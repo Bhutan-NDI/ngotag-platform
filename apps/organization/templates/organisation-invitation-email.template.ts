@@ -88,6 +88,7 @@ export function organisationInvitationEmail(input: OrganisationInvitationEmailIn
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <title>${escapeHtml(title)}</title>
+<style>@media (max-width:374px){.badge{white-space:normal !important;}}</style>
 </head>
 <body style="margin:0;padding:0;background-color:#eef1f4;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(summary)}</div>
@@ -100,7 +101,7 @@ export function organisationInvitationEmail(input: OrganisationInvitationEmailIn
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
 <td valign="middle" style="font-size:17px;font-weight:600;color:#ffffff;">${logo(logoUrl, 24)}${escapeHtml(platform)}</td>
-<td valign="middle" align="right"><span style="display:inline-block;padding:4px 10px;border-radius:999px;border:1px solid rgba(90,201,148,0.28);background-color:rgba(90,201,148,0.1);color:#8cf0c0;font-family:${MONO};font-size:10.5px;letter-spacing:0.16em;text-transform:uppercase;">Entity Wallet</span></td>
+<td valign="middle" align="right"><span class="badge" style="display:inline-block;padding:4px 10px;border-radius:999px;border:1px solid rgba(90,201,148,0.28);background-color:rgba(90,201,148,0.1);color:#8cf0c0;font-family:${MONO};font-size:10.5px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;">Entity Wallet</span></td>
 </tr>
 </table>
 <p style="margin:32px 0 0 0;font-family:${MONO};font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:#8b95a5;">An invitation for you</p>

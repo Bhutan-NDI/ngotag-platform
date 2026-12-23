@@ -97,6 +97,13 @@ describe('organisationInvitationEmail', () => {
     expect(images[1]).toMatch(/height="20" style="[^"]*height:20px;/);
   });
 
+  it('keeps the Entity Wallet badge on one line beside a wide logo, except on the narrowest screens', () => {
+    const { html } = organisationInvitationEmail({ ...input, logoUrl: 'https://cdn.example.bt/wordmark.png' });
+
+    expect(html).toMatch(/<span class="badge" style="[^"]*white-space:nowrap;[^"]*">Entity Wallet<\/span>/);
+    expect(html).toContain('@media (max-width:374px){.badge{white-space:normal !important;}}');
+  });
+
   it('escapes what people typed, such as an organisation name', () => {
     const { html } = organisationInvitationEmail({
       ...input,
