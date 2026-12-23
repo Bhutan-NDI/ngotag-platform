@@ -123,7 +123,14 @@ export class DesignationsService {
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
-      const created = await store.create({ kind: input.kind, proposedBy: input.proposedBy, legalBasis, scope, orgId });
+      const created = await store.create({
+        kind: input.kind,
+        holderType: DesignationHolderType.ORGANISATION,
+        proposedBy: input.proposedBy,
+        legalBasis,
+        scope,
+        orgId
+      });
       await store.appendAudit({
         actorType: 'USER',
         actorId: input.proposedBy,
@@ -198,14 +205,17 @@ export class DesignationsService {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
       await this.requireAnchored(acceptedBy);
+      await store.lockOrganisation(found.orgId);
       const granted = await store.ndiAccessGranted(found.orgId, principalEmail);
       if (found.acceptedBy && granted) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
       }
+      if (!found.acceptedBy && !(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      // The grant's audit record comes first, so accepts and approvals take the two audit locks in the same order and can't deadlock.
+      const invitationId = granted ? null : await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
       if (!found.acceptedBy) {
-        if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
-          throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
-        }
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -215,9 +225,7 @@ export class DesignationsService {
           detail: { orgId: found.orgId }
         });
       }
-      let invitationId: string | null = null;
-      if (!granted) {
-        invitationId = await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
+      if (invitationId) {
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -425,7 +433,7 @@ export class DesignationsService {
         withdrawReason,
         reason,
         withdrawnBy,
-        changedBy: withdrawnBy ?? found.createdBy,
+        changedBy: input.changedBy ?? withdrawnBy ?? found.createdBy,
         at
       });
       if (!withdrawn) {
@@ -466,6 +474,42 @@ export class DesignationsService {
         detail
       })
     );
+  }
+
+  /** Kind N, FLOW-ORG-02 step 2: accepting the Kind O invitation is the authority's acceptance (D4), before any organisation exists. */
+  async acceptByInvitation(id: string, acceptedBy: string, join: Joined = {}): Promise<Designation> {
+    return this.run(join, async (store) => {
+      const found = await this.pending(store, id);
+      if (DesignationKind.NEW_ORGANISATION !== found.kind || found.acceptedBy) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation cannot be accepted by an invitation.');
+      }
+      if (!found.approvedBy) {
+        throw new DesignationError(E.NOT_APPROVED, 'This designation has not been approved yet.');
+      }
+      await this.requireAnchored(acceptedBy);
+      if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      await store.appendAudit({
+        actorType: 'USER',
+        actorId: acceptedBy,
+        action: 'DESIGNATION_ACCEPTED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail: { via: 'INVITATION' }
+      });
+      return this.reload(store, id);
+    });
+  }
+
+  /** Designations by id in one read; an unknown id is left out. */
+  async describe(ids: string[], join: Joined = {}): Promise<Map<string, Designation>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) {
+      return new Map();
+    }
+    const found = await this.run(join, (store) => store.findByIds(unique));
+    return new Map(found.map((designation) => [designation.id, designation]));
   }
 
   async get(id: string): Promise<Designation> {

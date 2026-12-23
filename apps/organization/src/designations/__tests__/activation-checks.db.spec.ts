@@ -224,11 +224,20 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   });
 
   describe('P2 — the NDI principal', () => {
-    it("is granted by the owner's pending VERIFIER invitation, matched whatever the address's case", async () => {
+    it("is granted by the owner's pending VERIFIER invitation", async () => {
+      const id = await accepted(ids.authority);
+
+      expect(resultOf(await evaluate(id), 'P2')?.status).toBe('PASSED');
+    });
+
+    it('is not granted by an invitation to the address in another case, which step 4 cannot accept', async () => {
       const id = await accepted(ids.authority);
       await prisma.org_invitations.updateMany({ data: { email: 'NDI-Service@NDI.bt' } });
 
-      expect(resultOf(await evaluate(id), 'P2')?.status).toBe('PASSED');
+      expect(resultOf(await evaluate(id), 'P2')).toMatchObject({
+        status: 'FAILED',
+        observed: { principal: 'NOT_GRANTED' }
+      });
     });
 
     it('is granted by membership alone, once the invitation is accepted', async () => {
