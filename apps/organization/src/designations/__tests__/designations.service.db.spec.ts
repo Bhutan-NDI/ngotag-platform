@@ -10,6 +10,7 @@ import { ResponseMessages } from '@credebl/common/response-messages';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomBytes, randomUUID } from 'crypto';
 import { OrganizationRepository } from '../../../repositories/organization.repository';
+import { AgentServiceRepository } from '../../../../agent-service/src/repositories/agent-service.repository';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
@@ -918,6 +919,41 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(0);
       await expect(organisations().deleteOrg(orgId)).resolves.toMatchObject({ deleteOrg: { id: orgId } });
       expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(0);
+    });
+  });
+
+  describe('whether an organisation has an active designation', () => {
+    const organisations = (): OrganizationRepository =>
+      new OrganizationRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never, {} as never);
+    const agents = (): AgentServiceRepository =>
+      new AgentServiceRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never);
+
+    it('is false while the designation is pending or withdrawn, and true once it is active', async () => {
+      const { id } = await propose();
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+      expect(await agents().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Superseded'
+      });
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(true);
+      expect(await agents().hasActiveDesignation(ids.authority)).toBe(true);
+      expect(await agents().hasActiveDesignation(randomUUID())).toBe(false);
+    });
+
+    it('is false for an organisation another authority’s active designation does not name', async () => {
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      const other = randomUUID();
+      await prisma.organisation.create({
+        data: { id: other, name: `Agency ${other.slice(0, 8)}`, createdBy: ids.officer, lastChangedBy: ids.officer }
+      });
+
+      expect(await organisations().hasActiveDesignation(other)).toBe(false);
     });
   });
 });

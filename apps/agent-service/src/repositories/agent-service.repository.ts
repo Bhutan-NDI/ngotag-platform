@@ -596,6 +596,10 @@ export class AgentServiceRepository {
     }
   }
 
+  async hasActiveDesignation(orgId: string): Promise<boolean> {
+    return 0 < (await this.prisma.foundational_designations.count({ where: { orgId, status: 'ACTIVE' } }));
+  }
+
   async getOrgDid(orgId: string, isPrimaryDid?: boolean): Promise<OrgDid[]> {
     try {
       const whereClause: { orgId: string; isPrimaryDid?: boolean } = { orgId };
