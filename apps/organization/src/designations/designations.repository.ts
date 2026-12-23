@@ -109,13 +109,19 @@ export class PrismaDesignationStore implements DesignationStore {
     return row ? toDesignation(row) : null;
   }
 
+  async findByIds(ids: string[]): Promise<Designation[]> {
+    const rows = await this.db.foundational_designations.findMany({ where: { id: { in: ids } }, include: WITH_SCOPE });
+    return rows.map(toDesignation);
+  }
+
   async list(
     filter: Required<Pick<DesignationFilter, 'page' | 'pageSize'>> & DesignationFilter
   ): Promise<{ items: Designation[]; total: number }> {
     const where: Prisma.foundational_designationsWhereInput = {
       ...(filter.status ? { status: filter.status } : {}),
       ...(filter.kind ? { kind: filter.kind } : {}),
-      ...(filter.orgId ? { orgId: filter.orgId } : {})
+      ...(filter.orgId ? { orgId: filter.orgId } : {}),
+      ...(filter.approvedOnly ? { approvedBy: { not: null } } : {})
     };
     const [rows, total] = await Promise.all([
       this.db.foundational_designations.findMany({
@@ -171,6 +177,7 @@ export class PrismaDesignationStore implements DesignationStore {
     const row = await this.db.foundational_designations.create({
       data: {
         kind: designation.kind,
+        holderType: designation.holderType,
         status: DesignationStatus.PENDING,
         createdBy: designation.proposedBy,
         lastChangedBy: designation.proposedBy,
@@ -255,17 +262,28 @@ export class PrismaDesignationStore implements DesignationStore {
     await this.db.$queryRaw`SELECT 1 FROM "foundational_designations" WHERE "id" = ${id}::uuid FOR UPDATE`;
   }
 
+  async lockOrganisation(orgId: string): Promise<void> {
+    // NO KEY UPDATE, so inserts that only reference the organisation are not held up.
+    await this.db.$queryRaw`SELECT 1 FROM "organisation" WHERE "id" = ${orgId}::uuid FOR NO KEY UPDATE`;
+  }
+
   async ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean> {
     const role = await this.verifierRole();
     if (!role) {
       return false;
     }
-    const email = { equals: principalEmail, mode: Prisma.QueryMode.insensitive };
+    // As strict as step 4's lookup: it accepts only an invitation for VERIFIER alone, to exactly this address.
     const [invited, member] = await Promise.all([
       this.db.org_invitations.count({
-        where: { orgId, email, deletedAt: null, status: Invitation.PENDING, orgRoles: { has: role.id } }
+        where: {
+          orgId,
+          email: principalEmail,
+          deletedAt: null,
+          status: Invitation.PENDING,
+          orgRoles: { equals: [role.id] }
+        }
       }),
-      this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email } } })
+      this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email: principalEmail } } })
     ]);
     return 0 < invited || 0 < member;
   }

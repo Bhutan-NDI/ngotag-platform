@@ -123,12 +123,16 @@ export interface WithdrawalInput {
   reason?: string | null;
   /** Null only when the system ends it with its invitation. */
   withdrawnBy?: string | null;
+  /** Who the caller records as changing the row, when that is not who withdrew it. */
+  changedBy?: string;
 }
 
 export interface DesignationFilter {
   status?: DesignationStatus;
   kind?: DesignationKind;
   orgId?: string;
+  /** Leaves out proposals NDI has not approved, and those it refused or withdrew before approving. */
+  approvedOnly?: boolean;
   page?: number;
   pageSize?: number;
 }
@@ -149,6 +153,7 @@ export interface PlatformAdminStatus {
 /** The fields the store writes for each transition. The service has already decided they are allowed. */
 export interface NewDesignation {
   kind: DesignationKind;
+  holderType: DesignationHolderType;
   proposedBy: string;
   legalBasis: string;
   scope: DesignationScopeItem[];
@@ -194,6 +199,7 @@ export interface DesignationStore {
   /** FLOW-ORG-02 P2: an OWNER of the authority's organisation accepts. */
   isOwner(userId: string, orgId: string): Promise<boolean>;
   findById(id: string): Promise<Designation | null>;
+  findByIds(ids: string[]): Promise<Designation[]>;
   list(filter: Required<Pick<DesignationFilter, 'page' | 'pageSize'>> & DesignationFilter): Promise<{
     items: Designation[];
     total: number;
@@ -215,6 +221,8 @@ export interface DesignationStore {
   withdraw(id: string, withdrawal: Withdrawal): Promise<boolean>;
   /** Holds the designation's row until the transaction ends, so an accept and a decline cannot both go through. */
   lockForDecision(id: string): Promise<void>;
+  /** Holds the organisation's row, so two of its designations accepted at once cannot both grant NDI's access. */
+  lockOrganisation(orgId: string): Promise<void>;
   /** A pending VERIFIER invitation or a VERIFIER membership; an accepted invitation whose member was removed doesn't count. */
   ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean>;
   /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */

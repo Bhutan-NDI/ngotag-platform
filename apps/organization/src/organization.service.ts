@@ -1,6 +1,6 @@
 /* eslint-disable prefer-destructuring */
 // eslint-disable-next-line camelcase
-import { RecordType, org_invitations, organisation, user } from '@prisma/client';
+import { Prisma, RecordType, org_invitations, organisation, user } from '@prisma/client';
 import {
   Injectable,
   Logger,
@@ -116,7 +116,8 @@ export class OrganizationService {
   async createOrganization(
     createOrgDto: CreateOrganizationDto,
     userId: string,
-    keycloakUserId: string
+    keycloakUserId: string,
+    linkInvitation?: (tx: Prisma.TransactionClient, orgId: string) => Promise<void>
   ): Promise<organisation> {
     try {
       const userOrgCount = await this.organizationRepository.userOrganizationCount(userId);
@@ -126,7 +127,10 @@ export class OrganizationService {
       }
 
       // Enforce the marketplace plan organization limit after the platform-wide MAX_ORG_LIMIT.
-      await this.assertMarketplaceOrganizationLimit(userId, userOrgCount);
+      // An invited organisation is not part of the official's own subscription, if they have one.
+      if (!linkInvitation) {
+        await this.assertMarketplaceOrganizationLimit(userId, userOrgCount);
+      }
 
       const organizationExist = await this.organizationRepository.checkOrganizationNameExist(createOrgDto.name);
 
@@ -157,59 +161,72 @@ export class OrganizationService {
         createOrgDto.logo = '';
       }
 
-      const organizationDetails = await this.organizationRepository.createOrganization(createOrgDto);
+      const organizationDetails = await this.organizationRepository.createOrganization(createOrgDto, linkInvitation);
 
-      // To return selective object data
-      delete organizationDetails.lastChangedBy;
-      delete organizationDetails.lastChangedDateTime;
-      delete organizationDetails.orgSlug;
-      delete organizationDetails.website;
-
-      try {
-        const orgCredentials = await this.registerToKeycloak(
-          organizationDetails.name,
-          organizationDetails.id,
-          keycloakUserId,
-          userId,
-          false
-        );
-
-        const { clientId, idpId } = orgCredentials;
-
-        const updateOrgData = {
-          clientId,
-          idpId
-        };
-
-        const updatedOrg = await this.organizationRepository.updateOrganizationById(
-          updateOrgData,
-          organizationDetails.id
-        );
-
-        if (!updatedOrg) {
-          throw new InternalServerErrorException(ResponseMessages.organisation.error.credentialsNotUpdate);
-        }
-      } catch (error) {
-        this.logger.error(`Error In creating client : ${JSON.stringify(error)}`);
-        throw new InternalServerErrorException('Unable to create client');
-      }
-
-      if (createOrgDto.notificationWebhook) {
-        await this.storeOrgWebhookEndpoint(organizationDetails.id, createOrgDto.notificationWebhook);
-      }
-
-      await this.userActivityService.createActivity(
-        userId,
-        organizationDetails.id,
-        `${organizationDetails.name} organization created`,
-        'Get started with inviting users to join organization'
-      );
-
-      return organizationDetails;
+      return await this.completeRegistration(organizationDetails, createOrgDto, userId, keycloakUserId);
     } catch (error) {
       this.logger.error(`In create organization : ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
     }
+  }
+
+  /** Sets up a saved organisation's Keycloak client and its owner, then its webhook and first activity. */
+  async completeRegistration(
+    organizationDetails: organisation,
+    createOrgDto: CreateOrganizationDto,
+    userId: string,
+    keycloakUserId: string,
+    isRetry = false
+  ): Promise<organisation> {
+    // To return selective object data
+    delete organizationDetails.lastChangedBy;
+    delete organizationDetails.lastChangedDateTime;
+    delete organizationDetails.orgSlug;
+    delete organizationDetails.website;
+
+    try {
+      const orgCredentials = await this.registerToKeycloak(
+        organizationDetails.name,
+        organizationDetails.id,
+        keycloakUserId,
+        userId,
+        false
+      );
+
+      const { clientId, idpId } = orgCredentials;
+
+      const updateOrgData = {
+        clientId,
+        idpId
+      };
+
+      // A retry replaces the first attempt's client, so a first attempt that ends late must not save its own over it.
+      const updatedOrg = await this.organizationRepository.updateOrganizationById(
+        updateOrgData,
+        organizationDetails.id,
+        isRetry ? {} : { idpId: null }
+      );
+
+      if (!updatedOrg) {
+        throw new InternalServerErrorException(ResponseMessages.organisation.error.credentialsNotUpdate);
+      }
+    } catch (error) {
+      this.logger.error(`Error In creating client : ${JSON.stringify(error)}`);
+      throw new InternalServerErrorException('Unable to create client');
+    }
+
+    if (createOrgDto.notificationWebhook) {
+      await this.storeOrgWebhookEndpoint(organizationDetails.id, createOrgDto.notificationWebhook);
+    }
+
+    await this.userActivityService.createActivity(
+      userId,
+      organizationDetails.id,
+      `${organizationDetails.name} organization created`,
+      'Get started with inviting users to join organization'
+    );
+
+    return organizationDetails;
   }
 
   private async ensureOrganizationExists(orgId: string): Promise<void> {
@@ -1772,6 +1789,9 @@ export class OrganizationService {
       // evidence (FLOW-ONB-02 Annex C), so the organisation it brought on is never deleted.
       if (0 < (await this.organizationRepository.countInvitationsNamingOrg(orgId))) {
         throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
+      }
+      if (0 < (await this.organizationRepository.countDesignationsNamingOrg(orgId))) {
+        throw new ConflictException(ResponseMessages.organisation.error.orgNamedByDesignation);
       }
 
       // Refused before any Keycloak role is removed or member emailed; the database refuses it too.

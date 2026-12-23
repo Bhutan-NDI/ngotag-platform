@@ -7,6 +7,7 @@ import { OrgRolesService } from '@credebl/org-roles';
 import { OrganizationController } from './organization.controller';
 import { OrganizationRepository } from '../repositories/organization.repository';
 import { OrganizationService } from './organization.service';
+import { InvitedRegistrationService } from './designations/invited-registration.service';
 import { PrismaService } from '@credebl/prisma-service';
 import { UserActivityRepository } from 'libs/user-activity/repositories';
 import { UserActivityService } from '@credebl/user-activity';
@@ -34,8 +35,7 @@ import {
   AnchoredIdentityCheck,
   ChainedInvitationAudit,
   EmailInvitationNotifier,
-  MarkedRootAccountPolicy,
-  PrismaInvitationDesignations
+  MarkedRootAccountPolicy
 } from './organisation-invitations/organisation-invitations.adapters';
 import {
   IDENTITY_CONFIRMATION_CHECK,
@@ -51,6 +51,7 @@ import { DESIGNATION_STORE, NDI_SERVICE_PRINCIPAL, NdiServicePrincipal } from '.
 import { DesignationsController } from './designations/designations.controller';
 import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
 import { EmailDesignationNotifier } from './designations/designation-notifier';
+import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
 @Module({
   imports: [
     ClientsModule.register([
@@ -76,6 +77,7 @@ import { EmailDesignationNotifier } from './designations/designation-notifier';
   controllers: [OrganizationController, OrganisationInvitationsController, DesignationsController],
   providers: [
     OrganizationService,
+    InvitedRegistrationService,
     OrganizationRepository,
     PrismaService,
     Logger,
@@ -103,7 +105,7 @@ import { EmailDesignationNotifier } from './designations/designation-notifier';
     { provide: IDENTITY_CONFIRMATION_CHECK, useClass: AnchoredIdentityCheck },
     { provide: INVITATION_AUDIT, useClass: ChainedInvitationAudit },
     { provide: INVITATION_NOTIFIER, useClass: EmailInvitationNotifier },
-    { provide: INVITATION_DESIGNATIONS, useClass: PrismaInvitationDesignations },
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
     // The designation register and the authority's decision on it
     DesignationsService,
     DesignationDecisionsService,

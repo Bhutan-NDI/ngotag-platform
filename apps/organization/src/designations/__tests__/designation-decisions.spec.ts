@@ -14,6 +14,7 @@ import {
   DesignationKind,
   DesignationStatus,
   DesignationStore,
+  DesignationWithdrawReason,
   Incumbent,
   NewDesignation,
   PlatformAdminStatus,
@@ -79,8 +80,14 @@ class FakeStore implements DesignationStore {
     return found ? { ...found, scope: found.scope.map((item) => ({ ...item })) } : null;
   }
 
+  async findByIds(ids: string[]): Promise<Designation[]> {
+    return ids.map((id) => this.state.designations.get(id)).filter((d): d is Designation => Boolean(d));
+  }
+
   async list(filter: DesignationFilter): Promise<{ items: Designation[]; total: number }> {
-    const items = [...this.state.designations.values()].filter((d) => !filter.orgId || d.orgId === filter.orgId);
+    const items = [...this.state.designations.values()].filter(
+      (d) => (!filter.orgId || d.orgId === filter.orgId) && (!filter.approvedOnly || Boolean(d.approvedBy))
+    );
     return { items, total: items.length };
   }
 
@@ -158,6 +165,10 @@ class FakeStore implements DesignationStore {
   }
 
   async lockForDecision(): Promise<void> {}
+
+  async lockOrganisation(): Promise<void> {
+    // The DB spec covers the lock.
+  }
 
   async ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean> {
     return (
@@ -307,6 +318,18 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       expect((await register.activate(id, ACTIVATION, dorji)).status).toBe(DesignationStatus.ACTIVE);
     });
 
+    it('writes the invitation before its own audit records, the order an approval takes the audit locks in', async () => {
+      const id = await approved();
+      const grant = jest.spyOn(store, 'grantNdiAccess');
+      const audit = jest.spyOn(store, 'appendAudit');
+      await decisions.accept(officer, authority, id);
+      expect(audit.mock.calls.map(([entry]) => entry.action)).toEqual([
+        'DESIGNATION_ACCEPTED',
+        'DESIGNATION_NDI_ACCESS_GRANTED'
+      ]);
+      expect(grant.mock.invocationCallOrder[0]).toBeLessThan(audit.mock.invocationCallOrder[0]);
+    });
+
     it('records neither when the grant cannot be written', async () => {
       const id = await approved();
       store.failGrant = true;
@@ -443,7 +466,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
       });
-      await refused(decisions.decline(officer, authority, pending.id, 'No'), DesignationErrorCode.NOT_APPROVED);
+      await refused(register.decline(pending.id, officer, 'No'), DesignationErrorCode.NOT_APPROVED);
       const id = await approved();
       await refused(decisions.decline(officer, authority, id, '   '), DesignationErrorCode.INVALID_REQUEST);
       await refused(decisions.decline(member, authority, id, 'No'), DesignationErrorCode.NOT_AN_OWNER);
@@ -492,6 +515,43 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         approvedByName: 'Pema Choden',
         viewerIsOwner: false
       });
+    });
+
+    it('keeps a Kind E proposal from the authority until NDI approves it, and one NDI refused or withdrew first', async () => {
+      const propose = async (): Promise<string> =>
+        (
+          await register.propose({
+            kind: DesignationKind.EXISTING_ORGANISATION,
+            proposedBy: dorji,
+            legalBasis: 'Act',
+            scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
+            orgId: authority
+          })
+        ).id;
+      const unapproved = await propose();
+      const refusedByNdi = await propose();
+      await register.withdraw(refusedByNdi, {
+        withdrawReason: DesignationWithdrawReason.REFUSED,
+        reason: 'Wrong scope',
+        withdrawnBy: pema
+      });
+      const withdrawnFirst = await propose();
+      await register.withdraw(withdrawnFirst, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        reason: 'Proposed by mistake',
+        withdrawnBy: dorji
+      });
+
+      expect(await decisions.list(officer, authority)).toEqual([]);
+      for (const id of [unapproved, refusedByNdi, withdrawnFirst]) {
+        await refused(decisions.read(officer, authority, id), DesignationErrorCode.NOT_FOUND);
+        await refused(decisions.accept(officer, authority, id), DesignationErrorCode.NOT_FOUND);
+        await refused(decisions.decline(officer, authority, id, 'No'), DesignationErrorCode.NOT_FOUND);
+      }
+
+      await register.approve(unapproved, pema);
+      expect((await decisions.list(officer, authority)).map((d) => d.id)).toEqual([unapproved]);
+      expect((await decisions.read(officer, authority, unapproved)).id).toBe(unapproved);
     });
   });
 });

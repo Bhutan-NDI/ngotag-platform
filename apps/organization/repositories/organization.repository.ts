@@ -114,25 +114,34 @@ export class OrganizationRepository {
    * @returns create Organization
    */
 
-  async createOrganization(createOrgDto: CreateOrganizationDto): Promise<organisation> {
+  async createOrganization(
+    createOrgDto: CreateOrganizationDto,
+    linkInvitation?: (tx: Prisma.TransactionClient, orgId: string) => Promise<void>
+  ): Promise<organisation> {
     try {
-      const orgData = this.prisma.organisation.create({
-        data: {
-          name: createOrgDto.name,
-          logoUrl: createOrgDto.logo,
-          description: createOrgDto.description,
-          website: createOrgDto.website,
-          orgSlug: createOrgDto.orgSlug,
-          publicProfile: false,
-          registrationNumber: createOrgDto.registrationNumber,
-          countryId: createOrgDto.countryId,
-          cityId: createOrgDto.cityId,
-          stateId: createOrgDto.stateId,
-          createdBy: createOrgDto.createdBy,
-          lastChangedBy: createOrgDto.lastChangedBy
-        }
+      const data = {
+        name: createOrgDto.name,
+        logoUrl: createOrgDto.logo,
+        description: createOrgDto.description,
+        website: createOrgDto.website,
+        orgSlug: createOrgDto.orgSlug,
+        publicProfile: false,
+        registrationNumber: createOrgDto.registrationNumber,
+        countryId: createOrgDto.countryId,
+        cityId: createOrgDto.cityId,
+        stateId: createOrgDto.stateId,
+        createdBy: createOrgDto.createdBy,
+        lastChangedBy: createOrgDto.lastChangedBy
+      };
+      if (!linkInvitation) {
+        return await this.prisma.organisation.create({ data });
+      }
+      // One transaction, so an organisation never exists without the invitation that allowed it.
+      return await this.prisma.$transaction(async (tx) => {
+        const org = await tx.organisation.create({ data });
+        await linkInvitation(tx, org.id);
+        return org;
       });
-      return orgData;
     } catch (error) {
       this.logger.error(`error: ${JSON.stringify(error)}`);
       throw error;
@@ -420,10 +429,10 @@ export class OrganizationRepository {
     return this.getOrgInvitationsPagination(query, pageNumber, pageSize);
   }
 
-  async updateOrganizationById(data: object, orgId: string): Promise<organisation> {
+  async updateOrganizationById(data: object, orgId: string, onlyIf: { idpId?: null } = {}): Promise<organisation> {
     try {
       const orgDetails = await this.prisma.organisation.update({
-        where: { id: orgId },
+        where: { ...onlyIf, id: orgId },
         data
       });
       return orgDetails;
@@ -1013,6 +1022,11 @@ export class OrganizationRepository {
     return this.prisma.organisation_invitations.count({ where: { registeredOrgId: orgId } });
   }
 
+  /** Designations naming this organisation, in any state: the register keeps them for good (orgId is RESTRICT). */
+  async countDesignationsNamingOrg(orgId: string): Promise<number> {
+    return this.prisma.foundational_designations.count({ where: { orgId } });
+  }
+
   async deleteOrg(id: string): Promise<{
     deletedUserActivity: Prisma.BatchPayload;
     deletedUserOrgRole: Prisma.BatchPayload;
@@ -1045,6 +1059,10 @@ export class OrganizationRepository {
         // Checked again here, in the deleting transaction, after deleteOrganization's early check.
         if (0 < (await prisma.organisation_invitations.count({ where: { registeredOrgId: id } }))) {
           throw new ConflictException(ResponseMessages.organisation.error.orgNamedByInvitation);
+        }
+
+        if (0 < (await prisma.foundational_designations.count({ where: { orgId: id } }))) {
+          throw new ConflictException(ResponseMessages.organisation.error.orgNamedByDesignation);
         }
 
         // If an org_agents record exists, allow deletion only if it is an incomplete
