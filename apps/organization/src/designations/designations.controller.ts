@@ -99,7 +99,9 @@ export class DesignationsController {
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.decline })
   decline(@Payload() payload: OrganisationPayload & { designationId: string; reason: string }): Promise<unknown> {
-    return this.runForOrganisation(() => this.decisions.decline(payload.userId, payload.orgId, payload.designationId, payload.reason));
+    return this.runForOrganisation(() =>
+      this.decisions.decline(payload.userId, payload.orgId, payload.designationId, payload.reason)
+    );
   }
 
   private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {
