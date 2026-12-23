@@ -4,6 +4,7 @@ import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { AuditDetail, AuditEntry, MAX_DETAIL_BYTES, append, redactLinks } from '@credebl/audit-chain';
 import { getNdiRootAccountId, isNdiRootAccount, NdiRootAccountNotSetError } from '@credebl/common/root-account';
+import { inviteeEmailFragment } from '@credebl/common/invitation-links';
 import {
   IdentityConfirmationCheck,
   InvitationAudit,
@@ -155,8 +156,10 @@ export class EmailInvitationNotifier implements InvitationNotifier {
   async invitationSent(invitation: OrganisationInvitation): Promise<boolean> {
     const platform = process.env.PLATFORM_NAME ?? 'Bhutan NDI';
     const inviter = invitation.issuedByRoot ? ROOT_INVITER_NAME : await this.nameOf(invitation.createdBy);
-    // TODO(Studio): the SCR-INV-04 route; agree the path with the screens task.
-    const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}`;
+    // SCR-INV-04. The address is after the #, so Studio can fill it in at sign-in while it stays out of every request.
+    const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}${inviteeEmailFragment(
+      invitation.email
+    )}`;
     const what =
       InvitationKind.PLATFORM_ADMIN === invitation.kind
         ? `become a platform administrator on ${platform}`
@@ -238,7 +241,8 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     email.emailText = [...paragraphs, button ? `${button.label}: ${button.href}` : ''].filter(Boolean).join('\n\n');
     email.emailHtml = [
       ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
-      button ? `<p><a href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
+      // clicktracking=off, as the colleague template sets: a tracked link would keep the invitee's address.
+      button ? `<p><a clicktracking=off href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
     ].join('');
     return this.emailService.sendEmail(email);
   }
