@@ -55,6 +55,14 @@ model user {
   designationsAccepted            foundational_designations[] @relation("foundational_designations_acceptedBy")
   designationsWithdrawn           foundational_designations[] @relation("foundational_designations_withdrawnBy")
   designationScopesCreated        foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
+  proofRequestDraftsCreated     proof_request_drafts[]      @relation("proof_request_drafts_createdBy")
+  schemasAdopted                adopted_schemas[]           @relation("adopted_schemas_adoptedBy")
+  schemasWithdrawn              adopted_schemas[]           @relation("adopted_schemas_withdrawnBy")
+  proofRequestsAdopted          adopted_proof_requests[]    @relation("adopted_proof_requests_adoptedBy")
+  proofRequestsWithdrawn        adopted_proof_requests[]    @relation("adopted_proof_requests_withdrawnBy")
+  authorisationsGranted         adoption_authorisations[]   @relation("adoption_authorisations_grantedBy")
+  authorisationsHeld            adoption_authorisations[]   @relation("adoption_authorisations_principalUserId")
+  authorisationsWithdrawn       adoption_authorisations[]   @relation("adoption_authorisations_withdrawnBy")
 }
 
 model account {
@@ -344,6 +352,10 @@ model foundational_designations {
   holderScope  foundational_designation_scopes[] @relation("foundational_designation_scopes_holderType")
   /// Kind N: the Kind O invitation that created it.
   invitation   organisation_invitations?
+  proofRequestDrafts    proof_request_drafts[]
+  adoptedSchemas        adopted_schemas[]
+  adoptedProofRequests  adopted_proof_requests[]
+  authorisations        adoption_authorisations[]
 
   @@unique([id, status])
   @@unique([id, holderType])
@@ -370,6 +382,113 @@ model foundational_designation_scopes {
 
   @@unique([designationId, entityType, credentialType])
   @@index([entityType])
+}
+
+/// A proof request NDI has drafted and reviewed, offered to the authority's officer (EW-FLOW5-SD A.3).
+/// Never changed but for its status; a revision is a new row.
+model proof_request_drafts {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  /// Null while the authority's schema isn't published.
+  requestDefinition   Json
+  purpose             String
+  /// What is asked and why, as the officer reads it.
+  agreementReference  String
+  reviewedBy          String
+  reviewedAt          DateTime  @db.Date
+  /// OFFERED · ADOPTED · SUPERSEDED
+  status              String    @default("OFFERED")
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  drafter     user                      @relation("proof_request_drafts_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  adoptions   adopted_proof_requests[]
+
+  @@index([designationId, entityType, status])
+}
+
+/// The schema URL an authority adopted for an entity type; the URL is the version pin (EW-FLOW5-SD §4.2).
+model adopted_schemas {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  schemaUrl           String    @db.VarChar
+  platformSchemaId    String    @db.Uuid
+  adoptedBy           String    @db.Uuid
+  adoptedAt           DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status              String    @default("ACTIVE")
+  withdrawnBy         String?   @db.Uuid
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+
+  designation    foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  platformSchema schema                    @relation(fields: [platformSchemaId], references: [id], onDelete: Restrict)
+  adopter        user                      @relation("adopted_schemas_adoptedBy", fields: [adoptedBy], references: [id], onDelete: Restrict)
+  withdrawer     user?                     @relation("adopted_schemas_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@index([designationId, entityType, status])
+}
+
+/// The proof request an authority adopted, one immutable row per version (EW-FLOW5-SD §4.3).
+model adopted_proof_requests {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  version             Int
+  requestDefinition   Json
+  purpose             String
+  draftId             String    @db.Uuid
+  adoptedBy           String    @db.Uuid
+  adoptedAt           DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status              String    @default("ACTIVE")
+  withdrawnBy         String?   @db.Uuid
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  draft       proof_request_drafts      @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  adopter     user                      @relation("adopted_proof_requests_adoptedBy", fields: [adoptedBy], references: [id], onDelete: Restrict)
+  withdrawer  user?                     @relation("adopted_proof_requests_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@unique([designationId, entityType, version])
+  @@index([designationId, entityType, status])
+}
+
+/// The authority's permission for the service principal, per entity type (EW-FLOW5-SD §4.4).
+/// A withdrawn row is never reactivated; restoring writes a new one.
+model adoption_authorisations {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  principalUserId     String    @db.Uuid
+  permittedPurpose    String
+  grantedBy           String    @db.Uuid
+  grantedAt           DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status              String    @default("ACTIVE")
+  withdrawnBy         String?   @db.Uuid
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  principal   user                      @relation("adoption_authorisations_principalUserId", fields: [principalUserId], references: [id], onDelete: Restrict)
+  grantor     user                      @relation("adoption_authorisations_grantedBy", fields: [grantedBy], references: [id], onDelete: Restrict)
+  withdrawer  user?                     @relation("adoption_authorisations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@index([designationId, entityType, status])
 }
 
 model user_devices {
@@ -590,6 +709,7 @@ model schema {
   isSchemaArchived      Boolean                 @default(false)
   credential_definition credential_definition[]
   alias                 String?
+  adoptions             adopted_schemas[]
 }
 
 model credential_definition {
