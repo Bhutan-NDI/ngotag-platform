@@ -318,6 +318,18 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       expect((await register.activate(id, ACTIVATION, dorji)).status).toBe(DesignationStatus.ACTIVE);
     });
 
+    it('writes the invitation before its own audit records, the order an approval takes the audit locks in', async () => {
+      const id = await approved();
+      const grant = jest.spyOn(store, 'grantNdiAccess');
+      const audit = jest.spyOn(store, 'appendAudit');
+      await decisions.accept(officer, authority, id);
+      expect(audit.mock.calls.map(([entry]) => entry.action)).toEqual([
+        'DESIGNATION_ACCEPTED',
+        'DESIGNATION_NDI_ACCESS_GRANTED'
+      ]);
+      expect(grant.mock.invocationCallOrder[0]).toBeLessThan(audit.mock.invocationCallOrder[0]);
+    });
+
     it('records neither when the grant cannot be written', async () => {
       const id = await approved();
       store.failGrant = true;
