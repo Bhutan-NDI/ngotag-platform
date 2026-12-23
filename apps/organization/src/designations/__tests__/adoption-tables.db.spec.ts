@@ -169,7 +169,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     it('is never deleted', async () => {
       const { id } = await add();
 
-      await expect(prisma[table].delete({ where: { id } })).rejects.toThrow(/cannot be deleted/);
+      await expect(prisma[table as string].delete({ where: { id } })).rejects.toThrow(/cannot be deleted/);
     });
 
     it('cannot start WITHDRAWN', async () => {

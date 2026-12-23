@@ -392,10 +392,10 @@ model proof_request_drafts {
   createdBy           String    @db.Uuid
   designationId       String    @db.Uuid
   entityType          String    @db.VarChar
-  /// Null while the authority's schema isn't published.
   requestDefinition   Json
-  purpose             String
   /// What is asked and why, as the officer reads it.
+  purpose             String
+  /// The artefact agreement the draft came from (EW-FLOW5-SD D22).
   agreementReference  String
   reviewedBy          String
   reviewedAt          DateTime  @db.Date
