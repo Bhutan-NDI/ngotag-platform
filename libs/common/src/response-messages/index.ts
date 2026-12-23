@@ -154,6 +154,8 @@ export const ResponseMessages = {
       primaryDid: 'This DID is already set to primary DID',
       didNotFound: 'DID does not exist in organiation',
       didIdMismatch: 'The provided id does not match the DID record for this did/orgId',
+      designatedPrimaryDidMethod:
+        'An organisation with an active designation must use a did:ethr DID as its primary DID',
       organizationNotFound: 'Organization not found',
       MaximumOrgsLimit: 'Limit reached: You can be associated with or create maximum 10 organizations.',
       adminTokenDetails: 'Error in generating admin token details',

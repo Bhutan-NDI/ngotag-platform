@@ -124,6 +124,13 @@ export interface ActivationInput {
   checksPassed?: string[];
 }
 
+/** One activation check that did not pass (FLOW-ORG-02 step 3), as the audit entry records it. */
+export interface ActivationFailure {
+  check: string;
+  code?: string;
+  observed?: Record<string, unknown>;
+}
+
 export interface WithdrawalInput {
   withdrawReason: DesignationWithdrawReason;
   /** The person's own words. Required for REFUSED, DECLINED and WITHDRAWN_BY_NDI. */
