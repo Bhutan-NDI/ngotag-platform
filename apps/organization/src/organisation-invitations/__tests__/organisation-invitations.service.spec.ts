@@ -909,6 +909,12 @@ describe('OrganisationInvitationsService', () => {
       expect((await ctx.service.listForInvitee(invitee)).map((v) => v.id)).toEqual([sent.id]);
     });
 
+    it('shows the invitee the organisation the invitation has registered, if any', async () => {
+      expect(await ctx.service.readForInvitee(invitee, sent.id)).toMatchObject({ registeredOrgId: null });
+      ctx.store.rows.get(sent.id).registeredOrgId = 'org-1';
+      expect(await ctx.service.readForInvitee(invitee, sent.id)).toMatchObject({ registeredOrgId: 'org-1' });
+    });
+
     it('never shows the invitee one that expired before approval: it was never sent (E10)', async () => {
       const unsent = (await ctx.service.create(dorji, kindO('name@agency.gov.bt'))).invitation;
       expect(unsent.status).toBe(InvitationStatus.PENDING_APPROVAL);
