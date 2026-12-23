@@ -70,7 +70,8 @@ export class EmailHandoverNotifier implements HandoverNotifier {
       email.emailText = [...paragraphs, `${button.label}: ${button.href}`].join('\n\n');
       email.emailHtml = [
         ...paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`),
-        `<p><a href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>`
+        // clicktracking=off, as the other invitation emails set: a tracked link would keep the official's address.
+        `<p><a clicktracking=off href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>`
       ].join('');
       return await this.emailService.sendEmail(email);
     } catch (error) {

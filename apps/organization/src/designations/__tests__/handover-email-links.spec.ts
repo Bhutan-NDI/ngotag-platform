@@ -69,4 +69,13 @@ describe('the handover email links', () => {
     expect(sent[0].emailText).toContain(`${FRONT}/sign-up?invitationId=inv-1&email=${ENCODED}`);
     expect(sent[0].emailText).not.toContain('#email=');
   });
+
+  it('turns click tracking off on the link, so the email provider never stores the address', async () => {
+    const sent: EmailDto[] = [];
+    await notifier(true, sent).handoverSent(designation);
+    await notifier(false, sent).handoverSent(designation);
+
+    expect(sent).toHaveLength(2);
+    sent.forEach((email) => expect(email.emailHtml).toMatch(/<a clicktracking=off href=/));
+  });
 });
