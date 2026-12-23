@@ -1,7 +1,8 @@
 -- FLOW-ORG-02 A1, A1a (EW-FLOW5-SD D24, Annex A.1): what a Kind E proposal names beyond Kind N's. The authority's
--- official (officialEmail), lower-cased and trimmed and fixed at the proposal; the OWNER invitation sent to them on
--- approval (handoverInvitationId); and the approver's latest question to the proposer and the reply (infoRequest...),
--- as FLOW-ONB-02 C.1 has on the invitation, which carries Kind N's questions instead.
+-- official, by email (officialEmail), lower-cased and trimmed, and by name (officialName, UX-EW-02 SCR-DSG-01), trimmed,
+-- both fixed at the proposal; the OWNER invitation sent to them on approval (handoverInvitationId); and the approver's
+-- latest question to the proposer and the reply (infoRequest...), as FLOW-ONB-02 C.1 has on the invitation, which
+-- carries Kind N's questions instead.
 ALTER TABLE "foundational_designations"
   ADD COLUMN "infoRequestedBy" UUID,
   ADD COLUMN "infoRequestedAt" TIMESTAMPTZ(6),
@@ -9,6 +10,7 @@ ALTER TABLE "foundational_designations"
   ADD COLUMN "infoRespondedAt" TIMESTAMPTZ(6),
   ADD COLUMN "infoResponse" TEXT,
   ADD COLUMN "officialEmail" VARCHAR(500),
+  ADD COLUMN "officialName" VARCHAR(500),
   ADD COLUMN "handoverInvitationId" UUID;
 
 -- A.5: RESTRICT, as every user column here; the handover invitation is the one exception, because the platform deletes
@@ -19,11 +21,13 @@ ALTER TABLE "foundational_designations" ADD CONSTRAINT "foundational_designation
 ALTER TABLE "foundational_designations"
   -- D24: Kind E names its official (its organisation: kind_org_check); Kind N doesn't, and asks on its invitation
   ADD CONSTRAINT "foundational_designations_kind_fields_check"
-    CHECK (("kind" = 'EXISTING_ORGANISATION' AND "officialEmail" IS NOT NULL)
-        OR ("kind" = 'NEW_ORGANISATION' AND "officialEmail" IS NULL AND "handoverInvitationId" IS NULL
+    CHECK (("kind" = 'EXISTING_ORGANISATION' AND "officialEmail" IS NOT NULL AND "officialName" IS NOT NULL)
+        OR ("kind" = 'NEW_ORGANISATION' AND "officialEmail" IS NULL AND "officialName" IS NULL AND "handoverInvitationId" IS NULL
             AND "infoRequestedBy" IS NULL AND "infoRespondedAt" IS NULL)),
   ADD CONSTRAINT "foundational_designations_email_normalised_check"
     CHECK ("officialEmail" IS NULL OR ("officialEmail" <> '' AND "officialEmail" = lower(btrim("officialEmail")))),
+  ADD CONSTRAINT "foundational_designations_name_trimmed_check"
+    CHECK ("officialName" IS NULL OR ("officialName" <> '' AND "officialName" = btrim("officialName"))),
   -- A question names who asked, when and what; a reply answers a question; neither is blank
   ADD CONSTRAINT "foundational_designations_info_request_check"
     CHECK (("infoRequestedBy" IS NULL) = ("infoRequestedAt" IS NULL)
@@ -101,6 +105,7 @@ BEGIN
        OR NEW."holderType" IS DISTINCT FROM OLD."holderType"
        OR NEW."legalBasis" IS DISTINCT FROM OLD."legalBasis"
        OR NEW."officialEmail" IS DISTINCT FROM OLD."officialEmail"
+       OR NEW."officialName" IS DISTINCT FROM OLD."officialName"
        OR (OLD."orgId" IS NOT NULL AND NEW."orgId" IS DISTINCT FROM OLD."orgId")
        OR (OLD."approvedBy" IS NOT NULL AND (NEW."approvedBy" IS DISTINCT FROM OLD."approvedBy" OR NEW."approvedAt" IS DISTINCT FROM OLD."approvedAt"))
        OR (OLD."acceptedBy" IS NOT NULL AND (NEW."acceptedBy" IS DISTINCT FROM OLD."acceptedBy" OR NEW."acceptedAt" IS DISTINCT FROM OLD."acceptedAt")) THEN

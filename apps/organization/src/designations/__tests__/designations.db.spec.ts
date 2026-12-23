@@ -19,6 +19,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   const ids = { proposer: randomUUID(), approver: randomUUID(), officer: randomUUID(), authority: randomUUID() };
   const DID = 'did:ethr:0x1234';
   const OFFICIAL = 'official@agency.bt';
+  const NAME = 'Karma Wangmo';
 
   const client = (): PrismaClient => new PrismaClient({ datasources: { db: { url } } });
 
@@ -133,7 +134,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ['a blank legal basis', { legalBasis: '  ' }, 'foundational_designations_legal_basis_check'],
       [
         'Kind E with no organisation',
-        { kind: 'EXISTING_ORGANISATION', orgId: null, officialEmail: OFFICIAL },
+        { kind: 'EXISTING_ORGANISATION', orgId: null, officialEmail: OFFICIAL, officialName: NAME },
         'foundational_designations_kind_org_check'
       ],
       ['the proposer as approver', { approvedBy: ids.proposer }, 'foundational_designations_distinct_approver_check'],
@@ -622,7 +623,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
 
     it.each(['NEW_ORGANISATION', 'EXISTING_ORGANISATION'])('is refused as PERSON for kind %s', async (kind) => {
-      const official = 'EXISTING_ORGANISATION' === kind ? { officialEmail: OFFICIAL } : {};
+      const official = 'EXISTING_ORGANISATION' === kind ? { officialEmail: OFFICIAL, officialName: NAME } : {};
       await expect(unapproved([], { kind, holderType: 'PERSON', ...official })).rejects.toThrow(
         /foundational_designations_holder_type_check/
       );
@@ -851,7 +852,12 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
   describe('Kind E: the official, the questions and the handover (A1, A1a, D24)', () => {
     const kindE = (extra: Record<string, unknown> = {}): Promise<string> =>
-      unapproved(['registered_company'], { kind: 'EXISTING_ORGANISATION', officialEmail: OFFICIAL, ...extra });
+      unapproved(['registered_company'], {
+        kind: 'EXISTING_ORGANISATION',
+        officialEmail: OFFICIAL,
+        officialName: NAME,
+        ...extra
+      });
 
     const update = (id: string, data: Record<string, unknown>): Promise<unknown> =>
       prisma.foundational_designations.update({ where: { id }, data });
@@ -878,10 +884,12 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ).id;
 
     it('names the official on Kind E, and nothing of it on Kind N', async () => {
-      await expect(kindE({ officialEmail: null })).rejects.toThrow(/foundational_designations_kind_fields_check/);
-      await expect(unapproved([], { officialEmail: OFFICIAL })).rejects.toThrow(
-        /foundational_designations_kind_fields_check/
-      );
+      for (const missing of [{ officialEmail: null }, { officialName: null }]) {
+        await expect(kindE(missing)).rejects.toThrow(/foundational_designations_kind_fields_check/);
+      }
+      for (const named of [{ officialEmail: OFFICIAL }, { officialName: NAME }]) {
+        await expect(unapproved([], named)).rejects.toThrow(/foundational_designations_kind_fields_check/);
+      }
       const kindN = await unapproved([]);
       await expect(update(kindN, question())).rejects.toThrow(/foundational_designations_kind_fields_check/);
     });
@@ -893,11 +901,18 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       }
     );
 
+    it.each([' Karma Wangmo', 'Karma Wangmo ', ''])(
+      'refuses the name of an official stored as %p',
+      async (officialName) => {
+        await expect(kindE({ officialName })).rejects.toThrow(/foundational_designations_name_trimmed_check/);
+      }
+    );
+
     it('fixes the official at the proposal', async () => {
       const id = await kindE();
-      await expect(update(id, { officialEmail: 'someone.else@agency.bt' })).rejects.toThrow(
-        /legal basis and official cannot be changed/
-      );
+      for (const data of [{ officialEmail: 'someone.else@agency.bt' }, { officialName: 'Someone Else' }]) {
+        await expect(update(id, data)).rejects.toThrow(/legal basis and official cannot be changed/);
+      }
     });
 
     it('cannot start with a question or a handover recorded', async () => {

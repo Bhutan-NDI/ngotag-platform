@@ -148,7 +148,8 @@ class FakeKeycloak {
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE,
       orgId,
-      officialEmail: 'official@agency.bt'
+      officialEmail: 'official@agency.bt',
+      officialName: 'Karma Wangmo'
     });
     const { handoverInvitationId } = await designations.approve(id, ids.pema);
     return { id, invitation: await prisma.org_invitations.findUniqueOrThrow({ where: { id: handoverInvitationId } }) };
@@ -581,7 +582,8 @@ class FakeKeycloak {
           legalBasis: 'Act',
           scope: SCOPE,
           orgId: ids.authority,
-          officialEmail: 'official@agency.bt'
+          officialEmail: 'official@agency.bt',
+          officialName: 'Karma Wangmo'
         });
 
         const results = await Promise.allSettled([
@@ -689,7 +691,8 @@ class FakeKeycloak {
           legalBasis: 'Act',
           scope: SCOPE,
           orgId: ids.authority,
-          officialEmail: 'official@agency.bt'
+          officialEmail: 'official@agency.bt',
+          officialName: 'Karma Wangmo'
         });
 
         const results = await Promise.allSettled([

@@ -36,6 +36,15 @@ export class ProposeDesignationDto {
   @MaxLength(500)
   officialEmail: string;
 
+  @ApiProperty({
+    example: 'Karma Wangmo',
+    description: 'The name of the authority official, agreed with the authority with the email (UX-EW-02 SCR-DSG-01)'
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  officialName: string;
+
   @ApiProperty({ description: 'The statutory or executive basis relied on, with a reference' })
   @IsString()
   @IsNotEmpty()

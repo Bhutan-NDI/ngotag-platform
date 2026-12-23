@@ -94,7 +94,9 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         legalBasis: 'Companies Act of Bhutan 2016, section 4',
         scope: SCOPE,
         orgId: ids.authority,
-        ...(DesignationKind.NEW_ORGANISATION === extra?.kind ? {} : { officialEmail: 'Official@Agency.bt ' }),
+        ...(DesignationKind.NEW_ORGANISATION === extra?.kind
+          ? {}
+          : { officialEmail: 'Official@Agency.bt ', officialName: ' Karma Wangmo ' }),
         ...(extra ?? {})
       },
       join
@@ -103,6 +105,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   const kindEProposal = (): Parameters<PlatformDesignations['propose']>[1] => ({
     orgId: ids.authority,
     officialEmail: 'official@agency.bt',
+    officialName: 'Karma Wangmo',
     legalBasis: 'Companies Act of Bhutan 2016, section 4',
     scope: SCOPE
   });
@@ -257,13 +260,14 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   });
 
   describe('Kind E: the official (D24)', () => {
-    it('stores the official lower-cased and trimmed, and keeps the email off the audit chain', async () => {
+    it('stores the official, the email lower-cased and both trimmed, and keeps them off the audit chain', async () => {
       const created = await propose();
-      expect(created.officialEmail).toBe('official@agency.bt');
+      expect(created).toMatchObject({ officialEmail: 'official@agency.bt', officialName: 'Karma Wangmo' });
+      expect(await service.get(created.id)).toMatchObject({ officialName: 'Karma Wangmo' });
       const [entry] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
         SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${created.id} AND "action" = 'DESIGNATION_PROPOSED'`;
       expect(entry.detail).toMatchObject({ kind: 'EXISTING_ORGANISATION', officialNamed: true });
-      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt/i);
+      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt|karma|wangmo/i);
     });
 
     it('refuses a Kind E proposal with no official, or with an email that is not one', async () => {
@@ -274,6 +278,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         await refused(propose({ officialEmail }), DesignationErrorCode.INVALID_REQUEST);
       }
       expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('refuses a Kind E proposal without the name of the official, or with one blank or too long', async () => {
+      for (const officialName of [undefined, null, '']) {
+        await refused(propose({ officialName }), DesignationErrorCode.OFFICIAL_REQUIRED);
+      }
+      for (const officialName of ['   ', 'x'.repeat(501), 42]) {
+        await refused(propose({ officialName }), DesignationErrorCode.INVALID_REQUEST);
+      }
+      expect(await prisma.foundational_designations.count()).toBe(0);
+      expect((await propose({ officialName: 'ཀརྨ་དབང་མོ' })).officialName).toBe('ཀརྨ་དབང་མོ');
+      expect((await propose({ officialName: 'x'.repeat(500) })).officialName).toHaveLength(500);
     });
 
     it('refuses the Platform Admin organisation, whose handover would leave no Platform Admin', async () => {
@@ -304,6 +320,10 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     it('refuses an official on a Kind N proposal, whose official is named on its invitation', async () => {
       await refused(
         propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialEmail: 'official@agency.bt' }),
+        DesignationErrorCode.INVALID_REQUEST
+      );
+      await refused(
+        propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialName: 'Karma Wangmo' }),
         DesignationErrorCode.INVALID_REQUEST
       );
     });
@@ -408,6 +428,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     const proposal = {
       orgId: '',
       officialEmail: ' Official@Agency.bt',
+      officialName: 'Karma Wangmo',
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE
     };
@@ -420,10 +441,15 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         kind: 'EXISTING_ORGANISATION',
         orgId: ids.authority,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         createdBy: ids.dorji
       });
       await refused(
         platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialEmail: '' }),
+        DesignationErrorCode.OFFICIAL_REQUIRED
+      );
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialName: '' }),
         DesignationErrorCode.OFFICIAL_REQUIRED
       );
       await refused(
@@ -487,7 +513,10 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const kindE = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
       await kindN();
 
-      expect((await platform.read(ids.pema, kindE.id)).officialEmail).toBe('official@agency.bt');
+      expect(await platform.read(ids.pema, kindE.id)).toMatchObject({
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo'
+      });
       expect((await platform.list(ids.pema, {})).total).toBe(2);
       expect(await platform.list(ids.pema, { kind: DesignationKind.EXISTING_ORGANISATION })).toMatchObject({
         total: 1,
@@ -1296,7 +1325,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
               legalBasis: 'Act',
               scope: SCOPE,
               orgId: ids.authority,
-              officialEmail: 'official@agency.bt'
+              officialEmail: 'official@agency.bt',
+              officialName: 'Karma Wangmo'
             },
             { tx: tx as never }
           ));

@@ -27,6 +27,7 @@ import {
   MAX_CREDENTIAL_TYPES,
   MAX_INFO_TEXT,
   MAX_LEGAL_BASIS,
+  MAX_OFFICIAL_NAME,
   MAX_PAGE_SIZE,
   MAX_REASON,
   MAX_SCOPE_ITEMS,
@@ -104,6 +105,8 @@ function officialEmailOf(raw: unknown): string {
   return email;
 }
 
+const given = (value: unknown): boolean => null !== value && undefined !== value && '' !== value;
+
 const cut = (text: string | null): string | null =>
   text ? Array.from(text).slice(0, AUDIT_REASON_CHARS).join('') : text;
 
@@ -133,17 +136,18 @@ export class DesignationsService {
     if (DesignationKind.NEW_ORGANISATION === input.kind && orgId) {
       throw new DesignationError(E.INVALID_REQUEST, 'A new organisation is linked when it is registered.');
     }
-    const named = null !== input.officialEmail && undefined !== input.officialEmail && '' !== input.officialEmail;
+    const named = given(input.officialEmail) && given(input.officialName);
     if (DesignationKind.EXISTING_ORGANISATION === input.kind && !named) {
       throw new DesignationError(
         E.OFFICIAL_REQUIRED,
-        'A designation of an existing organisation names the official of the authority, who will be its owner.'
+        'A designation of an existing organisation names its future owner, the official of the authority, by name and email.'
       );
     }
-    if (DesignationKind.NEW_ORGANISATION === input.kind && named) {
+    if (DesignationKind.NEW_ORGANISATION === input.kind && (given(input.officialEmail) || given(input.officialName))) {
       throw new DesignationError(E.INVALID_REQUEST, 'The official of a new organisation is named on its invitation.');
     }
     const officialEmail = named ? officialEmailOf(input.officialEmail) : null;
+    const officialName = named ? cleanText(input.officialName, 'The name of the official', MAX_OFFICIAL_NAME) : null;
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
@@ -157,9 +161,10 @@ export class DesignationsService {
         legalBasis,
         scope,
         orgId,
-        officialEmail
+        officialEmail,
+        officialName
       });
-      // The official's email stays off the audit chain, which can never be erased, as Flow 1 keeps an invitee's.
+      // The official's name and email stay off the audit chain, which is never erased, as an invitee's do in Flow 1.
       await store.appendAudit({
         actorType: 'USER',
         actorId: input.proposedBy,

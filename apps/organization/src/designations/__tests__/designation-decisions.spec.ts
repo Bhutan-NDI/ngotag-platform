@@ -174,6 +174,7 @@ class FakeStore implements DesignationStore {
       withdrawReason: null,
       reason: null,
       officialEmail: designation.officialEmail ?? null,
+      officialName: designation.officialName ?? null,
       handoverInvitationId: null,
       infoRequestedBy: null,
       infoRequestedAt: null,
@@ -316,6 +317,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       kind: DesignationKind.EXISTING_ORGANISATION,
       proposedBy: dorji,
       officialEmail,
+      officialName: 'Karma Wangmo',
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }],
       orgId
@@ -527,6 +529,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         kind: DesignationKind.EXISTING_ORGANISATION,
         proposedBy: dorji,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         legalBasis: 'Act',
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
@@ -553,6 +556,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         kind: DesignationKind.EXISTING_ORGANISATION,
         proposedBy: dorji,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         legalBasis: 'Act',
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
@@ -668,6 +672,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
             kind: DesignationKind.EXISTING_ORGANISATION,
             proposedBy: dorji,
             officialEmail: 'official@agency.bt',
+            officialName: 'Karma Wangmo',
             legalBasis: 'Act',
             scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
             orgId: authority

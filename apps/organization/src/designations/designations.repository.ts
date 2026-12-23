@@ -195,6 +195,7 @@ export class PrismaDesignationStore implements DesignationStore {
         legalBasis: designation.legalBasis,
         orgId: designation.orgId,
         officialEmail: designation.officialEmail,
+        officialName: designation.officialName,
         scope: {
           create: designation.scope.map(({ entityType, credentialType }) => ({
             entityType,

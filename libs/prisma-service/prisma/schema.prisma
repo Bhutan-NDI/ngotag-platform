@@ -318,6 +318,8 @@ model foundational_designations {
   infoResponse          String?
   /// Kind E: the authority's official, lower-cased and trimmed. Fixed at the proposal.
   officialEmail         String?   @db.VarChar(500)
+  /// Kind E: the official's name, as agreed with the authority, trimmed. Fixed at the proposal.
+  officialName          String?   @db.VarChar(500)
   /// Kind E: the OWNER invitation sent to the official on approval. Set once; null again if the platform deletes it.
   handoverInvitationId  String?   @db.Uuid
   /// The authority's primary DID when activated, and its method.

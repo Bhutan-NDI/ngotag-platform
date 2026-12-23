@@ -50,6 +50,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     const { id } = await service.propose({
       kind: DesignationKind.EXISTING_ORGANISATION,
       officialEmail: 'officer@agency.bt',
+      officialName: 'Karma Wangmo',
       proposedBy: ids.dorji,
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE,

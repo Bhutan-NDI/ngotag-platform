@@ -45,6 +45,8 @@ export const WITHDRAWN_BY_NO_ONE: ReadonlySet<DesignationWithdrawReason> = new S
 ]);
 
 export const MAX_LEGAL_BASIS = 2000;
+/** As the platform's names: a user's, an organisation's. */
+export const MAX_OFFICIAL_NAME = 500;
 export const MAX_SCOPE_ITEMS = 20;
 /** The NDI Trust Registry's CredentialMap holds at most 10 unique credential types (FLOW-ORG-02 AC-24). */
 export const MAX_CREDENTIAL_TYPES = 10;
@@ -75,6 +77,8 @@ export interface Designation {
   acceptedAt: Date | null;
   /** Kind E: the authority's official, lower-cased and trimmed (D24). Null for Kind N. */
   officialEmail: string | null;
+  /** Kind E: the official's name, as agreed with the authority, trimmed (SCR-DSG-01). Null for Kind N. */
+  officialName: string | null;
   /** Kind E: the OWNER invitation sent to the official on approval (A1a). */
   handoverInvitationId: string | null;
   /** Kind E: the approver's latest question to the proposer, and the reply. */
@@ -113,6 +117,8 @@ export interface ProposeDesignationInput {
   orgId?: string | null;
   /** Kind E: the authority's official, agreed with the authority (D24). Kind N: absent. */
   officialEmail?: string | null;
+  /** Kind E: the official's name, agreed with the authority with the email (SCR-DSG-01). Kind N: absent. */
+  officialName?: string | null;
 }
 
 /** What activation recorded (FLOW-ORG-02 step 5). The checks that precede it belong to the caller. */
@@ -173,6 +179,7 @@ export interface NewDesignation {
   scope: DesignationScopeItem[];
   orgId: string | null;
   officialEmail: string | null;
+  officialName: string | null;
 }
 
 export interface Activation {
