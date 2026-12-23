@@ -363,10 +363,12 @@ export class DesignationsService {
       if (found.acceptedBy && granted) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
       }
+      if (!found.acceptedBy && !(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      // The grant's audit record comes first, so accepts and approvals take the two audit locks in the same order and can't deadlock.
+      const invitationId = granted ? null : await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
       if (!found.acceptedBy) {
-        if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
-          throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
-        }
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -376,9 +378,7 @@ export class DesignationsService {
           detail: { orgId: found.orgId }
         });
       }
-      let invitationId: string | null = null;
-      if (!granted) {
-        invitationId = await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
+      if (invitationId) {
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,

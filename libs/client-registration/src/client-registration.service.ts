@@ -364,7 +364,8 @@ export class ClientRegistrationService {
       this.getAuthHeader(token)
     );
 
-    this.logger.log(`Delete realm client ${JSON.stringify(getClientDeleteResponse)}`);
+    // Only the status: the whole response refers to itself, so it can't be turned into JSON, and it carries the token.
+    this.logger.log(`Delete realm client: ${getClientDeleteResponse?.status}`);
 
     return getClientDeleteResponse;
   }
