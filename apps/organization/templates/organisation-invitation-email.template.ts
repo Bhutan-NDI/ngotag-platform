@@ -41,9 +41,13 @@ const STEPS: { title: string; note: string }[] = [
 const why = (platform: string): string =>
   `You received this because this address was invited to the ${platform} Entity Wallet.`;
 
-const logo = (url: string | null | undefined, size: number): string =>
+/**
+ * BRAND_LOGO may be a square mark or a wide wordmark, and dark or light: only the height is set, so either keeps its
+ * shape, on a white tile, so a dark one stays readable on the dark header and footer.
+ */
+const logo = (url: string | null | undefined, height: number): string =>
   url
-    ? `<img src="${escapeHtml(url)}" alt="" width="${size}" height="${size}" style="display:inline-block;width:${size}px;height:${size}px;border:0;vertical-align:middle;margin-right:10px;">`
+    ? `<img src="${escapeHtml(url)}" alt="" height="${height}" style="display:inline-block;height:${height}px;width:auto;border:0;vertical-align:middle;margin-right:10px;background-color:#ffffff;padding:4px;border-radius:5px;">`
     : '';
 
 const step = (index: number, { title, note }: { title: string; note: string }): string => {

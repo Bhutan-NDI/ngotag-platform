@@ -82,6 +82,21 @@ describe('organisationInvitationEmail', () => {
     expect(html.match(/<img src="https:\/\/cdn\.example\.bt\/ndi\.png\?a=1&amp;b=2" alt=""/g)).toHaveLength(2);
   });
 
+  it('keeps the shape of a wide or dark logo: only its height is set, on a white tile', () => {
+    const { html } = organisationInvitationEmail({ ...input, logoUrl: 'https://cdn.example.bt/wordmark.png' });
+    const images = html.match(/<img [^>]*>/g) ?? [];
+
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      expect(image).not.toMatch(/\swidth="/);
+      expect(image).toMatch(/style="[^"]*width:auto;/);
+      expect(image).not.toMatch(/width:\d/);
+      expect(image).toMatch(/background-color:#ffffff;/);
+    }
+    expect(images[0]).toMatch(/height="24" style="[^"]*height:24px;/);
+    expect(images[1]).toMatch(/height="20" style="[^"]*height:20px;/);
+  });
+
   it('escapes what people typed, such as an organisation name', () => {
     const { html } = organisationInvitationEmail({
       ...input,
