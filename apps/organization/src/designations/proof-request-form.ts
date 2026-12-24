@@ -49,14 +49,17 @@ function checkFilter(value: unknown, where: string): boolean {
     return false;
   }
   const filter = only(value, ['type', 'pattern', 'const'], `${where} filter`);
-  if (!isText(filter.type)) {
-    refuse(`${where} filter needs a type.`);
+  if ('string' !== filter.type && 'number' !== filter.type) {
+    refuse(`${where} filter type must be string or number.`);
   }
-  if (undefined !== filter.pattern && !isPattern(filter.pattern)) {
-    refuse(`${where} filter has a pattern that is not a regular expression.`);
+  if (undefined !== filter.pattern && ('string' !== filter.type || !isPattern(filter.pattern))) {
+    refuse(`${where} filter pattern must be a regular expression, on a string.`);
   }
-  if (undefined !== filter.const && !isText(filter.const) && !Number.isFinite(filter.const)) {
-    refuse(`${where} filter const must be text or a number.`);
+  if (
+    undefined !== filter.const &&
+    ('string' === filter.type ? !isText(filter.const) : !Number.isFinite(filter.const))
+  ) {
+    refuse(`${where} filter const must be of the filter's type.`);
   }
   return undefined !== filter.pattern || undefined !== filter.const;
 }
@@ -106,10 +109,8 @@ function checkDescriptor(value: unknown, where: string, seen: Set<string>, field
       refuse(`${where} needs a schema uri.`);
     }
   });
-  const constraints = only(descriptor.constraints ?? {}, ['fields', 'limit_disclosure'], `${where} constraints`);
-  if (![undefined, 'required', 'preferred'].includes(constraints.limit_disclosure as string)) {
-    refuse(`${where} limit_disclosure must be required or preferred.`);
-  }
+  // No limit_disclosure: with `required`, the wallet matches no credential that cannot be disclosed selectively.
+  const constraints = only(descriptor.constraints ?? {}, ['fields'], `${where} constraints`);
   if (!isList(constraints.fields)) {
     refuse(`${where} needs the fields it asks for.`);
   }

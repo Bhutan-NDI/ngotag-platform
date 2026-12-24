@@ -55,7 +55,7 @@ describe('checkProofRequest', () => {
         descriptor({
           name: 'Foundational ID',
           purpose: 'Your identity.',
-          constraints: { fields: [CID, other, exact], limit_disclosure: 'required' }
+          constraints: { fields: [CID, other, exact] }
         })
       ]
     });
@@ -92,9 +92,9 @@ describe('checkProofRequest', () => {
     ['has a descriptor with an unknown key', withDescriptor({ group: ['A'] }), /cannot carry group/],
     ['has a schema with an unknown key', withDescriptor({ schema: [{ uri: 'u', required: true }] }), /cannot carry/],
     [
-      'has an unknown limit_disclosure',
-      withDescriptor({ constraints: { limit_disclosure: 'yes' } }),
-      /limit_disclosure/
+      'asks for limit_disclosure',
+      withDescriptor({ constraints: { fields: [CID, ISSUER], limit_disclosure: 'required' } }),
+      /cannot carry limit_disclosure/
     ],
     ['has a descriptor with no fields', request([]), /fields it asks for/],
     ['has a field with no path', request([CID, { id: 'x' }]), /needs a path/],
@@ -103,8 +103,12 @@ describe('checkProofRequest', () => {
     ['has an optional field', request([{ ...CID, optional: true }, ISSUER]), /cannot carry optional/],
     ['repeats a field id', request([CID, ISSUER, { ...CID, path: ['$.id'] }]), /repeats the id/],
     ['has a filter that is not an object', request([{ ...CID, filter: 'x' }, ISSUER]), /must be an object/],
-    ['has a filter with no type', request([{ ...CID, filter: { pattern: 'a' } }, ISSUER]), /needs a type/],
-    ['has a true or false const', request([{ ...CID, filter: { type: 'boolean', const: true } }, ISSUER]), /const/],
+    ['has a filter with no type', request([{ ...CID, filter: { pattern: 'a' } }, ISSUER]), /string or number/],
+    ['has a filter type other than string or number', request([{ ...CID, filter: { type: 'text' } }, ISSUER]), /type/],
+    ['has a true or false const', request([{ ...CID, filter: { type: 'string', const: true } }, ISSUER]), /const/],
+    ['has a text const on a number', request([CID, { ...ISSUER, filter: { type: 'number', const: 'x' } }]), /const/],
+    ['has a number const on a string', request([{ ...CID, filter: { type: 'string', const: 5 } }, ISSUER]), /const/],
+    ['has a pattern on a number', request([{ ...CID, filter: { type: 'number', pattern: 'a' } }, ISSUER]), /pattern/],
     ['has a broken pattern', request([{ ...CID, filter: { type: 'string', pattern: '(' } }, ISSUER]), /pattern/]
   ])('refuses a request that %s', (_case, definition, message) => {
     expect(refusal(definition)).toMatch(message);
