@@ -57,8 +57,6 @@ model user {
   designationsInfoRequested       foundational_designations[] @relation("foundational_designations_infoRequestedBy")
   designationScopesCreated        foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
   proofRequestDraftsCreated     proof_request_drafts[]      @relation("proof_request_drafts_createdBy")
-  schemasAdopted                adopted_schemas[]           @relation("adopted_schemas_adoptedBy")
-  schemasWithdrawn              adopted_schemas[]           @relation("adopted_schemas_withdrawnBy")
   proofRequestsAdopted          adopted_proof_requests[]    @relation("adopted_proof_requests_adoptedBy")
   proofRequestsWithdrawn        adopted_proof_requests[]    @relation("adopted_proof_requests_withdrawnBy")
   authorisationsGranted         adoption_authorisations[]   @relation("adoption_authorisations_grantedBy")
@@ -370,7 +368,6 @@ model foundational_designations {
   /// Kind N: the Kind O invitation that created it.
   invitation   organisation_invitations?
   proofRequestDrafts    proof_request_drafts[]
-  adoptedSchemas        adopted_schemas[]
   adoptedProofRequests  adopted_proof_requests[]
   authorisations        adoption_authorisations[]
 
@@ -422,32 +419,6 @@ model proof_request_drafts {
   designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
   drafter     user                      @relation("proof_request_drafts_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
   adoptions   adopted_proof_requests[]
-
-  @@index([designationId, entityType, status])
-}
-
-/// The schema URL an authority adopted for an entity type; the URL is the version pin (EW-FLOW5-SD §4.2).
-model adopted_schemas {
-  id                  String    @id @default(uuid()) @db.Uuid
-  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
-  createdBy           String    @db.Uuid
-  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
-  lastChangedBy       String    @db.Uuid
-  designationId       String    @db.Uuid
-  entityType          String    @db.VarChar
-  schemaUrl           String    @db.VarChar
-  platformSchemaId    String    @db.Uuid
-  adoptedBy           String    @db.Uuid
-  adoptedAt           DateTime  @db.Timestamptz(6)
-  /// ACTIVE · WITHDRAWN
-  status              String    @default("ACTIVE")
-  withdrawnBy         String?   @db.Uuid
-  withdrawnAt         DateTime? @db.Timestamptz(6)
-
-  designation    foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
-  platformSchema schema                    @relation(fields: [platformSchemaId], references: [id], onDelete: Restrict)
-  adopter        user                      @relation("adopted_schemas_adoptedBy", fields: [adoptedBy], references: [id], onDelete: Restrict)
-  withdrawer     user?                     @relation("adopted_schemas_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
 
   @@index([designationId, entityType, status])
 }
@@ -726,7 +697,6 @@ model schema {
   isSchemaArchived      Boolean                 @default(false)
   credential_definition credential_definition[]
   alias                 String?
-  adoptions             adopted_schemas[]
 }
 
 model credential_definition {

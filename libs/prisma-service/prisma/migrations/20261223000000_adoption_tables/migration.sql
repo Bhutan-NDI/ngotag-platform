@@ -16,26 +16,6 @@ CONSTRAINT "proof_request_drafts_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
-CREATE TABLE "adopted_schemas" (
-    "id" UUID NOT NULL,
-    "createDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "createdBy" UUID NOT NULL,
-    "lastChangedDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "lastChangedBy" UUID NOT NULL,
-    "designationId" UUID NOT NULL,
-    "entityType" VARCHAR NOT NULL,
-    "schemaUrl" VARCHAR NOT NULL,
-    "platformSchemaId" UUID NOT NULL,
-    "adoptedBy" UUID NOT NULL,
-    "adoptedAt" TIMESTAMPTZ(6) NOT NULL,
-    "status" TEXT NOT NULL DEFAULT 'ACTIVE',
-    "withdrawnBy" UUID,
-    "withdrawnAt" TIMESTAMPTZ(6),
-
-CONSTRAINT "adopted_schemas_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
 CREATE TABLE "adopted_proof_requests" (
     "id" UUID NOT NULL,
     "createDateTime" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -81,9 +61,6 @@ CONSTRAINT "adoption_authorisations_pkey" PRIMARY KEY ("id")
 CREATE INDEX "proof_request_drafts_designationId_entityType_status_idx" ON "proof_request_drafts"("designationId", "entityType", "status");
 
 -- CreateIndex
-CREATE INDEX "adopted_schemas_designationId_entityType_status_idx" ON "adopted_schemas"("designationId", "entityType", "status");
-
--- CreateIndex
 CREATE INDEX "adopted_proof_requests_designationId_entityType_status_idx" ON "adopted_proof_requests"("designationId", "entityType", "status");
 
 -- CreateIndex
@@ -97,18 +74,6 @@ ALTER TABLE "proof_request_drafts" ADD CONSTRAINT "proof_request_drafts_designat
 
 -- AddForeignKey
 ALTER TABLE "proof_request_drafts" ADD CONSTRAINT "proof_request_drafts_createdBy_fkey" FOREIGN KEY ("createdBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "adopted_schemas" ADD CONSTRAINT "adopted_schemas_designationId_fkey" FOREIGN KEY ("designationId") REFERENCES "foundational_designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "adopted_schemas" ADD CONSTRAINT "adopted_schemas_platformSchemaId_fkey" FOREIGN KEY ("platformSchemaId") REFERENCES "schema"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "adopted_schemas" ADD CONSTRAINT "adopted_schemas_adoptedBy_fkey" FOREIGN KEY ("adoptedBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "adopted_schemas" ADD CONSTRAINT "adopted_schemas_withdrawnBy_fkey" FOREIGN KEY ("withdrawnBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "adopted_proof_requests" ADD CONSTRAINT "adopted_proof_requests_designationId_fkey" FOREIGN KEY ("designationId") REFERENCES "foundational_designations"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -142,13 +107,6 @@ ALTER TABLE "proof_request_drafts"
     CHECK (btrim("entityType") <> '' AND btrim("purpose") <> ''
            AND btrim("agreementReference") <> '' AND btrim("reviewedBy") <> '');
 
-ALTER TABLE "adopted_schemas"
-  ADD CONSTRAINT "adopted_schemas_status_check"
-    CHECK (("status" = 'ACTIVE' AND "withdrawnBy" IS NULL AND "withdrawnAt" IS NULL)
-           OR ("status" = 'WITHDRAWN' AND "withdrawnBy" IS NOT NULL AND "withdrawnAt" IS NOT NULL)),
-  ADD CONSTRAINT "adopted_schemas_required_text_check"
-    CHECK (btrim("entityType") <> '' AND btrim("schemaUrl") <> '');
-
 ALTER TABLE "adopted_proof_requests"
   ADD CONSTRAINT "adopted_proof_requests_status_check"
     CHECK (("status" = 'ACTIVE' AND "withdrawnBy" IS NULL AND "withdrawnAt" IS NULL)
@@ -167,8 +125,6 @@ ALTER TABLE "adoption_authorisations"
 
 CREATE UNIQUE INDEX "proof_request_drafts_one_offered"
   ON "proof_request_drafts" ("designationId", "entityType") WHERE "status" = 'OFFERED';
-CREATE UNIQUE INDEX "adopted_schemas_one_active"
-  ON "adopted_schemas" ("designationId", "entityType") WHERE "status" = 'ACTIVE';
 CREATE UNIQUE INDEX "adopted_proof_requests_one_active"
   ON "adopted_proof_requests" ("designationId", "entityType") WHERE "status" = 'ACTIVE';
 CREATE UNIQUE INDEX "adoption_authorisations_one_active"
@@ -203,11 +159,6 @@ CREATE TRIGGER proof_request_drafts_guard
 BEFORE INSERT OR UPDATE OR DELETE ON "proof_request_drafts"
 FOR EACH ROW
 EXECUTE FUNCTION adoption_records_guard('status');
-
-CREATE TRIGGER adopted_schemas_guard
-BEFORE INSERT OR UPDATE OR DELETE ON "adopted_schemas"
-FOR EACH ROW
-EXECUTE FUNCTION adoption_records_guard('status', 'withdrawnBy', 'withdrawnAt', 'lastChangedDateTime', 'lastChangedBy');
 
 CREATE TRIGGER adopted_proof_requests_guard
 BEFORE INSERT OR UPDATE OR DELETE ON "adopted_proof_requests"

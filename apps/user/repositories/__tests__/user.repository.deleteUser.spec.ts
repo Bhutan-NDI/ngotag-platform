@@ -18,12 +18,7 @@ const countOf =
 
 const USER = 'user-1';
 
-const ADOPTION_TABLES = [
-  'proof_request_drafts',
-  'adopted_schemas',
-  'adopted_proof_requests',
-  'adoption_authorisations'
-] as const;
+const ADOPTION_TABLES = ['proof_request_drafts', 'adopted_proof_requests', 'adoption_authorisations'] as const;
 type AdoptionTable = (typeof ADOPTION_TABLES)[number];
 
 const repositoryWith = (
@@ -91,8 +86,6 @@ describe('UserRepository.deleteUserAndRelatedData — permanent evidence', () =>
 
   it.each([
     ['proof_request_drafts', 'createdBy'],
-    ['adopted_schemas', 'adoptedBy'],
-    ['adopted_schemas', 'withdrawnBy'],
     ['adopted_proof_requests', 'adoptedBy'],
     ['adopted_proof_requests', 'withdrawnBy'],
     ['adoption_authorisations', 'grantedBy'],

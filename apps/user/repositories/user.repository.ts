@@ -446,7 +446,6 @@ export class UserRepository {
     }
     const namedOnAdoptions = await Promise.all([
       this.prisma.proof_request_drafts.count({ where: { OR: [{ createdBy: userId }] } }),
-      this.prisma.adopted_schemas.count({ where: { OR: [{ adoptedBy: userId }, { withdrawnBy: userId }] } }),
       this.prisma.adopted_proof_requests.count({ where: { OR: [{ adoptedBy: userId }, { withdrawnBy: userId }] } }),
       this.prisma.adoption_authorisations.count({
         where: { OR: [{ grantedBy: userId }, { principalUserId: userId }, { withdrawnBy: userId }] }

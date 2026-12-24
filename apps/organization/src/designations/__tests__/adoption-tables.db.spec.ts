@@ -16,7 +16,6 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     officer: randomUUID(),
     principal: randomUUID(),
     authority: randomUUID(),
-    schema: randomUUID(),
     designation: randomUUID()
   };
 
@@ -39,19 +38,6 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         agreementReference: 'AGR-1',
         reviewedBy: 'Tech Lead',
         reviewedAt: new Date('2027-01-04'),
-        ...extra
-      }
-    });
-
-  const addSchema = (entityType = 'company', extra: Record<string, unknown> = {}): Promise<{ id: string }> =>
-    prisma.adopted_schemas.create({
-      data: {
-        ...audit(),
-        ...set(entityType),
-        schemaUrl: 'https://schema.example/schemas/1',
-        platformSchemaId: ids.schema,
-        adoptedBy: ids.officer,
-        adoptedAt: new Date(),
         ...extra
       }
     });
@@ -95,13 +81,12 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   const update = (table: string, id: string, data: Record<string, unknown>): Promise<unknown> =>
     prisma[table].update({ where: { id }, data });
 
-  const TRUNCATE_ADOPTIONS =
-    'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "adopted_schemas", "proof_request_drafts"';
+  const TRUNCATE_ADOPTIONS = 'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts"';
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "schema", "organisation", "user" CASCADE'
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -111,19 +96,6 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ]
     });
     await prisma.organisation.create({ data: { id: ids.authority, name: 'Authority', ...audit() } });
-    await prisma.schema.create({
-      data: {
-        id: ids.schema,
-        ...audit(),
-        name: 'Company',
-        version: '1.0',
-        attributes: '[]',
-        schemaLedgerId: 'https://schema.example/schemas/1',
-        publisherDid: 'did:ethr:0x1',
-        issuerId: 'did:ethr:0x1',
-        orgId: ids.authority
-      }
-    });
     await prisma.foundational_designations.create({
       data: {
         id: ids.designation,
@@ -144,7 +116,6 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   });
 
   const SETS = [
-    ['adopted_schemas', addSchema, { schemaUrl: 'https://schema.example/schemas/2' }],
     ['adopted_proof_requests', addRequest, { requestDefinition: { id: 'other' } }],
     ['adoption_authorisations', addAuthorisation, { permittedPurpose: 'Anything' }]
   ] as const;
@@ -231,11 +202,11 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
   });
 
-  it('keeps the schema, user and designation an adoption names', async () => {
-    await addSchema();
+  it('keeps the users an adoption names', async () => {
+    await addRequest();
     await addAuthorisation();
 
-    await expect(prisma.schema.delete({ where: { id: ids.schema } })).rejects.toThrow(/Foreign key/);
+    await expect(prisma.user.delete({ where: { id: ids.officer } })).rejects.toThrow(/Foreign key/);
     await expect(prisma.user.delete({ where: { id: ids.principal } })).rejects.toThrow(/Foreign key/);
   });
 });
