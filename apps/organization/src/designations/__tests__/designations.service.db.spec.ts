@@ -4,12 +4,13 @@
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the tables it uses, so point it only at a
  * throwaway database (see designations.db.spec.ts for one way to make it).
  */
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomBytes, randomUUID } from 'crypto';
 import { OrganizationRepository } from '../../../repositories/organization.repository';
+import { UserRepository } from '../../../../user/repositories/user.repository';
 import { AgentServiceRepository } from '../../../../agent-service/src/repositories/agent-service.repository';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
@@ -421,6 +422,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         reason: 'Stale'
       });
       await refused(service.requestInformation(id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('refuses to delete a Platform Admin named on a designation only for asking the question', async () => {
+      const { id } = await propose();
+      await service.requestInformation(id, ids.pema, 'Why?');
+      const users = new UserRepository(prisma as unknown as PrismaService, { error: jest.fn() } as unknown as Logger);
+
+      const refusal = await users.deleteUserAndRelatedData(ids.pema).catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(ConflictException);
+      expect(refusal.message).toMatch(/named on a foundational-issuer designation/);
+      expect(await prisma.user.count({ where: { id: ids.pema } })).toBe(1);
     });
   });
 
