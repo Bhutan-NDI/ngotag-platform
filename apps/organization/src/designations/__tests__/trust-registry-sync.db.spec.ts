@@ -16,7 +16,7 @@ import {
 } from '@credebl/trust-registry';
 import { randomUUID } from 'crypto';
 import { ListingCaller, TrustRegistryListings } from '../trust-registry-listings';
-import { ListingSubject, TRUST_REGISTRY_ALERTS, TrustRegistrySync } from '../trust-registry-sync';
+import { CREATE_SETTLE_MS, ListingSubject, TRUST_REGISTRY_ALERTS, TrustRegistrySync } from '../trust-registry-sync';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -105,6 +105,7 @@ class FakeRegistry implements TrustRegistryClient {
 }
 
 const unreachable = (): Error => new TrustRegistryUnavailableError('organization answered 503');
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 (url ? describe : describe.skip)('Trust Registry sync component — PostgreSQL', () => {
   let prisma: PrismaClient;
@@ -132,6 +133,10 @@ const unreachable = (): Error => new TrustRegistryUnavailableError('organization
     });
   const alerted = (event: string): number =>
     alerts.mock.calls.filter(([message]) => String(message).includes(event)).length;
+  /** Moves the component's clock past the time a create that timed out may still land in. */
+  const afterCreatesSettle = (): void => {
+    (sync as unknown as { clock: () => number }).clock = (): number => Date.now() + CREATE_SETTLE_MS + 1_000;
+  };
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
@@ -166,6 +171,15 @@ const unreachable = (): Error => new TrustRegistryUnavailableError('organization
     await prisma?.user.deleteMany({ where: { id: { in: [ids.admin, ids.officer] } } });
     await prisma?.$disconnect();
   });
+
+  /** A delist of the listing finishes after the caller's claim is read and before its lock is taken. */
+  const delistBeforeTheLock = (listingId: string): void => {
+    const withLock = listings.withLock.bind(listings);
+    jest.spyOn(listings, 'withLock').mockImplementationOnce(async (id, actorId, work) => {
+      await sync.delist(listingId, ids.admin);
+      return withLock(id, actorId, work);
+    });
+  };
 
   describe('listing', () => {
     it('creates an entry for a DID the registry does not hold, recording CREATE and the claim before the write', async () => {
@@ -242,6 +256,70 @@ const unreachable = (): Error => new TrustRegistryUnavailableError('organization
 
       expect((await listingOf()).lastError).toContain('503');
       expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+      expect(await listingOf()).toMatchObject({ attempts: 0, lastError: null });
+    });
+
+    it('counts a new run of failures from nought after a confirmation, so NDI hears of it again', async () => {
+      registry.failures.create = [unreachable(), unreachable(), unreachable()];
+      for (let attempt = 0; 4 > attempt; attempt++) {
+        await sync.list(designation(), subject(), ids.admin);
+      }
+      expect(alerted(TRUST_REGISTRY_ALERTS.WRITE_FAILING)).toBe(1);
+
+      const second = accreditation();
+      registry.failures.validate = [unreachable(), unreachable(), unreachable()];
+      for (const expected of [0, 0, 1]) {
+        expect(await sync.list(second, subject(), ids.admin)).toMatchObject({ outcome: 'RETRY' });
+        expect(alerted(TRUST_REGISTRY_ALERTS.WRITE_FAILING)).toBe(1 + expected);
+      }
+      expect(await sync.list(second, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+    });
+
+    it('alerts NDI on the third failed first lookup, before any listing is recorded', async () => {
+      const caller = designation();
+      registry.failures.find = [unreachable(), unreachable(), unreachable()];
+
+      for (const expected of [0, 0, 1]) {
+        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'RETRY' });
+        expect(alerted(TRUST_REGISTRY_ALERTS.WRITE_FAILING)).toBe(expected);
+      }
+
+      expect(await prisma.trust_registry_listings.count()).toBe(0);
+      expect(alerts.mock.calls.flat().join(' ')).not.toContain(did);
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+    });
+
+    it('lists the new DID when the caller comes back after the primary DID changed, ending the old one', async () => {
+      const caller = designation();
+      const oldDid = did;
+      registry.validateAnswer = false;
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'REFUSED', cause: 'NOT_TRUSTED' });
+      registry.validateAnswer = null;
+
+      did = `${oldDid}2`;
+      const listed = await sync.list(caller, subject(), ids.admin);
+
+      const listing = await listingOf(did);
+      expect(listed).toEqual({ outcome: 'CONFIRMED', listingId: listing.id, entryId: registry.entryFor(did)?.id });
+      expect(listing.claims).toEqual([expect.objectContaining({ callerId: caller.id, releasedAt: null })]);
+      expect(registry.entryFor(did)?.status).toBe('CURRENT');
+      const old = await listingOf(oldDid);
+      expect(old).toMatchObject({ endAction: 'UNDO', endedAt: expect.any(Date) });
+      expect(old.claims).toEqual([expect.objectContaining({ callerId: caller.id, releaseReason: 'NOT_ACTIVATED' })]);
+      expect(registry.entryFor(oldDid)?.status).toBe('TERMINATED');
+    });
+
+    it('keeps the old DID listed for the other record relying on it, when the primary DID changed', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      await sync.list(accreditation(), subject(), ids.admin);
+      const oldDid = did;
+
+      did = `${oldDid}2`;
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+
+      expect(await listingOf(oldDid)).toMatchObject({ endAction: null, endedAt: null });
+      expect(registry.entryFor(oldDid)?.status).toBe('CURRENT');
     });
 
     it('refuses without retrying a DID held as another entry identifier (E18) and any other refusal (E19)', async () => {
@@ -330,6 +408,32 @@ const unreachable = (): Error => new TrustRegistryUnavailableError('organization
       expect(registry.writes()).toEqual([]);
     });
 
+    it('does not answer CONFIRMED once a delist has released the caller claim', async () => {
+      const caller = designation();
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+      const { id } = await listingOf();
+      delistBeforeTheLock(id);
+
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({
+        outcome: 'ENDING_OUTSTANDING',
+        held: false
+      });
+      expect(registry.entryFor(did)?.status).toBe('TERMINATED');
+    });
+
+    it('does not write a listing a delist has started to end, and says so rather than failing', async () => {
+      const caller = designation();
+      registry.failures.create = [unreachable()];
+      await sync.list(caller, subject(), ids.admin);
+      const { id } = await listingOf();
+      afterCreatesSettle();
+      registry.calls = [];
+      delistBeforeTheLock(id);
+
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'ENDING_OUTSTANDING' });
+      expect(registry.writes()).toEqual([]);
+    });
+
     it('refuses a DID the platform has listed for another organisation', async () => {
       await sync.list(designation(), subject(), ids.admin);
 
@@ -392,17 +496,71 @@ const unreachable = (): Error => new TrustRegistryUnavailableError('organization
       expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
     });
 
-    it('ends without writing when the create never landed', async () => {
+    it('undoes an UPDATE that never landed on an entry that was TERMINATED, rather than holding it', async () => {
+      const hand = registry.add('Royal Registry (old)', did, 'TERMINATED');
+      const caller = designation();
+      registry.failures.update = [unreachable()];
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'RETRY' });
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.entryFor(did)).toEqual({ ...hand, orgName: 'Royal Registry (old)', status: 'TERMINATED' });
+      expect(await listingOf()).toMatchObject({ heldAt: null, endedAt: expect.any(Date) });
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(0);
+    });
+
+    it('ends without writing when the create never landed, once a create that timed out would have landed', async () => {
       const caller = designation();
       registry.failures.create = [unreachable()];
       await sync.list(caller, subject(), ids.admin);
       registry.calls = [];
 
-      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+      const { id } = await listingOf();
+      expect(await sync.outstandingEndings()).toEqual([id]);
+      afterCreatesSettle();
 
-      expect(registry.calls).toEqual(['find']);
+      expect(await sync.end(id)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find', 'find']);
       expect(await listingOf()).toMatchObject({ entryId: null, endedAt: expect.any(Date) });
     });
+
+    it('ends a create that lands after the caller let go (E20), rather than closing the listing too soon', async () => {
+      const caller = designation();
+      registry.failures.create = [unreachable()];
+      await sync.list(caller, subject(), ids.admin);
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+      const landed = registry.add('Royal Registry', did, 'CURRENT');
+      const { id } = await listingOf();
+
+      expect(await sync.end(id)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.entryFor(did)?.status).toBe('TERMINATED');
+      expect(await listingOf()).toMatchObject({ entryId: landed.id, endedAt: expect.any(Date) });
+    });
+
+    it('a release waits out a registry write longer than 5 s, then ends the entry', async () => {
+      const caller = designation();
+      let entered: () => void = () => undefined;
+      const writing = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      registry.onWrite = async (): Promise<void> => {
+        registry.onWrite = null;
+        entered();
+        await sleep(6_000);
+      };
+
+      const listed = sync.list(caller, subject(), ids.admin);
+      await writing;
+      const released = await sync.release(caller, ids.admin);
+
+      expect(await listed).toMatchObject({ outcome: 'CONFIRMED' });
+      expect(released).toEqual({ outcome: 'ENDED' });
+      expect(registry.entryFor(did)?.status).toBe('TERMINATED');
+      expect(await listingOf()).toMatchObject({ endAction: 'UNDO', endedAt: expect.any(Date) });
+    }, 30_000);
 
     it('retries an ending the registry cannot be reached for, counting only the ending failures', async () => {
       const caller = designation();

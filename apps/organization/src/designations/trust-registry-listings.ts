@@ -48,8 +48,17 @@ export interface NewListing {
 /** The registry's last answer is kept to this many characters. */
 const LAST_ERROR_LIMIT = 1_000;
 
-/** A write holds its listing's row for at most this long: one lookup, one write and a token renewal, at 10 s each. */
+/**
+ * A write holds its listing's row for at most this long: one lookup, one write, the confirmation and a token renewal,
+ * at 10 s each.
+ */
 export const LISTING_WRITE_TX_TIMEOUT_MS = 60_000;
+
+/**
+ * A release or a delist waits for the listing's row while a write holds it, so it is given the write's full time and
+ * then some. Prisma's default of 5 s would end it while it waits, leaving the claim open and nothing to resume.
+ */
+export const LISTING_RELEASE_TX_TIMEOUT_MS = LISTING_WRITE_TX_TIMEOUT_MS + 10_000;
 
 /** Another call is writing to the registry for this listing (`FOR UPDATE NOWAIT` found the row locked). */
 export class ListingBusyError extends Error {
@@ -115,8 +124,14 @@ const isLockNotAvailable = (error: unknown): boolean =>
 /** The writes the component makes while it holds a listing's row lock. */
 export interface LockedListing {
   readonly listing: Listing;
+  /** Whether the caller's claim on this listing is still open. */
+  claimOpen(caller: ListingCaller): Promise<boolean>;
   setEntryId(entryId: number): Promise<void>;
+  /** Confirms the listing, if it is not yet, and resets its attempts and last error. */
+  confirmed(): Promise<void>;
   recordFailure(error: string): Promise<number>;
+  /** When the ending started: the last release of a claim on the listing, which starts it in the same transaction. */
+  endingStartedAt(): Promise<Date | null>;
   markEnded(): Promise<void>;
   hold(error: string): Promise<number>;
 }
@@ -218,23 +233,6 @@ export class TrustRegistryListings {
     }
   }
 
-  /** A failure outside a write (the confirmation), counted on the listing. Answers the attempts so far. */
-  async recordFailure(id: string, error: string, actorId: string | null): Promise<number> {
-    const row = await this.prisma.trust_registry_listings.update({
-      where: { id },
-      data: { attempts: { increment: 1 }, lastError: cut(error), ...this.changed(actorId) },
-      select: { attempts: true, createdBy: true }
-    });
-    return row.attempts;
-  }
-
-  async confirm(id: string, actorId: string | null): Promise<void> {
-    await this.prisma.trust_registry_listings.updateMany({
-      where: { id, confirmedAt: null },
-      data: { confirmedAt: new Date(), ...this.changed(actorId) }
-    });
-  }
-
   /**
    * §7.3 Releasing: the caller's open claim is released with its reason, and if no other claim on the listing is
    * open, the ending starts (`endAction`, attempts and last error reset) in the same transaction. Answers the listing,
@@ -245,37 +243,46 @@ export class TrustRegistryListings {
     reason: ListingReleaseReason,
     actorId: string | null
   ): Promise<{ listing: Listing; endingStarted: boolean } | null> {
-    return this.prisma.$transaction(async (tx) => {
-      const claim = await tx.trust_registry_listing_claims.findFirst({
-        where: { callerKind: caller.kind, callerId: caller.id, releasedAt: null },
-        select: { id: true, listingId: true, createdBy: true }
-      });
-      if (!claim) {
-        return null;
-      }
-      const by = actorId ?? claim.createdBy;
-      const at = new Date();
-      // The claim's rule locks the listing's row, so two releases, or a release and a new claim, never pass each other.
-      const released = await tx.trust_registry_listing_claims.updateMany({
-        where: { id: claim.id, releasedAt: null },
-        data: { releasedAt: at, releaseReason: reason, lastChangedBy: by, lastChangedDateTime: at }
-      });
-      if (!released.count) {
-        return null;
-      }
-      const stillClaimed = await tx.trust_registry_listing_claims.count({
-        where: { listingId: claim.listingId, releasedAt: null }
-      });
-      if (stillClaimed) {
-        const listing = await tx.trust_registry_listings.findUniqueOrThrow({
-          where: { id: claim.listingId },
-          select: LISTING_SELECT
+    return this.prisma.$transaction(
+      async (tx) => {
+        const claim = await tx.trust_registry_listing_claims.findFirst({
+          where: { callerKind: caller.kind, callerId: caller.id, releasedAt: null },
+          select: { id: true, listingId: true, createdBy: true }
         });
-        return { listing: asListing(listing), endingStarted: false };
-      }
-      const listing = await this.startEnding(tx, claim.listingId, 'DELISTED' === reason ? 'TERMINATE' : 'UNDO', by, at);
-      return { listing, endingStarted: true };
-    });
+        if (!claim) {
+          return null;
+        }
+        const by = actorId ?? claim.createdBy;
+        const at = new Date();
+        // The claim's rule locks the listing's row, so two releases, or a release and a new claim, never pass each other.
+        const released = await tx.trust_registry_listing_claims.updateMany({
+          where: { id: claim.id, releasedAt: null },
+          data: { releasedAt: at, releaseReason: reason, lastChangedBy: by, lastChangedDateTime: at }
+        });
+        if (!released.count) {
+          return null;
+        }
+        const stillClaimed = await tx.trust_registry_listing_claims.count({
+          where: { listingId: claim.listingId, releasedAt: null }
+        });
+        if (stillClaimed) {
+          const listing = await tx.trust_registry_listings.findUniqueOrThrow({
+            where: { id: claim.listingId },
+            select: LISTING_SELECT
+          });
+          return { listing: asListing(listing), endingStarted: false };
+        }
+        const listing = await this.startEnding(
+          tx,
+          claim.listingId,
+          'DELISTED' === reason ? 'TERMINATE' : 'UNDO',
+          by,
+          at
+        );
+        return { listing, endingStarted: true };
+      },
+      { timeout: LISTING_RELEASE_TX_TIMEOUT_MS }
+    );
   }
 
   /**
@@ -283,19 +290,22 @@ export class TrustRegistryListings {
    * transaction, so no new claim arrives between them. Answers null when the ending had already started.
    */
   async delist(id: string, actorId: string): Promise<Listing | null> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT 1 FROM "trust_registry_listings" WHERE "id" = ${id}::uuid FOR UPDATE`;
-      const row = await tx.trust_registry_listings.findUniqueOrThrow({ where: { id }, select: LISTING_SELECT });
-      if (row.endAction) {
-        return null;
-      }
-      const at = new Date();
-      await tx.trust_registry_listing_claims.updateMany({
-        where: { listingId: id, releasedAt: null },
-        data: { releasedAt: at, releaseReason: 'DELISTED', lastChangedBy: actorId, lastChangedDateTime: at }
-      });
-      return this.startEnding(tx, id, 'TERMINATE', actorId, at);
-    });
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "trust_registry_listings" WHERE "id" = ${id}::uuid FOR UPDATE`;
+        const row = await tx.trust_registry_listings.findUniqueOrThrow({ where: { id }, select: LISTING_SELECT });
+        if (row.endAction) {
+          return null;
+        }
+        const at = new Date();
+        await tx.trust_registry_listing_claims.updateMany({
+          where: { listingId: id, releasedAt: null },
+          data: { releasedAt: at, releaseReason: 'DELISTED', lastChangedBy: actorId, lastChangedDateTime: at }
+        });
+        return this.startEnding(tx, id, 'TERMINATE', actorId, at);
+      },
+      { timeout: LISTING_RELEASE_TX_TIMEOUT_MS }
+    );
   }
 
   /** An NDI Platform Admin retries a held ending: the hold is cleared and attempts and last error reset. */
@@ -343,10 +353,6 @@ export class TrustRegistryListings {
     return asListing(row);
   }
 
-  private changed(actorId: string | null): { lastChangedDateTime: Date; lastChangedBy?: string } {
-    return { lastChangedDateTime: new Date(), ...(actorId ? { lastChangedBy: actorId } : {}) };
-  }
-
   private locked(tx: Tx, listing: Listing, by: string): LockedListing {
     const update = (data: Prisma.trust_registry_listingsUpdateInput): Promise<{ attempts: number }> =>
       tx.trust_registry_listings.update({
@@ -356,10 +362,25 @@ export class TrustRegistryListings {
       });
     return {
       listing,
+      claimOpen: async (caller): Promise<boolean> =>
+        0 <
+        (await tx.trust_registry_listing_claims.count({
+          where: { listingId: listing.id, callerKind: caller.kind, callerId: caller.id, releasedAt: null }
+        })),
       setEntryId: async (entryId): Promise<void> => {
         await update({ entryId });
       },
+      confirmed: async (): Promise<void> => {
+        await update({ ...(listing.confirmedAt ? {} : { confirmedAt: new Date() }), attempts: 0, lastError: null });
+      },
       recordFailure: async (error) => (await update({ attempts: { increment: 1 }, lastError: cut(error) })).attempts,
+      endingStartedAt: async (): Promise<Date | null> =>
+        (
+          await tx.trust_registry_listing_claims.aggregate({
+            where: { listingId: listing.id },
+            _max: { releasedAt: true }
+          })
+        )._max.releasedAt,
       markEnded: async (): Promise<void> => {
         await update({ endedAt: new Date() });
       },

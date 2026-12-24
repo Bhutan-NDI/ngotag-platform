@@ -58,6 +58,15 @@ export type EndOutcome =
 /** NDI is alerted when a write or an ending fails for the third time in a row. */
 export const ALERT_AFTER_ATTEMPTS = 3;
 
+/**
+ * A create that timed out can still land in the registry a little later. An ending that finds no entry for such a
+ * listing closes it only once this long has passed since the ending started: twelve times the client's 10 s timeout.
+ */
+export const CREATE_SETTLE_MS = 2 * 60_000;
+
+/** Callers whose first lookups have failed, counted in this service only: there is no listing yet to count them on. */
+const LOOKUP_FAILURES_KEPT = 10_000;
+
 /** Stable event names, so the log can be searched and alerted on. */
 export const TRUST_REGISTRY_ALERTS = {
   WRITE_FAILING: 'TRUST_REGISTRY_WRITE_FAILING',
@@ -68,6 +77,8 @@ export const TRUST_REGISTRY_ALERTS = {
 } as const;
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const callerKey = (caller: ListingCaller): string => `${caller.kind}:${caller.id}`;
 
 /**
  * EW-FLOW4-SD §7.2 and §7.3 (D30): the one writer of NDI Trust Registry entries for ngotag organisations. It lists an
@@ -80,6 +91,9 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 @Injectable()
 export class TrustRegistrySync {
   private readonly logger = new Logger(TrustRegistrySync.name);
+  private readonly lookupFailures = new Map<string, number>();
+  /** The time now, in ms; a test moves it on. */
+  private clock: () => number = () => Date.now();
 
   constructor(
     private readonly listings: TrustRegistryListings,
@@ -96,27 +110,21 @@ export class TrustRegistrySync {
     if (!did) {
       throw new RangeError('A Trust Registry listing needs the DID to list');
     }
-    const claimed = await this.claimFor(caller, { ...subject, publishingDid: did }, actorId);
+    const listed = { ...subject, publishingDid: did };
+    const claimed = await this.claimFor(caller, listed, actorId);
     if ('outcome' in claimed) {
       return claimed;
     }
-    let listing = claimed;
-    if (!listing.confirmedAt) {
-      let written: ListOutcome | null;
-      try {
-        written = await this.listings.withLock(listing.id, actorId, (locked) => this.write(locked, subject));
-      } catch (error) {
-        if (error instanceof ListingBusyError) {
-          return { outcome: 'RETRY', reason: error.message };
-        }
-        throw error;
+    try {
+      return await this.listings.withLock(claimed.id, actorId, (locked) =>
+        this.writeAndConfirm(locked, caller, listed)
+      );
+    } catch (error) {
+      if (error instanceof ListingBusyError) {
+        return { outcome: 'RETRY', reason: error.message };
       }
-      if (written) {
-        return written;
-      }
-      listing = (await this.listings.get(listing.id)) ?? listing;
+      throw error;
     }
-    return this.confirm(listing, actorId);
   }
 
   /**
@@ -192,8 +200,14 @@ export class TrustRegistrySync {
     again = true
   ): Promise<Listing | ListOutcome> {
     const own = await this.listings.claimedBy(caller);
-    if (own) {
+    if (own && own.publishingDid === subject.publishingDid) {
       return own;
+    }
+    if (own) {
+      // Dev's review of #217: the primary DID changed after an attempt that did not reach ACTIVE. The old DID's claim is
+      // released, and its entry ended if nothing else relies on it, before the new DID is listed. An ending that does
+      // not finish now stays outstanding for the resume worker, or held for an NDI Platform Admin.
+      await this.release(caller, actorId);
     }
     const open = await this.listings.openFor(subject.publishingDid);
     try {
@@ -213,8 +227,9 @@ export class TrustRegistrySync {
       try {
         entry = await this.registry.findEntry(subject.publishingDid);
       } catch (error) {
-        return this.writeFailed(null, error, null);
+        return this.classifyWriteFailure(error, `listing=none caller=${callerKey(caller)}`, this.lookupFailed(caller));
       }
+      this.lookupFailures.delete(callerKey(caller));
       return await this.listings.recordWithClaim(
         {
           orgId: subject.orgId,
@@ -236,57 +251,85 @@ export class TrustRegistrySync {
     }
   }
 
-  /** The create or update, holding the listing's lock. Null once the entry is written. */
-  private async write(locked: LockedListing, subject: ListingSubject): Promise<ListOutcome | null> {
+  /**
+   * The write, if the entry is not written yet, and the confirmation, holding the listing's lock. Dev's review of #217:
+   * a delist, or the caller's own release, may have finished since the claim was read, so neither is answered for a
+   * claim that is no longer open.
+   */
+  private async writeAndConfirm(
+    locked: LockedListing,
+    caller: ListingCaller,
+    subject: ListingSubject
+  ): Promise<ListOutcome> {
     const { listing } = locked;
-    if (listing.confirmedAt) {
-      return null;
+    if (!(await locked.claimOpen(caller))) {
+      return listing.endAction
+        ? this.endingOutstanding(listing)
+        : { outcome: 'RETRY', reason: 'The claim on this listing was released meanwhile.' };
     }
+    let { entryId } = listing;
+    if (!listing.confirmedAt) {
+      const written = await this.write(locked, subject);
+      if ('outcome' in written) {
+        return written;
+      }
+      ({ entryId } = written);
+    }
+    return this.confirm(locked, entryId);
+  }
+
+  /** The create or update; answers the entry's id once it is written. */
+  private async write(locked: LockedListing, subject: ListingSubject): Promise<ListOutcome | { entryId: number }> {
+    const { listing } = locked;
     try {
       if ('CREATE' === listing.action) {
-        if (null === listing.entryId) {
-          // AC-22: after a create that timed out, the entry may still have been written. It is the one we created.
-          const landed = await this.registry.findEntry(listing.publishingDid);
-          const entry =
-            landed ??
-            (await this.registry.createEntry({
-              orgName: subject.orgName,
-              publicDid: listing.publishingDid,
-              credentialTypes: subject.credentialTypes
-            }));
-          await locked.setEntryId(entry.id);
+        if (null !== listing.entryId) {
+          return { entryId: listing.entryId };
         }
-      } else {
-        if (null === listing.entryId) {
-          throw new RangeError('An update listing has no entry id');
-        }
-        await this.registry.updateEntry(listing.entryId, { orgName: subject.orgName, status: 'CURRENT' });
+        // AC-22: after a create that timed out, the entry may still have been written. It is the one we created.
+        const landed = await this.registry.findEntry(listing.publishingDid);
+        const entry =
+          landed ??
+          (await this.registry.createEntry({
+            orgName: subject.orgName,
+            publicDid: listing.publishingDid,
+            credentialTypes: subject.credentialTypes
+          }));
+        await locked.setEntryId(entry.id);
+        return { entryId: entry.id };
       }
-      return null;
+      if (null === listing.entryId) {
+        throw new RangeError('An update listing has no entry id');
+      }
+      await this.registry.updateEntry(listing.entryId, { orgName: subject.orgName, status: 'CURRENT' });
+      return { entryId: listing.entryId };
     } catch (error) {
-      return this.writeFailed(locked, error, listing.id);
+      const attempts = await locked.recordFailure(reasonOf(error));
+      return this.classifyWriteFailure(error, `listing=${listing.id}`, attempts);
     }
   }
 
-  /** §7.2: the listing is confirmed the way the citizen wallet reads it; `false` is not retried. */
-  private async confirm(listing: Listing, actorId: string): Promise<ListOutcome> {
+  /**
+   * §7.2: the listing is confirmed the way the citizen wallet reads it; `false` is not retried. A confirmation resets
+   * the attempts, so the next run of failures alerts NDI on its own third.
+   */
+  private async confirm(locked: LockedListing, entryId: number | null): Promise<ListOutcome> {
+    const { listing } = locked;
     let trusted: boolean;
     try {
       trusted = true === (await this.registry.currentStatus([listing.publishingDid]))[listing.publishingDid];
     } catch (error) {
-      const attempts = await this.listings.recordFailure(listing.id, reasonOf(error), actorId);
-      return this.classifyWriteFailure(error, listing.id, attempts);
+      const attempts = await locked.recordFailure(reasonOf(error));
+      return this.classifyWriteFailure(error, `listing=${listing.id}`, attempts);
     }
     if (!trusted) {
       const reason = 'The Trust Registry does not answer CURRENT for the DID.';
-      await this.listings.recordFailure(listing.id, reason, actorId);
-      this.alert(TRUST_REGISTRY_ALERTS.NOT_TRUSTED, listing.id, reason);
+      const attempts = await locked.recordFailure(reason);
+      this.alert(TRUST_REGISTRY_ALERTS.NOT_TRUSTED, `listing=${listing.id}`, reason, attempts);
       return { outcome: 'REFUSED', cause: 'NOT_TRUSTED', reason };
     }
-    if (!listing.confirmedAt) {
-      await this.listings.confirm(listing.id, actorId);
-    }
-    return { outcome: 'CONFIRMED', listingId: listing.id, entryId: listing.entryId };
+    await locked.confirmed();
+    return { outcome: 'CONFIRMED', listingId: listing.id, entryId };
   }
 
   /** One attempt at the ending, holding the listing's lock. */
@@ -300,10 +343,12 @@ export class TrustRegistrySync {
     }
     try {
       if ('UNDO' === listing.endAction && 'UPDATE' === listing.action) {
-        // Dev's review of docs #33: if NDI core has ended or removed the entry since we updated it, putting back its
-        // prior status could make the DID trusted again. Hold it for NDI instead.
+        // Dev's reviews of docs #33 and #217: if NDI core has ended or removed the entry since we updated it, putting
+        // back CURRENT would make the DID trusted again, so that undo is held for NDI. Putting back TERMINATED trusts no
+        // one, so an entry found TERMINATED then is expected: our update may never have landed, or the undo did.
         const current = await this.registry.findEntry(listing.publishingDid);
-        if (!current || current.id !== listing.entryId || 'CURRENT' !== current.status) {
+        const changed = 'CURRENT' === listing.priorStatus && 'CURRENT' !== current?.status;
+        if (!current || current.id !== listing.entryId || changed) {
           return this.hold(
             locked,
             'The entry changed in the Trust Registry since it was updated, so it is not put back.'
@@ -319,6 +364,15 @@ export class TrustRegistrySync {
         if (null === entryId) {
           const landed = await this.registry.findEntry(listing.publishingDid);
           if (!landed) {
+            // Dev's review of #217: a create that timed out can land a little later. A write in progress holds the
+            // ending back, so the listing is closed only once a lookup this long after the ending started is empty.
+            const startedAt = await locked.endingStartedAt();
+            if (startedAt && this.clock() - startedAt.getTime() < CREATE_SETTLE_MS) {
+              return {
+                outcome: 'RETRY',
+                reason: 'A create that timed out may still land, so it is looked up again later.'
+              };
+            }
             // The create never landed, so there is nothing to end.
             await locked.markEnded();
             return { outcome: 'ENDED' };
@@ -337,7 +391,7 @@ export class TrustRegistrySync {
       ) {
         const attempts = await locked.recordFailure(reasonOf(error));
         if (ALERT_AFTER_ATTEMPTS === attempts) {
-          this.alert(TRUST_REGISTRY_ALERTS.ENDING_FAILING, listing.id, reasonOf(error), attempts);
+          this.alert(TRUST_REGISTRY_ALERTS.ENDING_FAILING, `listing=${listing.id}`, reasonOf(error), attempts);
         }
         return { outcome: 'RETRY', reason: reasonOf(error) };
       }
@@ -348,32 +402,39 @@ export class TrustRegistrySync {
 
   private async hold(locked: LockedListing, reason: string): Promise<EndOutcome> {
     const attempts = await locked.hold(reason);
-    this.alert(TRUST_REGISTRY_ALERTS.ENDING_HELD, locked.listing.id, reason, attempts);
+    this.alert(TRUST_REGISTRY_ALERTS.ENDING_HELD, `listing=${locked.listing.id}`, reason, attempts);
     return { outcome: 'HELD', reason };
   }
 
-  private async writeFailed(
-    locked: LockedListing | null,
-    error: unknown,
-    listingId: string | null
-  ): Promise<ListOutcome> {
-    const attempts = locked ? await locked.recordFailure(reasonOf(error)) : 0;
-    return this.classifyWriteFailure(error, listingId, attempts);
+  /**
+   * A first lookup that failed, before any listing exists to count it on (Dev's review of #217): counted per caller in
+   * this service, so a registry that is down from the start still alerts NDI on the caller's third try. A restart
+   * starts the count again. Answers the failures so far.
+   */
+  private lookupFailed(caller: ListingCaller): number {
+    const key = callerKey(caller);
+    const failures = (this.lookupFailures.get(key) ?? 0) + 1;
+    this.lookupFailures.delete(key);
+    if (this.lookupFailures.size >= LOOKUP_FAILURES_KEPT) {
+      this.lookupFailures.delete(this.lookupFailures.keys().next().value as string);
+    }
+    this.lookupFailures.set(key, failures);
+    return failures;
   }
 
   /** §7.2 Failures: unreachable or a server error is retried, alerting on the third; any other refusal is not. */
-  private classifyWriteFailure(error: unknown, listingId: string | null, attempts: number): ListOutcome {
+  private classifyWriteFailure(error: unknown, where: string, attempts: number): ListOutcome {
     const reason = reasonOf(error);
     if (error instanceof TrustRegistryDidOfAnotherOrganisationError) {
-      this.alert(TRUST_REGISTRY_ALERTS.WRITE_REFUSED, listingId, reason, attempts);
+      this.alert(TRUST_REGISTRY_ALERTS.WRITE_REFUSED, where, reason, attempts);
       return { outcome: 'REFUSED', cause: 'DID_OF_ANOTHER_ORGANISATION', reason };
     }
     if (error instanceof TrustRegistryRefusedError || error instanceof RangeError) {
-      this.alert(TRUST_REGISTRY_ALERTS.WRITE_REFUSED, listingId, reason, attempts);
+      this.alert(TRUST_REGISTRY_ALERTS.WRITE_REFUSED, where, reason, attempts);
       return { outcome: 'REFUSED', cause: 'REFUSED', reason };
     }
     if (ALERT_AFTER_ATTEMPTS === attempts) {
-      this.alert(TRUST_REGISTRY_ALERTS.WRITE_FAILING, listingId, reason, attempts);
+      this.alert(TRUST_REGISTRY_ALERTS.WRITE_FAILING, where, reason, attempts);
     }
     return { outcome: 'RETRY', reason };
   }
@@ -389,10 +450,8 @@ export class TrustRegistrySync {
     };
   }
 
-  /** The listing's id and the registry's answer only: no DID, name or token. */
-  private alert(event: string, listingId: string | null, reason: string, attempts?: number): void {
-    this.logger.error(
-      `[alert] ${event} listing=${listingId ?? 'none'}${undefined === attempts ? '' : ` attempts=${attempts}`}: ${reason}`
-    );
+  /** The listing's id (or, before there is one, the caller's) and the registry's answer only: no DID, name or token. */
+  private alert(event: string, where: string, reason: string, attempts?: number): void {
+    this.logger.error(`[alert] ${event} ${where}${undefined === attempts ? '' : ` attempts=${attempts}`}: ${reason}`);
   }
 }
