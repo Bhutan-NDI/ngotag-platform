@@ -84,11 +84,11 @@ describe('OfferProofRequestDraftDto', () => {
     requestDefinition: {
       id: 'request',
       // eslint-disable-next-line camelcase
-      input_descriptors: [{ constraints: { fields: [{ path: ['$.a'], name: 'ID number', purpose: 'Register' }] } }]
+      input_descriptors: [{ constraints: { fields: [{ path: ['$.a'], id: 'ID number', purpose: 'Register' }] } }]
     },
     agreementReference: 'AGR-1',
     reviewedBy: 'Pema Lhamo',
-    reviewedAt: '2027-01-04'
+    reviewedAt: '2026-12-21'
   };
 
   it('keeps every part of the request through the whitelisting pipe', async () => {

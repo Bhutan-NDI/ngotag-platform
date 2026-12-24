@@ -21,6 +21,7 @@ import { checkProofRequest } from './proof-request-form';
 const MAX_AGREEMENT_REFERENCE = 500;
 const MAX_REVIEWER = 500;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const BHUTAN_UTC_OFFSET_MS = 6 * 60 * 60 * 1000;
 const E = DesignationErrorCode;
 
 export interface ProofRequestDraftInput {
@@ -36,6 +37,9 @@ function reviewDate(value: unknown): Date {
   // The round trip refuses a day the month does not have, which Date would roll over.
   if (!date || Number.isNaN(date.getTime()) || !date.toISOString().startsWith(value as string)) {
     throw new DesignationError(E.INVALID_REQUEST, 'The review date must be a date, as YYYY-MM-DD.');
+  }
+  if (date.getTime() > Date.now() + BHUTAN_UTC_OFFSET_MS) {
+    throw new DesignationError(E.INVALID_REQUEST, 'The review date cannot be after today.');
   }
   return date;
 }

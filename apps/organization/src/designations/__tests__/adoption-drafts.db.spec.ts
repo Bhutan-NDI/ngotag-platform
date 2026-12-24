@@ -23,7 +23,12 @@ const REQUEST = {
     {
       id: 'foundational-id',
       schema: [{ uri: 'https://schema.example/1' }],
-      constraints: { fields: [{ path: [CID_PATH], name: 'ID number', purpose: 'To find you in the register.' }] }
+      constraints: {
+        fields: [
+          { path: [CID_PATH], id: 'ID number', purpose: 'To find you in the register.' },
+          { path: ['$.issuer'], filter: { type: 'string', const: 'did:ethr:0x1' } }
+        ]
+      }
     }
   ]
 };
@@ -33,7 +38,7 @@ const INPUT: ProofRequestDraftInput = {
   requestDefinition: REQUEST,
   agreementReference: 'AGR-1',
   reviewedBy: 'Pema Lhamo',
-  reviewedAt: '2027-01-04'
+  reviewedAt: '2026-12-21'
 };
 
 (url ? describe : describe.skip)('adoption drafts — PostgreSQL', () => {
@@ -132,7 +137,7 @@ const INPUT: ProofRequestDraftInput = {
       entityType: 'PRIVATE_LIMITED_COMPANY',
       purpose: REQUEST.purpose,
       reviewedBy: 'Pema Lhamo',
-      reviewedAt: new Date('2027-01-04T00:00:00Z')
+      reviewedAt: new Date('2026-12-21T00:00:00Z')
     });
     expect(draft.requestDefinition).toEqual(REQUEST);
     const audit = await prisma.$queryRaw<{ action: string; detail: unknown }[]>`
@@ -168,9 +173,20 @@ const INPUT: ProofRequestDraftInput = {
 
   it('refuses an entity type outside the scope, a bad review date and a request without the ID number', async () => {
     await refused(offer({ entityType: 'PARTNERSHIP' }), DesignationErrorCode.INVALID_REQUEST);
-    await refused(offer({ reviewedAt: '2027-02-30' }), DesignationErrorCode.INVALID_REQUEST);
+    await refused(offer({ reviewedAt: '2026-02-30' }), DesignationErrorCode.INVALID_REQUEST);
     await refused(offer({ requestDefinition: { id: 'x', purpose: 'y' } }), DesignationErrorCode.INVALID_REQUEST);
     expect(await prisma.proof_request_drafts.count()).toBe(0);
+  });
+
+  it('refuses a review date after today in Bhutan', async () => {
+    // 00:30 on 24 December in Bhutan.
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-23T18:30:00Z'));
+    try {
+      await refused(offer({ reviewedAt: '2026-12-25' }), DesignationErrorCode.INVALID_REQUEST);
+      await expect(offer({ reviewedAt: '2026-12-24' })).resolves.toBeDefined();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('refuses an unknown or a withdrawn designation', async () => {

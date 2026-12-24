@@ -75,7 +75,7 @@ export class OfferProofRequestDraftDto {
 
   @ApiProperty({
     description:
-      "The presentation definition, exactly as the wallet will get it. Each field asked of the citizen has a name and a purpose, and one is the citizen ID number, $.credentialSubject['ID Number']",
+      "The presentation definition, exactly as the wallet will get it. Each field asked of the citizen has an id (its name in plain words) and a purpose. One is the citizen ID number, $.credentialSubject['ID Number'], beside a filter on $.issuer",
     type: Object
   })
   @IsObject()
@@ -93,7 +93,7 @@ export class OfferProofRequestDraftDto {
   @MaxLength(500)
   reviewedBy: string;
 
-  @ApiProperty({ example: '2027-01-04', description: 'When it was reviewed (YYYY-MM-DD)' })
+  @ApiProperty({ example: '2026-12-21', description: 'When it was reviewed (YYYY-MM-DD), not after today' })
   @IsString()
   @IsNotEmpty()
   reviewedAt: string;

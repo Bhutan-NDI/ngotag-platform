@@ -1,15 +1,12 @@
 import { CID_ATTRIBUTE } from '../../../user/src/identity-confirmation/identity-proof';
 import { DesignationError, DesignationErrorCode } from './designations.types';
 
-/** What the verification service passes on to the wallet; it would drop anything else. */
-const DEFINITION_KEYS = new Set(['id', 'name', 'purpose', 'input_descriptors']);
 const ISSUER_PATHS = new Set(['$.issuer', '$.issuer.id', '$.vc.issuer', '$.vc.issuer.id']);
+const JSON_PATH = /^\$(?:\.[A-Za-z_]\w*|\['[^'\\]+'\]|\["[^"\\]+"\]|\[(?:\d+|\*)\])+$/;
 export const CID_PATH = `$.credentialSubject['${CID_ATTRIBUTE}']`;
 
 type Json = Record<string, unknown>;
 
-const isObject = (value: unknown): value is Json =>
-  Boolean(value) && 'object' === typeof value && !Array.isArray(value);
 const isText = (value: unknown): value is string => 'string' === typeof value && Boolean(value.trim());
 const isList = (value: unknown): value is unknown[] => Array.isArray(value) && 0 < value.length;
 
@@ -17,57 +14,135 @@ function refuse(message: string): never {
   throw new DesignationError(DesignationErrorCode.INVALID_REQUEST, message);
 }
 
-/** True when the field is the citizen ID number. Paths in one field are alternatives, so every one must be it. */
-function checkField(field: unknown, where: string): boolean {
-  if (!isObject(field) || !isList(field.path) || !field.path.every(isText)) {
-    refuse(`${where} needs a path.`);
+/** Only what the gateway passes on and the agent accepts (Presentation Exchange v1): anything else is refused. */
+function only(value: unknown, keys: string[], where: string): Json {
+  if (!value || 'object' !== typeof value || Array.isArray(value)) {
+    refuse(`${where} must be an object.`);
   }
-  const paths = field.path as string[];
-  if (paths.every((path) => ISSUER_PATHS.has(path))) {
+  const extra = Object.keys(value as Json).filter((key) => !keys.includes(key));
+  if (extra.length) {
+    refuse(`${where} cannot carry ${extra.join(', ')}.`);
+  }
+  return value as Json;
+}
+
+function optionalText(value: unknown, where: string): void {
+  if (undefined !== value && !isText(value)) {
+    refuse(`${where} must be text.`);
+  }
+}
+
+function isPattern(value: unknown): boolean {
+  if (!isText(value)) {
     return false;
   }
-  if (!isText(field.name) || !isText(field.purpose)) {
-    refuse(`${where} (${paths.join(', ')}) needs a name and a purpose: what is asked, and why.`);
+  try {
+    return Boolean(new RegExp(value));
+  } catch {
+    return false;
   }
-  return !field.optional && paths.every((path) => CID_PATH === path);
+}
+
+/** True when the filter narrows the value to a pattern or to one value. */
+function checkFilter(value: unknown, where: string): boolean {
+  if (undefined === value) {
+    return false;
+  }
+  const filter = only(value, ['type', 'pattern', 'const'], `${where} filter`);
+  if (!isText(filter.type)) {
+    refuse(`${where} filter needs a type.`);
+  }
+  if (undefined !== filter.pattern && !isPattern(filter.pattern)) {
+    refuse(`${where} filter has a pattern that is not a regular expression.`);
+  }
+  if (undefined !== filter.const && !isText(filter.const) && !Number.isFinite(filter.const)) {
+    refuse(`${where} filter const must be text or a number.`);
+  }
+  return undefined !== filter.pattern || undefined !== filter.const;
+}
+
+/**
+ * A field's id is the name of the item in plain words, and its purpose says why it is asked. Paths in one field are
+ * alternatives, so a field is the citizen ID number, or the issuer, only if every one of its paths is.
+ */
+function checkField(value: unknown, where: string, ids: Set<string>): { cid: boolean; issuer: boolean } {
+  const field = only(value, ['id', 'path', 'purpose', 'filter'], where);
+  const paths = field.path as string[];
+  if (!isList(paths) || !paths.every((path) => isText(path) && JSON_PATH.test(path))) {
+    refuse(`${where} needs a path, written as JSONPath.`);
+  }
+  optionalText(field.id, `${where} id`);
+  optionalText(field.purpose, `${where} purpose`);
+  if (undefined !== field.id) {
+    if (ids.has(field.id as string)) {
+      refuse(`${where} repeats the id ${field.id}.`);
+    }
+    ids.add(field.id as string);
+  }
+  const filtered = checkFilter(field.filter, where);
+  if (paths.every((path) => ISSUER_PATHS.has(path))) {
+    return { cid: false, issuer: filtered };
+  }
+  if (!field.id || !field.purpose) {
+    refuse(`${where} (${paths.join(', ')}) needs an id and a purpose: what is asked, and why.`);
+  }
+  return { cid: paths.every((path) => CID_PATH === path), issuer: false };
+}
+
+/** Returns true when the descriptor asks for the citizen ID number. */
+function checkDescriptor(value: unknown, where: string, seen: Set<string>, fieldIds: Set<string>): boolean {
+  const descriptor = only(value, ['id', 'name', 'purpose', 'schema', 'constraints'], where);
+  if (!isText(descriptor.id) || seen.has(descriptor.id)) {
+    refuse(`${where} needs an id of its own.`);
+  }
+  seen.add(descriptor.id);
+  optionalText(descriptor.name, `${where} name`);
+  optionalText(descriptor.purpose, `${where} purpose`);
+  if (!isList(descriptor.schema)) {
+    refuse(`${where} needs a schema uri.`);
+  }
+  descriptor.schema.forEach((schema) => {
+    if (!isText(only(schema, ['uri'], `${where} schema`).uri)) {
+      refuse(`${where} needs a schema uri.`);
+    }
+  });
+  const constraints = only(descriptor.constraints ?? {}, ['fields', 'limit_disclosure'], `${where} constraints`);
+  if (![undefined, 'required', 'preferred'].includes(constraints.limit_disclosure as string)) {
+    refuse(`${where} limit_disclosure must be required or preferred.`);
+  }
+  if (!isList(constraints.fields)) {
+    refuse(`${where} needs the fields it asks for.`);
+  }
+  const fields = constraints.fields.map((field, position) =>
+    checkField(field, `${where}, field ${position + 1}`, fieldIds)
+  );
+  const asksForCid = fields.some((field) => field.cid);
+  if (asksForCid && !fields.some((field) => field.issuer)) {
+    refuse(`${where} asks for the citizen ID number, so it must also filter $.issuer to who may have issued it.`);
+  }
+  return asksForCid;
 }
 
 /**
  * FLOW-ORG-03 P5 and E4, as far as the service checks them at first release: the form of the presentation definition,
  * and that it asks for the citizen ID number (ADR-001). NDI reviews the items against the artefact agreement.
  */
-export function checkProofRequest(definition: unknown): { definition: Json; purpose: string } {
-  if (!isObject(definition) || !isText(definition.id) || !isText(definition.purpose)) {
+export function checkProofRequest(value: unknown): { definition: Json; purpose: string } {
+  const definition = only(value, ['id', 'name', 'purpose', 'input_descriptors'], 'The proof request');
+  if (!isText(definition.id) || !isText(definition.purpose)) {
     refuse('The proof request needs an id and the purpose shown in the wallet.');
   }
-  const unknown = Object.keys(definition).filter((key) => !DEFINITION_KEYS.has(key));
-  if (unknown.length) {
-    refuse(`The proof request cannot carry ${unknown.join(', ')}.`);
-  }
+  optionalText(definition.name, 'The proof request name');
   if (!isList(definition.input_descriptors)) {
     refuse('The proof request needs at least one input descriptor.');
   }
   const seen = new Set<string>();
-  let asksForCid = false;
-  definition.input_descriptors.forEach((descriptor, index) => {
-    const where = `Input descriptor ${index + 1}`;
-    if (!isObject(descriptor) || !isText(descriptor.id) || seen.has(descriptor.id)) {
-      refuse(`${where} needs an id of its own.`);
-    }
-    seen.add(descriptor.id);
-    if (!isList(descriptor.schema) || !descriptor.schema.every((schema) => isObject(schema) && isText(schema.uri))) {
-      refuse(`${where} needs a schema uri.`);
-    }
-    const fields = isObject(descriptor.constraints) ? descriptor.constraints.fields : null;
-    if (!isList(fields)) {
-      refuse(`${where} needs the fields it asks for.`);
-    }
-    fields.forEach((field, position) => {
-      asksForCid = checkField(field, `${where}, field ${position + 1}`) || asksForCid;
-    });
-  });
-  if (!asksForCid) {
-    refuse(`The proof request must ask for the citizen ID number: a required field with the path ${CID_PATH}.`);
+  const fieldIds = new Set<string>();
+  const asksForCid = definition.input_descriptors.map((descriptor, index) =>
+    checkDescriptor(descriptor, `Input descriptor ${index + 1}`, seen, fieldIds)
+  );
+  if (!asksForCid.includes(true)) {
+    refuse(`The proof request must ask for the citizen ID number: a field with the path ${CID_PATH}.`);
   }
   return { definition, purpose: definition.purpose };
 }

@@ -2,17 +2,25 @@
 import { DesignationError, DesignationErrorCode } from '../designations.types';
 import { CID_PATH, checkProofRequest } from '../proof-request-form';
 
-const CID = { path: [CID_PATH], name: 'Citizenship ID number', purpose: 'To find you in the register.' };
-const ISSUER = { path: ['$.issuer.id', '$.issuer'], filter: { type: 'string', pattern: 'did:ethr:0x1' } };
+const CID = { path: [CID_PATH], id: 'Citizenship ID number', purpose: 'To find you in the register.' };
+const ISSUER = { path: ['$.issuer.id', '$.issuer'], filter: { type: 'string', pattern: '^did:ethr:0x1$' } };
+
+const descriptor = (change: Record<string, unknown> = {}, fields: unknown[] = [CID, ISSUER]): object => ({
+  id: 'foundational-id',
+  schema: [{ uri: 'https://schema.example/1' }],
+  constraints: { fields },
+  ...change
+});
 
 const request = (fields: unknown[] = [CID, ISSUER], change: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: 'company-onboarding',
   purpose: 'To confirm who represents the company.',
-  input_descriptors: [
-    { id: 'foundational-id', schema: [{ uri: 'https://schema.example/1' }], constraints: { fields } }
-  ],
+  input_descriptors: [descriptor({}, fields)],
   ...change
 });
+
+const withDescriptor = (change: Record<string, unknown>): Record<string, unknown> =>
+  request(undefined, { input_descriptors: [descriptor(change)] });
 
 const refusal = (definition: unknown): string => {
   try {
@@ -34,29 +42,70 @@ describe('checkProofRequest', () => {
     expect(checked.purpose).toBe('To confirm who represents the company.');
   });
 
+  it('accepts everything the gateway passes on', () => {
+    const other = {
+      path: ['$.credentialSubject["Full Name"]', '$.type[0]'],
+      id: 'Full name',
+      purpose: 'To greet you.'
+    };
+    const exact = { ...ISSUER, filter: { type: 'string', const: 'did:ethr:0x1' } };
+    const definition = request(undefined, {
+      name: 'Company onboarding',
+      input_descriptors: [
+        descriptor({
+          name: 'Foundational ID',
+          purpose: 'Your identity.',
+          constraints: { fields: [CID, other, exact], limit_disclosure: 'required' }
+        })
+      ]
+    });
+
+    expect(() => checkProofRequest(definition)).not.toThrow();
+  });
+
   it.each([
     ['there is no citizen ID number', [{ ...CID, path: ["$.credentialSubject['Full Name']"] }]],
-    ['the citizen ID number is optional', [{ ...CID, optional: true }]],
     ['another attribute would satisfy its field', [{ ...CID, path: [CID_PATH, "$.credentialSubject['Full Name']"] }]]
   ])('refuses a request when %s (AC-14)', (_case, fields) => {
-    expect(refusal(request(fields))).toMatch(/citizen ID number/);
+    expect(refusal(request(fields))).toMatch(/must ask for the citizen ID number/);
   });
 
   it.each([
-    ['name', { ...CID, name: ' ' }],
-    ['purpose', { ...CID, purpose: undefined }]
-  ])('refuses an asked item without a %s, naming the item', (_missing, field) => {
-    expect(refusal(request([field]))).toContain(CID_PATH);
+    ['no issuer field', [CID]],
+    ['an issuer field with no filter', [CID, { path: ISSUER.path }]],
+    ['a filter that allows any issuer of a type', [CID, { ...ISSUER, filter: { type: 'string' } }]],
+    ['another attribute in the issuer field', [CID, { ...ISSUER, path: ['$.issuer', '$.id'] }]]
+  ])('refuses the citizen ID number with %s', (_case, fields) => {
+    expect(refusal(request(fields))).toMatch(/issuer|needs an id and a purpose/);
+  });
+
+  it.each(['id', 'purpose'])('refuses an asked item without its %s, naming the item', (key) => {
+    expect(refusal(request([{ ...CID, [key]: undefined }, ISSUER]))).toContain(CID_PATH);
   });
 
   it.each([
-    ['is not an object', 'request', /id and the purpose/],
+    ['is not an object', 'request', /must be an object/],
     ['has no purpose', request(undefined, { purpose: '' }), /id and the purpose/],
     ['carries what would not be sent', request(undefined, { submission_requirements: [] }), /submission_requirements/],
     ['has no input descriptor', request(undefined, { input_descriptors: [] }), /at least one input descriptor/],
-    ['has a descriptor with no schema', request(undefined, { input_descriptors: [{ id: 'a' }] }), /schema uri/],
+    ['has a descriptor with no schema', withDescriptor({ schema: undefined }), /schema uri/],
+    ['has a descriptor with an unknown key', withDescriptor({ group: ['A'] }), /cannot carry group/],
+    ['has a schema with an unknown key', withDescriptor({ schema: [{ uri: 'u', required: true }] }), /cannot carry/],
+    [
+      'has an unknown limit_disclosure',
+      withDescriptor({ constraints: { limit_disclosure: 'yes' } }),
+      /limit_disclosure/
+    ],
     ['has a descriptor with no fields', request([]), /fields it asks for/],
-    ['has a field with no path', request([CID, { name: 'x' }]), /needs a path/]
+    ['has a field with no path', request([CID, { id: 'x' }]), /needs a path/],
+    ['has a path that is not JSONPath', request([CID, ISSUER, { ...CID, id: 'x', path: ['Full Name'] }]), /JSONPath/],
+    ['has a field with a name', request([{ ...CID, name: 'ID' }, ISSUER]), /cannot carry name/],
+    ['has an optional field', request([{ ...CID, optional: true }, ISSUER]), /cannot carry optional/],
+    ['repeats a field id', request([CID, ISSUER, { ...CID, path: ['$.id'] }]), /repeats the id/],
+    ['has a filter that is not an object', request([{ ...CID, filter: 'x' }, ISSUER]), /must be an object/],
+    ['has a filter with no type', request([{ ...CID, filter: { pattern: 'a' } }, ISSUER]), /needs a type/],
+    ['has a true or false const', request([{ ...CID, filter: { type: 'boolean', const: true } }, ISSUER]), /const/],
+    ['has a broken pattern', request([{ ...CID, filter: { type: 'string', pattern: '(' } }, ISSUER]), /pattern/]
   ])('refuses a request that %s', (_case, definition, message) => {
     expect(refusal(definition)).toMatch(message);
   });
