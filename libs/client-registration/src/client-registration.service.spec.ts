@@ -249,6 +249,46 @@ describe('ClientRegistrationService — Keycloak lookup response is not trusted 
   });
 });
 
+describe('ClientRegistrationService — the handover’s Keycloak calls pass their timeout on', () => {
+  const URL = 'https://keycloak.example.com/role-mappings/clients/idp-1';
+  const build = (): {
+    service: ClientRegistrationService;
+    commonService: { httpGet: jest.Mock; httpDelete: jest.Mock };
+  } => {
+    const commonService = { httpGet: jest.fn(async () => [{ id: 'r1', name: 'owner' }]), httpDelete: jest.fn() };
+    const keycloakUrlService = { GetClientUserRoleURL: jest.fn(async () => URL) };
+    return {
+      service: new ClientRegistrationService(commonService as never, keycloakUrlService as never),
+      commonService
+    };
+  };
+
+  it('getUserClientRoles sends the timeout with the request, and none when not given', async () => {
+    const { service, commonService } = build();
+
+    await expect(service.getUserClientRoles('idp-1', TOKEN, 'kc-1', 5_000)).resolves.toEqual([
+      { id: 'r1', name: 'owner' }
+    ]);
+    await service.getUserClientRoles('idp-1', TOKEN, 'kc-1');
+
+    expect(commonService.httpGet.mock.calls[0][1]).toMatchObject({ timeout: 5_000 });
+    expect(commonService.httpGet.mock.calls[1][1]).not.toHaveProperty('timeout');
+  });
+
+  it('removeUserClientRoles sends the roles and the timeout, and nothing for no roles', async () => {
+    const { service, commonService } = build();
+
+    await service.removeUserClientRoles('idp-1', TOKEN, 'kc-1', [{ id: 'r2', name: 'admin' }], 5_000);
+    await service.removeUserClientRoles('idp-1', TOKEN, 'kc-1', [], 5_000);
+
+    expect(commonService.httpDelete).toHaveBeenCalledTimes(1);
+    expect(commonService.httpDelete.mock.calls[0]).toEqual([
+      URL,
+      expect.objectContaining({ data: [{ id: 'r2', name: 'admin' }], timeout: 5_000 })
+    ]);
+  });
+});
+
 describe('ClientRegistrationService — deleteClient', () => {
   it('succeeds once the client is deleted, although a real HTTP response cannot be turned into JSON', async () => {
     const server = createServer((_request, response) => response.writeHead(204).end());

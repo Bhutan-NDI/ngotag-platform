@@ -14,8 +14,10 @@ import {
   DesignationStatus,
   DesignationStore,
   DesignationWithdrawReason,
+  Handover,
   Incumbent,
   NewDesignation,
+  PendingInvitation,
   PlatformAdminStatus,
   Withdrawal
 } from './designations.types';
@@ -104,6 +106,15 @@ export class PrismaDesignationStore implements DesignationStore {
     return 0 < count;
   }
 
+  async userEmail(userId: string): Promise<string | null> {
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: { email: true } });
+    return user?.email ?? null;
+  }
+
+  async organisation(orgId: string): Promise<{ isProtected: boolean } | null> {
+    return this.db.organisation.findUnique({ where: { id: orgId }, select: { isProtected: true } });
+  }
+
   async findById(id: string): Promise<Designation | null> {
     const row = await this.db.foundational_designations.findUnique({ where: { id }, include: WITH_SCOPE });
     return row ? toDesignation(row) : null;
@@ -183,6 +194,8 @@ export class PrismaDesignationStore implements DesignationStore {
         lastChangedBy: designation.proposedBy,
         legalBasis: designation.legalBasis,
         orgId: designation.orgId,
+        officialEmail: designation.officialEmail,
+        officialName: designation.officialName,
         scope: {
           create: designation.scope.map(({ entityType, credentialType }) => ({
             entityType,
@@ -201,6 +214,39 @@ export class PrismaDesignationStore implements DesignationStore {
       this.db.foundational_designations.updateMany({
         where: { id, status: DesignationStatus.PENDING, approvedBy: null },
         data: { approvedBy, approvedAt: at, lastChangedBy: approvedBy, lastChangedDateTime: at }
+      })
+    );
+  }
+
+  async recordInfoRequest(id: string, askedBy: string, question: string, at: Date): Promise<boolean> {
+    return this.changed(
+      this.db.foundational_designations.updateMany({
+        where: { id, status: DesignationStatus.PENDING, kind: DesignationKind.EXISTING_ORGANISATION, approvedBy: null },
+        data: {
+          infoRequestedBy: askedBy,
+          infoRequestedAt: at,
+          infoRequest: question,
+          infoRespondedAt: null,
+          infoResponse: null,
+          lastChangedBy: askedBy,
+          lastChangedDateTime: at
+        }
+      })
+    );
+  }
+
+  async recordInfoResponse(id: string, respondedBy: string, answer: string, at: Date): Promise<boolean> {
+    return this.changed(
+      this.db.foundational_designations.updateMany({
+        where: {
+          id,
+          status: DesignationStatus.PENDING,
+          approvedBy: null,
+          createdBy: respondedBy,
+          infoRequest: { not: null },
+          infoResponse: null
+        },
+        data: { infoRespondedAt: at, infoResponse: answer, lastChangedBy: respondedBy, lastChangedDateTime: at }
       })
     );
   }
@@ -256,6 +302,85 @@ export class PrismaDesignationStore implements DesignationStore {
         }
       })
     );
+  }
+
+  async pendingInvitationsTo(orgId: string, email: string): Promise<PendingInvitation[]> {
+    const rows = await this.db.org_invitations.findMany({
+      where: { orgId, status: Invitation.PENDING, email: { equals: email, mode: 'insensitive' } },
+      select: { id: true, _count: { select: { handoverOf: true } } },
+      orderBy: { createDateTime: 'asc' }
+    });
+    return rows.map((row) => ({ id: row.id, handsOver: 0 < row._count.handoverOf }));
+  }
+
+  async revokeInvitation(
+    invitationId: string,
+    orgId: string,
+    revokedBy: string,
+    designationId: string
+  ): Promise<boolean> {
+    const { count } = await this.db.org_invitations.deleteMany({
+      where: { id: invitationId, orgId, status: Invitation.PENDING }
+    });
+    if (1 !== count) {
+      return false;
+    }
+    await append(
+      this.db as unknown as AuditTransaction,
+      memberInvitationAuditEntry('REVOKED', { id: invitationId, orgId }, revokedBy, { designationId })
+    );
+    return true;
+  }
+
+  async sendHandoverInvitation(id: string, handover: Handover): Promise<string | null> {
+    const owner = await this.db.org_roles.findFirst({ where: { name: OrgRoles.OWNER }, select: { id: true } });
+    if (!owner) {
+      throw new Error('The owner role is missing');
+    }
+    const invitation = await this.db.org_invitations.create({
+      data: {
+        email: handover.email,
+        userId: handover.invitedBy,
+        orgId: handover.orgId,
+        orgRoles: [owner.id],
+        status: Invitation.PENDING,
+        createdBy: handover.invitedBy,
+        lastChangedBy: handover.invitedBy,
+        createDateTime: handover.at,
+        lastChangedDateTime: handover.at
+      },
+      select: { id: true, orgId: true }
+    });
+    const linked = await this.changed(
+      this.db.foundational_designations.updateMany({
+        where: {
+          id,
+          status: DesignationStatus.PENDING,
+          kind: DesignationKind.EXISTING_ORGANISATION,
+          orgId: handover.orgId,
+          approvedBy: { not: null },
+          handoverInvitationId: null
+        },
+        data: {
+          handoverInvitationId: invitation.id,
+          lastChangedBy: handover.invitedBy,
+          lastChangedDateTime: handover.at
+        }
+      })
+    );
+    if (!linked) {
+      return null;
+    }
+    await append(
+      this.db as unknown as AuditTransaction,
+      memberInvitationAuditEntry('SENT', invitation, handover.invitedBy, { orgRoleIds: [owner.id], designationId: id })
+    );
+    return invitation.id;
+  }
+
+  async invitationStatus(invitationId: string): Promise<string | null> {
+    const row = await this.db.org_invitations.findUnique({ where: { id: invitationId }, select: { status: true } });
+    return row?.status ?? null;
   }
 
   async lockForDecision(id: string): Promise<void> {

@@ -39,6 +39,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     notApplicable: randomUUID()
   };
 
+  /** The VERIFIER invitation step 4 issues to NDI's principal; the handover invitation is left alone. */
+  const principalInvitation = { email: PRINCIPAL_EMAIL };
   const evaluate = (id: string): Promise<ActivationReport> => checks.evaluate(id);
   const resultOf = (report: ActivationReport, check: string): ActivationCheckResult | undefined =>
     report.results.find((r) => check === r.check);
@@ -46,12 +48,16 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   const accepted = async (orgId: string): Promise<string> => {
     const { id } = await service.propose({
       kind: DesignationKind.EXISTING_ORGANISATION,
+      officialEmail: 'officer@agency.bt',
+      officialName: 'Karma Wangmo',
       proposedBy: ids.dorji,
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE,
       orgId
     });
     await service.approve(id, ids.pema);
+    // A1a: the officer, as the named official, accepted the handover first.
+    await prisma.org_invitations.updateMany({ where: { handoverOf: { some: { id } } }, data: { status: 'accepted' } });
     await service.accept(id, ids.officer);
     return id;
   };
@@ -232,7 +238,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
     it('is not granted by an invitation to the address in another case, which step 4 cannot accept', async () => {
       const id = await accepted(ids.authority);
-      await prisma.org_invitations.updateMany({ data: { email: 'NDI-Service@NDI.bt' } });
+      await prisma.org_invitations.updateMany({ where: principalInvitation, data: { email: 'NDI-Service@NDI.bt' } });
 
       expect(resultOf(await evaluate(id), 'P2')).toMatchObject({
         status: 'FAILED',
@@ -242,7 +248,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
     it('is granted by membership alone, once the invitation is accepted', async () => {
       const id = await accepted(ids.authority);
-      await prisma.org_invitations.deleteMany({});
+      await prisma.org_invitations.deleteMany({ where: principalInvitation });
       await prisma.user_org_roles.create({
         data: { userId: ids.principal, orgRoleId: ids.verifierRole, orgId: ids.authority }
       });
@@ -254,30 +260,39 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     });
 
     it.each([
-      ['no invitation was issued', async (): Promise<unknown> => prisma.org_invitations.deleteMany({})],
+      [
+        'no invitation was issued',
+        async (): Promise<unknown> => prisma.org_invitations.deleteMany({ where: principalInvitation })
+      ],
       [
         'the invitation was accepted and the principal was then removed',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { status: 'accepted' } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { status: 'accepted' } })
       ],
       [
         'the invitation was rejected',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { status: 'rejected' } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { status: 'rejected' } })
       ],
       [
         'the invitation was deleted',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { deletedAt: new Date() } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { deletedAt: new Date() } })
       ],
       [
         'the invitation is for another role',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { orgRoles: [ids.ownerRole] } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { orgRoles: [ids.ownerRole] } })
       ],
       [
         'the invitation is for another organisation',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { orgId: ids.other } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { orgId: ids.other } })
       ],
       [
         'the invitation is for another address',
-        async (): Promise<unknown> => prisma.org_invitations.updateMany({ data: { email: 'dorji@ndi.bt' } })
+        async (): Promise<unknown> =>
+          prisma.org_invitations.updateMany({ where: principalInvitation, data: { email: 'dorji@ndi.bt' } })
       ]
     ])('E1 when %s', async (_name, change) => {
       const id = await accepted(ids.authority);
@@ -293,6 +308,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     it('E1 when the designation was proposed and approved but not accepted', async () => {
       const { id } = await service.propose({
         kind: DesignationKind.EXISTING_ORGANISATION,
+        officialEmail: 'officer@agency.bt',
+        officialName: 'Karma Wangmo',
         proposedBy: ids.dorji,
         legalBasis: 'Companies Act of Bhutan 2016, section 4',
         scope: SCOPE,

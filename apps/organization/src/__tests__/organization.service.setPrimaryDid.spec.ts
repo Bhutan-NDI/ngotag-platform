@@ -89,6 +89,7 @@ function buildService(did: string): {
     {} as never,
     {} as never,
     {} as never,
+    {} as never,
     {} as never
   );
 

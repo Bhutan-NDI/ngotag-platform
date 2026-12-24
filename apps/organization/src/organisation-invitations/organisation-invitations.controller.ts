@@ -22,7 +22,7 @@ interface ActorPayload {
  * The gateway's exception filter takes the HTTP status from `statusCode` and passes `error` through,
  * so `error` carries the FLOW-ONB-02 code (e.g. INVITATION_E15_IDENTITY_NOT_CONFIRMED) for Studio.
  */
-function toRpc(error: unknown): RpcException {
+export function toRpc(error: unknown): RpcException {
   if (error instanceof HttpException) {
     const body = error.getResponse() as { code?: string; message?: string };
     return new RpcException({ statusCode: error.getStatus(), message: body.message, error: body.code });

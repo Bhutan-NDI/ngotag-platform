@@ -390,6 +390,35 @@ export class ClientRegistrationService {
     return 'User client role is assigned';
   }
 
+  /** The client roles mapped to the user in Keycloak. A failure is thrown. */
+  async getUserClientRoles(idpId: string, token: string, userId: string, timeoutMs?: number): Promise<IClientRoles[]> {
+    const realmName = process.env.KEYCLOAK_REALM;
+    const roles = await this.commonService.httpGet(
+      await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId),
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
+    );
+    return Array.isArray(roles) ? roles : [];
+  }
+
+  /** Removes these client roles from the user. Unlike deleteUserClientRoles, a failure is thrown. */
+  async removeUserClientRoles(
+    idpId: string,
+    token: string,
+    userId: string,
+    roles: { id: string; name: string }[],
+    timeoutMs?: number
+  ): Promise<void> {
+    if (!roles.length) {
+      return;
+    }
+    const realmName = process.env.KEYCLOAK_REALM;
+    await this.commonService.httpDelete(await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId), {
+      ...this.getAuthHeader(token),
+      data: roles,
+      ...(timeoutMs ? { timeout: timeoutMs } : {})
+    });
+  }
+
   async deleteUserClientRoles(idpId: string, token: string, userId: string): Promise<boolean> {
     const realmName = process.env.KEYCLOAK_REALM;
 

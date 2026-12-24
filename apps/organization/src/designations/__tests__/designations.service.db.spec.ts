@@ -15,13 +15,15 @@ import { AnchoredIdentityCheck } from '../../organisation-invitations/organisati
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { RegisterInvitationDesignations } from '../invitation-designations.adapter';
+import { PlatformDesignations } from '../platform-designations';
 import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
   DesignationError,
   DesignationErrorCode,
   DesignationKind,
   DesignationStatus,
-  DesignationWithdrawReason
+  DesignationWithdrawReason,
+  HandoverNotifier
 } from '../designations.types';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
@@ -36,6 +38,16 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 (url ? describe : describe.skip)('designation register service — PostgreSQL', () => {
   let prisma: PrismaClient;
   let service: DesignationsService;
+  let platform: PlatformDesignations;
+  // A1a: the handover email, recorded instead of sent; emailWorks decides what it answers.
+  let emailWorks = true;
+  const handoverEmails: string[] = [];
+  const notifier: HandoverNotifier = {
+    handoverSent: async (designation) => {
+      handoverEmails.push(designation.id);
+      return emailWorks;
+    }
+  };
   const ids = {
     root: randomUUID(),
     dorji: randomUUID(),
@@ -82,15 +94,39 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         legalBasis: 'Companies Act of Bhutan 2016, section 4',
         scope: SCOPE,
         orgId: ids.authority,
+        ...(DesignationKind.NEW_ORGANISATION === extra?.kind
+          ? {}
+          : { officialEmail: 'Official@Agency.bt ', officialName: ' Karma Wangmo ' }),
         ...(extra ?? {})
       },
       join
     );
 
+  const kindEProposal = (): Parameters<PlatformDesignations['propose']>[1] => ({
+    orgId: ids.authority,
+    officialEmail: 'official@agency.bt',
+    officialName: 'Karma Wangmo',
+    legalBasis: 'Companies Act of Bhutan 2016, section 4',
+    scope: SCOPE
+  });
+
+  /** A1a done: the official accepted the handover invitation, so they decide the designation (A2). */
+  const handedOver = async (id: string): Promise<void> => {
+    await prisma.org_invitations.updateMany({ where: { handoverOf: { some: { id } } }, data: { status: 'accepted' } });
+  };
+  const acceptAsOfficial: DesignationsService['accept'] = async (id, by, join) => {
+    await handedOver(id);
+    return service.accept(id, by, join);
+  };
+  const declineAsOfficial: DesignationsService['decline'] = async (id, by, reason, join) => {
+    await handedOver(id);
+    return service.decline(id, by, reason, join);
+  };
+
   const accepted = async (extra: Record<string, unknown> = {}): Promise<string> => {
     const { id } = await propose(extra);
     await service.approve(id, ids.pema);
-    await service.accept(id, ids.officer);
+    await acceptAsOfficial(id, ids.officer);
     return id;
   };
 
@@ -105,7 +141,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true },
         { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true },
         { id: ids.outsider, email: 'outsider@ndi.bt', isEmailVerified: true },
-        { id: ids.officer, email: 'officer@agency.bt', isEmailVerified: true },
+        // The authority's officer is the official the Kind E proposals here name (D24).
+        { id: ids.officer, email: 'official@agency.bt', isEmailVerified: true },
         { id: ids.member, email: 'member@agency.bt', isEmailVerified: true },
         { id: ids.bare, email: 'bare@ndi.bt', isEmailVerified: true },
         { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true },
@@ -152,6 +189,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
       email: PRINCIPAL
     });
+    platform = new PlatformDesignations(service, new PrismaDesignationStore(db), notifier);
   });
 
   beforeEach(async () => {
@@ -221,14 +259,480 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     });
   });
 
+  describe('Kind E: the official (D24)', () => {
+    it('stores the official, the email lower-cased and both trimmed, and keeps them off the audit chain', async () => {
+      const created = await propose();
+      expect(created).toMatchObject({ officialEmail: 'official@agency.bt', officialName: 'Karma Wangmo' });
+      expect(await service.get(created.id)).toMatchObject({ officialName: 'Karma Wangmo' });
+      const [entry] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
+        SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${created.id} AND "action" = 'DESIGNATION_PROPOSED'`;
+      expect(entry.detail).toMatchObject({ kind: 'EXISTING_ORGANISATION', officialNamed: true });
+      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt|karma|wangmo/i);
+    });
+
+    it('refuses a Kind E proposal with no official, or with an email that is not one', async () => {
+      for (const officialEmail of [undefined, null, '']) {
+        await refused(propose({ officialEmail }), DesignationErrorCode.OFFICIAL_REQUIRED);
+      }
+      for (const officialEmail of ['official', 'official@agency', 'a b@agency.bt', `${'x'.repeat(496)}@a.bt`, 42]) {
+        await refused(propose({ officialEmail }), DesignationErrorCode.INVALID_REQUEST);
+      }
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('refuses a Kind E proposal without the name of the official, or with one blank or too long', async () => {
+      for (const officialName of [undefined, null, '']) {
+        await refused(propose({ officialName }), DesignationErrorCode.OFFICIAL_REQUIRED);
+      }
+      for (const officialName of ['   ', 'x'.repeat(501), 42]) {
+        await refused(propose({ officialName }), DesignationErrorCode.INVALID_REQUEST);
+      }
+      expect(await prisma.foundational_designations.count()).toBe(0);
+      expect((await propose({ officialName: 'ཀརྨ་དབང་མོ' })).officialName).toBe('ཀརྨ་དབང་མོ');
+      expect((await propose({ officialName: 'x'.repeat(500) })).officialName).toHaveLength(500);
+    });
+
+    it('refuses the Platform Admin organisation, whose handover would leave no Platform Admin', async () => {
+      const orgId = randomUUID();
+      await prisma.organisation.create({
+        data: {
+          id: orgId,
+          name: `Protected ${orgId.slice(0, 8)}`,
+          isProtected: true,
+          createdBy: ids.officer,
+          lastChangedBy: ids.officer
+        }
+      });
+
+      const error = await refused(propose({ orgId }), DesignationErrorCode.PROTECTED_ORGANISATION);
+
+      expect(error.getStatus()).toBe(403);
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('answers not found, not a database error, for an organisation that does not exist', async () => {
+      const error = await refused(propose({ orgId: randomUUID() }), DesignationErrorCode.NOT_FOUND);
+
+      expect(error.getStatus()).toBe(404);
+      expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('refuses an official on a Kind N proposal, whose official is named on its invitation', async () => {
+      await refused(
+        propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialEmail: 'official@agency.bt' }),
+        DesignationErrorCode.INVALID_REQUEST
+      );
+      await refused(
+        propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialName: 'Karma Wangmo' }),
+        DesignationErrorCode.INVALID_REQUEST
+      );
+    });
+  });
+
+  describe('Kind E: the question from the approver and the reply from the proposer (A1)', () => {
+    it('records a question from a second Platform Admin and the reply from the proposer, changing nothing else', async () => {
+      const { id } = await propose();
+
+      const asked = await service.requestInformation(id, ids.pema, '  Which act gives them this mandate?  ');
+      expect(asked).toMatchObject({
+        status: 'PENDING',
+        approvedBy: null,
+        infoRequestedBy: ids.pema,
+        infoRequest: 'Which act gives them this mandate?',
+        infoResponse: null
+      });
+
+      const replied = await service.respondToInformationRequest(id, ids.dorji, 'Section 4 of the Companies Act.');
+      expect(replied).toMatchObject({ infoResponse: 'Section 4 of the Companies Act.', approvedBy: null });
+      expect(replied.infoRespondedAt).toBeInstanceOf(Date);
+      expect(await auditOf(id)).toEqual([
+        'DESIGNATION_PROPOSED',
+        'DESIGNATION_INFO_REQUESTED',
+        'DESIGNATION_INFO_RESPONDED'
+      ]);
+    });
+
+    it('lets a new question replace the last one and its reply', async () => {
+      const { id } = await propose();
+      await service.requestInformation(id, ids.pema, 'First question');
+      await service.respondToInformationRequest(id, ids.dorji, 'First reply');
+
+      expect(await service.requestInformation(id, ids.pema, 'Second question')).toMatchObject({
+        infoRequest: 'Second question',
+        infoRespondedAt: null,
+        infoResponse: null
+      });
+    });
+
+    it('AC-06: refuses the proposer asking about their own proposal, and logs it as a control failure', async () => {
+      const { id } = await propose();
+      await refused(service.requestInformation(id, ids.dorji, 'Why?'), DesignationErrorCode.SELF_APPROVAL);
+      expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_SELF_APPROVAL_REFUSED']);
+      expect((await service.get(id)).infoRequest).toBeNull();
+    });
+
+    it('refuses the root account, anyone who is not a Platform Admin, and an unanchored admin', async () => {
+      const { id } = await propose();
+      await refused(service.requestInformation(id, ids.root, 'Why?'), DesignationErrorCode.ROOT_CANNOT_APPROVE);
+      await refused(service.requestInformation(id, ids.outsider, 'Why?'), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(service.requestInformation(id, ids.bare, 'Why?'), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect((await service.get(id)).infoRequest).toBeNull();
+    });
+
+    it('refuses a blank or overlong question or reply', async () => {
+      const { id } = await propose();
+      for (const question of ['   ', 'x'.repeat(2001), null]) {
+        await refused(service.requestInformation(id, ids.pema, question), DesignationErrorCode.INVALID_REQUEST);
+      }
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await refused(service.respondToInformationRequest(id, ids.dorji, ' '), DesignationErrorCode.INVALID_REQUEST);
+    });
+
+    it('lets only the proposer reply, once, and only to an open question', async () => {
+      const { id } = await propose();
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Unasked'), DesignationErrorCode.WRONG_STATE);
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await refused(
+        service.respondToInformationRequest(id, ids.pema, 'Answering myself'),
+        DesignationErrorCode.NOT_THE_PROPOSER
+      );
+      await service.respondToInformationRequest(id, ids.dorji, 'Because.');
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Again'), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('ends questions at approval, leaving the last question and reply on the record', async () => {
+      const { id } = await propose();
+      await service.requestInformation(id, ids.pema, 'Why?');
+      await service.approve(id, ids.pema);
+
+      await refused(service.requestInformation(id, ids.pema, 'One more?'), DesignationErrorCode.WRONG_STATE);
+      await refused(service.respondToInformationRequest(id, ids.dorji, 'Late'), DesignationErrorCode.WRONG_STATE);
+      expect(await service.get(id)).toMatchObject({ infoRequest: 'Why?', infoResponse: null, approvedBy: ids.pema });
+    });
+
+    it('is not asked on a Kind N designation, or one that is withdrawn', async () => {
+      const kindN = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
+      await refused(service.requestInformation(kindN.id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
+
+      const { id } = await propose();
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.dorji,
+        reason: 'Stale'
+      });
+      await refused(service.requestInformation(id, ids.pema, 'Why?'), DesignationErrorCode.WRONG_STATE);
+    });
+  });
+
+  describe('the Platform Admin endpoints (PlatformDesignations)', () => {
+    const proposal = {
+      orgId: '',
+      officialEmail: ' Official@Agency.bt',
+      officialName: 'Karma Wangmo',
+      legalBasis: 'Companies Act of Bhutan 2016, section 4',
+      scope: SCOPE
+    };
+    const kindN = async (): Promise<string> =>
+      (await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null })).id;
+
+    it('proposes Kind E only, naming the official', async () => {
+      const created = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      expect(created).toMatchObject({
+        kind: 'EXISTING_ORGANISATION',
+        orgId: ids.authority,
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
+        createdBy: ids.dorji
+      });
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialEmail: '' }),
+        DesignationErrorCode.OFFICIAL_REQUIRED
+      );
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialName: '' }),
+        DesignationErrorCode.OFFICIAL_REQUIRED
+      );
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: '' }),
+        DesignationErrorCode.ORGANISATION_REQUIRED
+      );
+    });
+
+    it('E12: the second Platform Admin refuses with a reason; the proposer cannot, nor anyone once approved', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await refused(platform.refuse(ids.dorji, id, 'Mine'), DesignationErrorCode.SELF_APPROVAL);
+      await refused(platform.refuse(ids.pema, id, ' '), DesignationErrorCode.REASON_REQUIRED);
+
+      expect(await platform.refuse(ids.pema, id, 'No legal basis for marriages')).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'REFUSED',
+        withdrawnBy: ids.pema,
+        reason: 'No legal basis for marriages'
+      });
+
+      const approved = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await platform.approve(ids.pema, approved.id);
+      await refused(platform.refuse(ids.root, approved.id, 'Late'), DesignationErrorCode.ROOT_CANNOT_APPROVE);
+      await refused(platform.refuse(ids.pema, approved.id, 'Late'), DesignationErrorCode.WRONG_STATE);
+    });
+
+    it('A3: a Platform Admin withdraws with a reason, before or after approval', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await platform.approve(ids.pema, id);
+      await refused(platform.withdraw(ids.outsider, id, 'Stale'), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      expect(await platform.withdraw(ids.dorji, id, 'Stale')).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReason: 'WITHDRAWN_BY_NDI',
+        withdrawnBy: ids.dorji
+      });
+    });
+
+    it('asks, replies and approves through the register, with its checks (AC-06)', async () => {
+      const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await refused(platform.approve(ids.dorji, id), DesignationErrorCode.SELF_APPROVAL);
+      await platform.requestInformation(ids.pema, id, 'Which section?');
+      await platform.respondToInformationRequest(ids.dorji, id, 'Section 4.');
+      expect(await platform.approve(ids.pema, id)).toMatchObject({ approvedBy: ids.pema, infoResponse: 'Section 4.' });
+    });
+
+    it('decides nothing about a Kind N designation, which is decided on its invitation', async () => {
+      const id = await kindN();
+      for (const call of [
+        (): Promise<unknown> => platform.approve(ids.pema, id),
+        (): Promise<unknown> => platform.refuse(ids.pema, id, 'No'),
+        (): Promise<unknown> => platform.withdraw(ids.pema, id, 'No'),
+        (): Promise<unknown> => platform.requestInformation(ids.pema, id, 'Why?'),
+        (): Promise<unknown> => platform.respondToInformationRequest(ids.dorji, id, 'Because')
+      ]) {
+        await refused(call(), DesignationErrorCode.WRONG_STATE);
+      }
+      expect((await service.get(id)).status).toBe('PENDING');
+    });
+
+    it('lets Platform Admins read and list both kinds, and nobody else', async () => {
+      const kindE = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+      await kindN();
+
+      expect(await platform.read(ids.pema, kindE.id)).toMatchObject({
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo'
+      });
+      expect((await platform.list(ids.pema, {})).total).toBe(2);
+      expect(await platform.list(ids.pema, { kind: DesignationKind.EXISTING_ORGANISATION })).toMatchObject({
+        total: 1,
+        items: [{ id: kindE.id }]
+      });
+      await refused(platform.read(ids.outsider, kindE.id), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(platform.list(ids.officer, {}), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(platform.read(ids.pema, randomUUID()), DesignationErrorCode.NOT_FOUND);
+    });
+  });
+
+  describe('Kind E: the handover invitation (A1a, S8)', () => {
+    const OFFICIAL = 'official@agency.bt';
+
+    const invitationsOf = (orgId: string = ids.authority): ReturnType<PrismaClient['org_invitations']['findMany']> =>
+      prisma.org_invitations.findMany({ where: { orgId }, orderBy: { createDateTime: 'asc' } });
+
+    const memberInvitation = async (
+      email: string,
+      orgId: string = ids.authority,
+      status: 'pending' | 'accepted' | 'rejected' = 'pending'
+    ): Promise<string> =>
+      (
+        await prisma.org_invitations.create({
+          data: {
+            createdBy: ids.officer,
+            lastChangedBy: ids.officer,
+            userId: ids.officer,
+            orgId,
+            status,
+            orgRoles: [ids.memberRole],
+            email
+          }
+        })
+      ).id;
+
+    const auditDetailsOf = async (subjectId: string): Promise<{ action: string; detail: unknown }[]> =>
+      prisma.$queryRaw<{ action: string; detail: unknown }[]>`
+        SELECT "action", "detail" FROM "audit_event" WHERE "subjectId" = ${subjectId} ORDER BY "seq"`;
+
+    beforeEach(async () => {
+      await prisma.$executeRawUnsafe('TRUNCATE "org_invitations" CASCADE');
+      emailWorks = true;
+      handoverEmails.length = 0;
+    });
+
+    it('sends the official an OWNER invitation on approval, from the approver, recorded on the designation', async () => {
+      const { id } = await propose();
+      const approved = await service.approve(id, ids.pema);
+
+      const [invitation, ...others] = await invitationsOf();
+      expect(others).toEqual([]);
+      expect(invitation).toMatchObject({
+        email: OFFICIAL,
+        status: 'pending',
+        orgRoles: [ids.ownerRole],
+        userId: ids.pema,
+        createdBy: ids.pema
+      });
+      expect(approved.handoverInvitationId).toBe(invitation.id);
+      expect(await auditDetailsOf(invitation.id)).toEqual([
+        { action: 'ORG_MEMBER_INVITATION_SENT', detail: { orgRoleIds: [ids.ownerRole], designationId: id } }
+      ]);
+      expect((await auditDetailsOf(id)).find((entry) => 'DESIGNATION_APPROVED' === entry.action)?.detail).toEqual({
+        proposedBy: ids.dorji,
+        handoverInvitationId: invitation.id
+      });
+    });
+
+    it('revokes an earlier pending invitation to the official first, and invites a member too', async () => {
+      const earlier = await memberInvitation('Member@Agency.bt');
+      const someoneElse = await memberInvitation('someone@agency.bt');
+      const elsewhere = await memberInvitation('member@agency.bt', ids.other);
+      const { id } = await propose({ officialEmail: 'member@agency.bt' });
+
+      const approved = await service.approve(id, ids.pema);
+
+      const left = await prisma.org_invitations.findMany({ select: { id: true } });
+      expect(left.map((row) => row.id).sort()).toEqual([someoneElse, elsewhere, approved.handoverInvitationId].sort());
+      expect(await auditDetailsOf(earlier)).toEqual([
+        { action: 'ORG_MEMBER_INVITATION_REVOKED', detail: { designationId: id } }
+      ]);
+    });
+
+    it('leaves an invitation the official already accepted or declined, and sends the handover', async () => {
+      const accepted = await memberInvitation(OFFICIAL, ids.authority, 'accepted');
+      const declined = await memberInvitation('Official@Agency.bt', ids.authority, 'rejected');
+      const { id } = await propose();
+
+      const approved = await service.approve(id, ids.pema);
+
+      const statuses = new Map((await invitationsOf()).map((row) => [row.id, row.status]));
+      expect(statuses).toEqual(
+        new Map([
+          [accepted, 'accepted'],
+          [declined, 'rejected'],
+          [approved.handoverInvitationId, 'pending']
+        ])
+      );
+      expect(await auditDetailsOf(accepted)).toEqual([]);
+      expect(await auditDetailsOf(declined)).toEqual([]);
+    });
+
+    it('leaves another designation’s handover alone, and sends its own', async () => {
+      const first = await service.approve((await propose()).id, ids.pema);
+      const second = await service.approve((await propose()).id, ids.pema);
+
+      expect(second.handoverInvitationId).not.toBe(first.handoverInvitationId);
+      expect((await invitationsOf()).map((row) => [row.id, row.status])).toEqual([
+        [first.handoverInvitationId, 'pending'],
+        [second.handoverInvitationId, 'pending']
+      ]);
+    });
+
+    it('sends nothing for Kind N, or when the approval is refused', async () => {
+      const kindN = await service.approve(
+        (await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null })).id,
+        ids.pema
+      );
+      expect(kindN.handoverInvitationId).toBeNull();
+
+      const { id } = await propose();
+      await refused(service.approve(id, ids.dorji), DesignationErrorCode.SELF_APPROVAL);
+      await refused(service.approve(id, ids.root), DesignationErrorCode.ROOT_CANNOT_APPROVE);
+      expect(await prisma.org_invitations.count()).toBe(0);
+      expect((await service.get(id)).handoverInvitationId).toBeNull();
+    });
+
+    it('is known to the member invitation routes as a handover, which they cannot revoke', async () => {
+      const organisations = new OrganizationRepository(
+        prisma as unknown as PrismaService,
+        { error: jest.fn() } as never,
+        {} as never
+      );
+      const member = await memberInvitation('someone@agency.bt');
+      const { handoverInvitationId } = await service.approve((await propose()).id, ids.pema);
+
+      await expect(organisations.isHandoverInvitation(handoverInvitationId)).resolves.toBe(true);
+      await expect(organisations.isHandoverInvitation(member)).resolves.toBe(false);
+    });
+
+    it('A3 revokes a handover invitation still pending, so it can no longer be accepted', async () => {
+      const { id } = await propose();
+      const { handoverInvitationId } = await service.approve(id, ids.pema);
+
+      const withdrawn = await platform.withdraw(ids.dorji, id, 'The official has changed');
+
+      expect(withdrawn.status).toBe(DesignationStatus.WITHDRAWN);
+      expect(await prisma.org_invitations.count()).toBe(0);
+      expect((await service.get(id)).handoverInvitationId).toBeNull();
+      expect((await auditDetailsOf(handoverInvitationId)).map((entry) => entry.action)).toEqual([
+        'ORG_MEMBER_INVITATION_SENT',
+        'ORG_MEMBER_INVITATION_REVOKED'
+      ]);
+      expect((await auditDetailsOf(id)).find((entry) => 'DESIGNATION_WITHDRAWN' === entry.action)?.detail).toEqual({
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        reason: 'The official has changed',
+        orgId: ids.authority,
+        handoverInvitationRevoked: true
+      });
+    });
+
+    it('A3 leaves an answered handover invitation as it is', async () => {
+      const { id } = await propose();
+      const { handoverInvitationId } = await service.approve(id, ids.pema);
+      await prisma.org_invitations.update({ where: { id: handoverInvitationId }, data: { status: 'accepted' } });
+
+      await platform.withdraw(ids.pema, id, 'No longer needed');
+
+      expect((await invitationsOf()).map((row) => [row.id, row.status])).toEqual([[handoverInvitationId, 'accepted']]);
+      expect((await service.get(id)).handoverInvitationId).toBe(handoverInvitationId);
+    });
+
+    it('emails the official once approved, and reports an email that did not go', async () => {
+      const sent = await platform.approve(ids.pema, (await platform.propose(ids.dorji, kindEProposal())).id);
+      expect(sent.handoverEmailSent).toBe(true);
+      emailWorks = false;
+      const notSent = await platform.approve(ids.pema, (await platform.propose(ids.dorji, kindEProposal())).id);
+
+      expect(notSent.handoverEmailSent).toBe(false);
+      expect(handoverEmails).toEqual([sent.id, notSent.id]);
+      expect(await prisma.org_invitations.count({ where: { status: 'pending' } })).toBe(2);
+    });
+
+    it('sends the email again only while the designation and its invitation are pending', async () => {
+      const { id } = await platform.propose(ids.dorji, kindEProposal());
+      await refused(platform.resendHandover(ids.pema, id), DesignationErrorCode.WRONG_STATE);
+      const { handoverInvitationId } = await platform.approve(ids.pema, id);
+      handoverEmails.length = 0;
+
+      await refused(platform.resendHandover(ids.outsider, id), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      emailWorks = false;
+      await expect(platform.resendHandover(ids.dorji, id)).resolves.toEqual({ emailSent: false });
+      emailWorks = true;
+      await expect(platform.resendHandover(ids.bare, id)).resolves.toEqual({ emailSent: true });
+      expect(handoverEmails).toEqual([id, id]);
+
+      await prisma.org_invitations.update({ where: { id: handoverInvitationId }, data: { status: 'rejected' } });
+      await refused(platform.resendHandover(ids.pema, id), DesignationErrorCode.WRONG_STATE);
+      await prisma.org_invitations.update({ where: { id: handoverInvitationId }, data: { status: 'pending' } });
+      await platform.withdraw(ids.pema, id, 'Stale');
+      await refused(platform.resendHandover(ids.pema, id), DesignationErrorCode.WRONG_STATE);
+      expect(handoverEmails).toEqual([id, id]);
+    });
+  });
+
   describe('identity anchor (ADR-001)', () => {
     it('refuses an unanchored account to propose, approve or accept', async () => {
       await refused(propose({ proposedBy: ids.bare }), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
       const { id } = await propose();
       await refused(service.approve(id, ids.bare), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
-      await service.approve(id, ids.pema);
-      await refused(service.accept(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
-      expect((await service.get(id)).acceptedBy).toBeNull();
+      // The unanchored owner is the official here, so the identity check is what refuses them.
+      const named = await propose({ officialEmail: 'new-owner@agency.bt' });
+      await service.approve(named.id, ids.pema);
+      await refused(acceptAsOfficial(named.id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect((await service.get(named.id)).acceptedBy).toBeNull();
     });
   });
 
@@ -278,17 +782,17 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   describe('accept', () => {
     it('needs approval first', async () => {
       const { id } = await propose();
-      await refused(service.accept(id, ids.officer), DesignationErrorCode.NOT_APPROVED);
+      await refused(acceptAsOfficial(id, ids.officer), DesignationErrorCode.NOT_APPROVED);
     });
 
     it('needs an owner of the organisation', async () => {
       const { id } = await propose();
       await service.approve(id, ids.pema);
-      await refused(service.accept(id, ids.member), DesignationErrorCode.NOT_AN_OWNER);
-      await refused(service.accept(id, ids.outsider), DesignationErrorCode.NOT_AN_OWNER);
-      const { designation: accepted } = await service.accept(id, ids.officer);
+      await refused(acceptAsOfficial(id, ids.member), DesignationErrorCode.NOT_AN_OWNER);
+      await refused(acceptAsOfficial(id, ids.outsider), DesignationErrorCode.NOT_AN_OWNER);
+      const { designation: accepted } = await acceptAsOfficial(id, ids.officer);
       expect(accepted).toMatchObject({ acceptedBy: ids.officer });
-      await refused(service.accept(id, ids.officer), DesignationErrorCode.WRONG_STATE);
+      await refused(acceptAsOfficial(id, ids.officer), DesignationErrorCode.WRONG_STATE);
       expect(await auditOf(id)).toEqual([
         'DESIGNATION_PROPOSED',
         'DESIGNATION_APPROVED',
@@ -319,7 +823,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const { id } = await propose();
       await service.approve(id, ids.pema);
 
-      const { invitationId } = await service.accept(id, ids.officer);
+      const { invitationId } = await acceptAsOfficial(id, ids.officer);
 
       expect(invitationId).not.toBeNull();
       expect(await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitationId } })).toMatchObject({
@@ -331,7 +835,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
     it("issues NDI's principal a VERIFIER invitation from the owner, in the same change (A2, S5)", async () => {
       const id = await accepted();
-      const grants = await prisma.org_invitations.findMany({ where: { orgId: ids.authority } });
+      const grants = await prisma.org_invitations.findMany({ where: { orgId: ids.authority, email: PRINCIPAL } });
       expect(grants).toHaveLength(1);
       expect(grants[0]).toMatchObject({
         email: PRINCIPAL,
@@ -346,25 +850,25 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       // A second designation for the same organisation reuses the grant rather than inviting twice.
       const again = await accepted();
       expect(again).not.toBe(id);
-      expect(await prisma.org_invitations.count({ where: { orgId: ids.authority } })).toBe(1);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL, orgId: ids.authority } })).toBe(1);
     });
 
     it('records nothing, not even the acceptance, for an unanchored owner (AC-14a)', async () => {
-      const { id } = await propose();
+      const { id } = await propose({ officialEmail: 'new-owner@agency.bt' });
       await service.approve(id, ids.pema);
-      await refused(service.accept(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      await refused(acceptAsOfficial(id, ids.newOwner), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
       expect((await service.get(id)).acceptedBy).toBeNull();
-      expect(await prisma.org_invitations.count()).toBe(0);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(0);
     });
 
     it('waits for a Kind N organisation to be linked, then links it once', async () => {
       const { id } = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
       await service.approve(id, ids.pema);
-      await refused(service.accept(id, ids.officer), DesignationErrorCode.ORGANISATION_REQUIRED);
+      await refused(acceptAsOfficial(id, ids.officer), DesignationErrorCode.ORGANISATION_REQUIRED);
       const linked = await service.linkOrganisation(id, ids.authority, ids.officer);
       expect(linked.orgId).toBe(ids.authority);
       await refused(service.linkOrganisation(id, ids.other, ids.officer), DesignationErrorCode.WRONG_STATE);
-      await service.accept(id, ids.officer);
+      await acceptAsOfficial(id, ids.officer);
     });
 
     it('does not link a Kind E designation', async () => {
@@ -387,7 +891,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       await prisma.org_invitations.updateMany({ where: { email: PRINCIPAL }, data: { status: 'rejected' } });
       await refused(service.activate(id, ACTIVATION, ids.dorji), DesignationErrorCode.NOT_ACCEPTED);
       expect((await service.get(id)).status).toBe('PENDING');
-      expect(await prisma.org_invitations.count({ where: { status: 'pending' } })).toBe(0);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL, status: 'pending' } })).toBe(0);
       expect(await prisma.user_org_roles.count({ where: { orgId: ids.authority, orgRoleId: ids.verifierRole } })).toBe(
         0
       );
@@ -430,7 +934,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         scope: [{ entityType: 'PUBLIC_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }]
       });
       await service.approve(second, ids.pema);
-      await service.accept(second, ids.officer);
+      await acceptAsOfficial(second, ids.officer);
       const error = await refused(service.activate(second, ACTIVATION, ids.dorji), DesignationErrorCode.ALREADY_ACTIVE);
       expect(error.incumbent).toMatchObject({
         designationId: first,
@@ -592,7 +1096,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     it("ends it WITHDRAWN with the officer's reason, and grants nothing (AC-13)", async () => {
       const { id } = await propose();
       await service.approve(id, ids.pema);
-      const declined = await service.decline(id, ids.officer, '  Not within our mandate  ');
+      const declined = await declineAsOfficial(id, ids.officer, '  Not within our mandate  ');
       expect(declined).toMatchObject({
         status: 'WITHDRAWN',
         withdrawReason: 'DECLINED',
@@ -600,7 +1104,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         withdrawnBy: ids.officer,
         acceptedBy: null
       });
-      expect(await prisma.org_invitations.count()).toBe(0);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(0);
       expect(await auditOf(id)).toEqual(['DESIGNATION_PROPOSED', 'DESIGNATION_APPROVED', 'DESIGNATION_WITHDRAWN']);
     });
 
@@ -608,23 +1112,26 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       await accepted();
       const { id } = await propose();
       await service.approve(id, ids.pema);
-      expect(await service.decline(id, ids.officer, 'One is enough')).toMatchObject({
+      expect(await declineAsOfficial(id, ids.officer, 'One is enough')).toMatchObject({
         status: 'WITHDRAWN',
         withdrawReason: 'DECLINED',
         acceptedBy: null
       });
-      expect(await prisma.org_invitations.count({ where: { orgId: ids.authority } })).toBe(1);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL, orgId: ids.authority } })).toBe(1);
     });
 
     it('refuses before approval, without a reason, from a non-owner, unanchored, or once accepted', async () => {
       const { id } = await propose();
-      await refused(service.decline(id, ids.officer, 'No'), DesignationErrorCode.NOT_APPROVED);
+      await refused(declineAsOfficial(id, ids.officer, 'No'), DesignationErrorCode.NOT_APPROVED);
       await service.approve(id, ids.pema);
-      await refused(service.decline(id, ids.officer, '  '), DesignationErrorCode.INVALID_REQUEST);
-      await refused(service.decline(id, ids.member, 'No'), DesignationErrorCode.NOT_AN_OWNER);
-      await refused(service.decline(id, ids.newOwner, 'No'), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
-      await service.accept(id, ids.officer);
-      await refused(service.decline(id, ids.officer, 'No'), DesignationErrorCode.WRONG_STATE);
+      await refused(declineAsOfficial(id, ids.officer, '  '), DesignationErrorCode.INVALID_REQUEST);
+      await refused(declineAsOfficial(id, ids.member, 'No'), DesignationErrorCode.NOT_AN_OWNER);
+      await refused(declineAsOfficial(id, ids.newOwner, 'No'), DesignationErrorCode.NOT_THE_OFFICIAL);
+      const named = await propose({ officialEmail: 'new-owner@agency.bt' });
+      await service.approve(named.id, ids.pema);
+      await refused(declineAsOfficial(named.id, ids.newOwner, 'No'), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      await acceptAsOfficial(id, ids.officer);
+      await refused(declineAsOfficial(id, ids.officer, 'No'), DesignationErrorCode.WRONG_STATE);
       expect((await service.get(id)).status).toBe('PENDING');
     });
 
@@ -632,13 +1139,69 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const { id } = await propose();
       await service.approve(id, ids.pema);
       const results = await Promise.allSettled([
-        service.accept(id, ids.officer),
-        service.decline(id, ids.officer, 'No')
+        acceptAsOfficial(id, ids.officer),
+        declineAsOfficial(id, ids.officer, 'No')
       ]);
       expect(results.filter((r) => 'fulfilled' === r.status)).toHaveLength(1);
       const after = await service.get(id);
-      const invitations = await prisma.org_invitations.count();
+      const invitations = await prisma.org_invitations.count({ where: { email: PRINCIPAL } });
       expect('WITHDRAWN' === after.status ? 0 : 1).toBe(invitations);
+    });
+  });
+
+  describe('Kind E: only the named official decides, once they own the organisation (A2)', () => {
+    it('refuses the official until they have accepted the handover invitation', async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+
+      const early = await refused(service.accept(id, ids.officer), DesignationErrorCode.WRONG_STATE);
+      expect(early.message).toBe('The official has not taken ownership of the organisation yet.');
+      await refused(service.decline(id, ids.officer, 'No'), DesignationErrorCode.WRONG_STATE);
+      expect((await service.get(id)).acceptedBy).toBeNull();
+
+      await handedOver(id);
+      expect((await service.accept(id, ids.officer)).designation.acceptedBy).toBe(ids.officer);
+    });
+
+    it('refuses any other owner, NDI staff included, to accept or decline, even after the handover', async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      await handedOver(id);
+
+      // newOwner is an OWNER of the organisation, but not the official the proposal names.
+      await refused(service.accept(id, ids.newOwner), DesignationErrorCode.NOT_THE_OFFICIAL);
+      await refused(service.decline(id, ids.newOwner, 'No'), DesignationErrorCode.NOT_THE_OFFICIAL);
+      const after = await service.get(id);
+      expect(after).toMatchObject({ status: 'PENDING', acceptedBy: null });
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(0);
+    });
+
+    it('matches the official by email whatever its case, and leaves a Kind N designation to any owner', async () => {
+      await prisma.user.update({ where: { id: ids.officer }, data: { email: 'Official@Agency.BT' } });
+      try {
+        const { id } = await propose();
+        await service.approve(id, ids.pema);
+        await handedOver(id);
+        await expect(service.accept(id, ids.officer)).resolves.toBeDefined();
+      } finally {
+        await prisma.user.update({ where: { id: ids.officer }, data: { email: 'official@agency.bt' } });
+      }
+
+      const kindN = await propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null });
+      await service.approve(kindN.id, ids.pema);
+      await service.linkOrganisation(kindN.id, ids.authority, ids.officer);
+      expect(await service.canDecide(ids.officer, await service.get(kindN.id))).toBe(true);
+    });
+
+    it('says who can decide, for the screen: the official after the handover, and nobody before', async () => {
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+      expect(await service.canDecide(ids.officer, await service.get(id))).toBe(false);
+
+      await handedOver(id);
+      expect(await service.canDecide(ids.officer, await service.get(id))).toBe(true);
+      expect(await service.canDecide(ids.newOwner, await service.get(id))).toBe(false);
+      expect(await service.canDecide(ids.member, await service.get(id))).toBe(false);
     });
   });
 
@@ -722,31 +1285,31 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
     it('invites the principal once when a Kind N designation is accepted twice', async () => {
       const id = await acceptedByInvitation();
-      const results = await Promise.allSettled([service.accept(id, ids.officer), service.accept(id, ids.officer)]);
+      const results = await Promise.allSettled([acceptAsOfficial(id, ids.officer), acceptAsOfficial(id, ids.officer)]);
       expect(succeeded(results)).toBe(1);
-      expect(await prisma.org_invitations.count()).toBe(1);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(1);
     });
 
     it('invites the principal once when two designations of one organisation are accepted', async () => {
       const both = [(await propose()).id, (await propose()).id];
       await service.approve(both[0], ids.pema);
       await service.approve(both[1], ids.pema);
-      const results = await Promise.allSettled(both.map((id) => service.accept(id, ids.officer)));
+      const results = await Promise.allSettled(both.map((id) => acceptAsOfficial(id, ids.officer)));
       expect(succeeded(results)).toBe(2);
-      expect(await prisma.org_invitations.count()).toBe(1);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(1);
     });
 
     it('waits for a decline in progress, and then grants nothing on the declined Kind N designation', async () => {
       const id = await acceptedByInvitation();
       let accepting: Promise<unknown> = Promise.resolve();
       await prisma.$transaction(async (tx) => {
-        await service.decline(id, ids.officer, 'No', { tx: tx as never });
-        accepting = service.accept(id, ids.officer).catch((error: unknown) => error);
+        await declineAsOfficial(id, ids.officer, 'No', { tx: tx as never });
+        accepting = acceptAsOfficial(id, ids.officer).catch((error: unknown) => error);
         await new Promise((resolve) => setTimeout(resolve, 500));
       });
       expect(await accepting).toMatchObject({ code: DesignationErrorCode.WRONG_STATE });
       expect((await service.get(id)).status).toBe('WITHDRAWN');
-      expect(await prisma.org_invitations.count()).toBe(0);
+      expect(await prisma.org_invitations.count({ where: { email: PRINCIPAL } })).toBe(0);
     });
   });
 
@@ -761,7 +1324,9 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
               proposedBy: ids.dorji,
               legalBasis: 'Act',
               scope: SCOPE,
-              orgId: ids.authority
+              orgId: ids.authority,
+              officialEmail: 'official@agency.bt',
+              officialName: 'Karma Wangmo'
             },
             { tx: tx as never }
           ));

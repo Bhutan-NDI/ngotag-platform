@@ -1380,7 +1380,13 @@ export class UserService {
     try {
       const userData = await this.userRepository.getUserById(userId);
 
-      if (Invitation.ACCEPTED === acceptRejectInvitation.status) {
+      // A member already counts this organisation, so accepting adds none. The organisation service decides their
+      // case: a designation's handover to its official (FLOW-ORG-02 A1a) is exempt there.
+      const memberAlready =
+        Invitation.ACCEPTED === acceptRejectInvitation.status &&
+        Boolean(acceptRejectInvitation.orgId) &&
+        (await this.userOrgRoleService.checkUserOrgExist(userId, acceptRejectInvitation.orgId));
+      if (Invitation.ACCEPTED === acceptRejectInvitation.status && !memberAlready) {
         const payload = { userId };
         const TotalOrgs = await this._getTotalOrgCount(payload);
 

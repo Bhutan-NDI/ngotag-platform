@@ -1,52 +1,127 @@
-import { Controller, HttpException, HttpStatus, Logger } from '@nestjs/common';
-import { MessagePattern, Payload, RpcException } from '@nestjs/microservices';
+import { Controller, HttpException, Logger } from '@nestjs/common';
+import { MessagePattern, Payload } from '@nestjs/microservices';
+import { toRpc } from '../organisation-invitations/organisation-invitations.controller';
 import { DesignationDecisionsService } from './designation-decisions.service';
 import { DESIGNATION_COMMANDS } from './designations.commands';
+import { DesignationError, DesignationErrorCode, DesignationFilter } from './designations.types';
+import { KindEProposal, PlatformDesignations } from './platform-designations';
+
+interface ActorPayload {
+  userId: string;
+}
+
+interface DesignationPayload extends ActorPayload {
+  designationId: string;
+}
 
 interface OrganisationPayload {
   userId: string;
   orgId: string;
 }
 
-/** `error` carries the register's code (e.g. IDENTITY_NOT_CONFIRMED) for Studio, as the invitation routes do. */
-function toRpc(error: unknown): RpcException {
-  if (error instanceof HttpException) {
-    const body = error.getResponse() as { code?: string; message?: string };
-    return new RpcException({ statusCode: error.getStatus(), message: body.message, error: body.code });
-  }
-  return new RpcException({ statusCode: HttpStatus.INTERNAL_SERVER_ERROR, message: 'Something went wrong!' });
-}
-
+/**
+ * The designation endpoints over NATS from the API gateway: the Platform Admins' (FLOW-ORG-02 A1, A3, E12) and the
+ * authority's (read, accept, decline). Only the user's id arrives; the register reads their roles, root flag and
+ * identity anchor from the platform's own records (S2, S3). Errors carry the register's code in `error`, as the
+ * invitation endpoints carry theirs.
+ */
 @Controller()
 export class DesignationsController {
   constructor(
+    private readonly designations: PlatformDesignations,
     private readonly decisions: DesignationDecisionsService,
     private readonly logger: Logger
   ) {}
 
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.propose })
+  propose(@Payload() payload: ActorPayload & { proposal: KindEProposal }): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.propose(userId, payload.proposal));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.approve })
+  approve(@Payload() payload: DesignationPayload): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.approve(userId, payload.designationId));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.refuse })
+  refuse(@Payload() payload: DesignationPayload & { reason: string }): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.refuse(userId, payload.designationId, payload.reason));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.requestInformation })
+  requestInformation(@Payload() payload: DesignationPayload & { question: string }): Promise<unknown> {
+    return this.run(payload, (userId) =>
+      this.designations.requestInformation(userId, payload.designationId, payload.question)
+    );
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.respondToInformationRequest })
+  respondToInformationRequest(@Payload() payload: DesignationPayload & { answer: string }): Promise<unknown> {
+    return this.run(payload, (userId) =>
+      this.designations.respondToInformationRequest(userId, payload.designationId, payload.answer)
+    );
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.withdraw })
+  withdraw(@Payload() payload: DesignationPayload & { reason: string }): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.withdraw(userId, payload.designationId, payload.reason));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.resendHandover })
+  resendHandover(@Payload() payload: DesignationPayload): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.resendHandover(userId, payload.designationId));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.list })
+  list(@Payload() payload: ActorPayload & { query?: DesignationFilter }): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.list(userId, payload.query ?? {}));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.read })
+  read(@Payload() payload: DesignationPayload): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.read(userId, payload.designationId));
+  }
+
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.listForOrganisation })
-  list(@Payload() payload: OrganisationPayload): Promise<unknown> {
-    return this.run(() => this.decisions.list(payload.userId, payload.orgId));
+  listForOrganisation(@Payload() payload: OrganisationPayload): Promise<unknown> {
+    return this.runForOrganisation(() => this.decisions.list(payload.userId, payload.orgId));
   }
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.readForOrganisation })
-  read(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
-    return this.run(() => this.decisions.read(payload.userId, payload.orgId, payload.designationId));
+  readForOrganisation(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
+    return this.runForOrganisation(() => this.decisions.read(payload.userId, payload.orgId, payload.designationId));
   }
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.accept })
   accept(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
-    return this.run(() => this.decisions.accept(payload.userId, payload.orgId, payload.designationId));
+    return this.runForOrganisation(() => this.decisions.accept(payload.userId, payload.orgId, payload.designationId));
   }
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.decline })
   decline(@Payload() payload: OrganisationPayload & { designationId: string; reason: string }): Promise<unknown> {
-    return this.run(() => this.decisions.decline(payload.userId, payload.orgId, payload.designationId, payload.reason));
+    return this.runForOrganisation(() =>
+      this.decisions.decline(payload.userId, payload.orgId, payload.designationId, payload.reason)
+    );
   }
 
-  private async run<T>(work: () => Promise<T>): Promise<T> {
+  private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
+    } catch (error) {
+      if (!(error instanceof HttpException)) {
+        this.logger.error(`Designation request failed: ${(error as Error)?.name ?? 'unknown error'}`);
+      }
+      throw toRpc(error);
+    }
+  }
+
+  private async run<T>(payload: ActorPayload, work: (userId: string) => Promise<T>): Promise<T> {
+    try {
+      const userId = 'string' === typeof payload?.userId ? payload.userId : '';
+      if (!userId) {
+        throw new DesignationError(DesignationErrorCode.NOT_A_PLATFORM_ADMIN, 'Only a Platform Admin can do this.');
+      }
+      return await work(userId);
     } catch (error) {
       if (!(error instanceof HttpException)) {
         this.logger.error(`Designation request failed: ${(error as Error)?.name ?? 'unknown error'}`);

@@ -17,6 +17,7 @@ import {
   DesignationWithdrawReason,
   Incumbent,
   NewDesignation,
+  PendingInvitation,
   PlatformAdminStatus,
   Withdrawal
 } from '../designations.types';
@@ -47,6 +48,9 @@ class FakeStore implements DesignationStore {
   admins = new Set<string>();
   orgNames = new Map<string, string>();
   names = new Map<string, string>();
+  emails = new Map<string, string>();
+  /** Each handover invitation's status, by invitation id. */
+  handovers = new Map<string, string>();
   failGrant = false;
 
   async transaction<T>(work: (store: DesignationStore) => Promise<T>): Promise<T> {
@@ -95,6 +99,52 @@ class FakeStore implements DesignationStore {
     return null;
   }
 
+  // The Platform Admins' Kind E side (#204): approval sends the official's handover invitation.
+  async organisation(): Promise<{ isProtected: boolean } | null> {
+    return { isProtected: false };
+  }
+
+  async recordInfoRequest(): Promise<boolean> {
+    throw new Error('not used here');
+  }
+
+  async recordInfoResponse(): Promise<boolean> {
+    throw new Error('not used here');
+  }
+
+  async pendingInvitationsTo(): Promise<PendingInvitation[]> {
+    return [];
+  }
+
+  async revokeInvitation(): Promise<boolean> {
+    throw new Error('not used here');
+  }
+
+  async sendHandoverInvitation(id: string): Promise<string | null> {
+    const handoverInvitationId = randomUUID();
+    if (!this.update(id, (d) => !d.handoverInvitationId, { handoverInvitationId })) {
+      return null;
+    }
+    this.handovers.set(handoverInvitationId, 'pending');
+    return handoverInvitationId;
+  }
+
+  /** A1a done: the official accepted the designation's handover invitation. */
+  handOver(id: string): void {
+    const invitationId = this.state.designations.get(id)?.handoverInvitationId;
+    if (invitationId) {
+      this.handovers.set(invitationId, 'accepted');
+    }
+  }
+
+  async userEmail(userId: string): Promise<string | null> {
+    return this.emails.get(userId) ?? null;
+  }
+
+  async invitationStatus(invitationId: string): Promise<string | null> {
+    return this.handovers.get(invitationId) ?? null;
+  }
+
   async findIncumbent(): Promise<Incumbent | null> {
     return null;
   }
@@ -123,6 +173,14 @@ class FakeStore implements DesignationStore {
       withdrawnAt: null,
       withdrawReason: null,
       reason: null,
+      officialEmail: designation.officialEmail ?? null,
+      officialName: designation.officialName ?? null,
+      handoverInvitationId: null,
+      infoRequestedBy: null,
+      infoRequestedAt: null,
+      infoRequest: null,
+      infoRespondedAt: null,
+      infoResponse: null,
       createDateTime: now,
       lastChangedDateTime: now,
       scope: designation.scope
@@ -250,16 +308,22 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
     expect((error as DesignationError).code).toBe(code);
   };
 
-  /** A Kind E designation two Platform Admins have proposed and approved. */
-  const approved = async (orgId = authority): Promise<string> => {
+  /**
+   * A Kind E designation two Platform Admins have proposed and approved, whose official, the authority's officer, has
+   * taken ownership (A1a), so it is theirs to decide (A2).
+   */
+  const approved = async (orgId = authority, officialEmail = 'official@agency.bt'): Promise<string> => {
     const { id } = await register.propose({
       kind: DesignationKind.EXISTING_ORGANISATION,
       proposedBy: dorji,
+      officialEmail,
+      officialName: 'Karma Wangmo',
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }],
       orgId
     });
     await register.approve(id, pema);
+    store.handOver(id);
     return id;
   };
 
@@ -272,6 +336,8 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
     store.owners = new Set([`${officer}:${authority}`, `${unanchoredOwner}:${authority}`, `${officer}:${other}`]);
     store.orgNames.set(authority, 'Royal Registry');
     store.names.set(officer, 'Karma Wangmo');
+    store.emails.set(officer, 'official@agency.bt');
+    store.emails.set(unanchoredOwner, 'second-owner@agency.bt');
     anchored = new Set([dorji, pema, officer]);
     notifier = {
       ndiAccessGranted: jest.fn().mockResolvedValue(undefined),
@@ -431,9 +497,9 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         status: DesignationStatus.WITHDRAWN,
         withdrawReason: 'DECLINED',
         reason: 'Not within our mandate',
-        withdrawnBy: officer,
         ndiAccessGranted: false
       });
+      expect((await register.get(id)).withdrawnBy).toBe(officer);
       expect(store.state.grants).toEqual([]);
       expect(notifier.declined).toHaveBeenCalledWith(
         expect.objectContaining({ id, createdBy: dorji, approvedBy: pema, reason: 'Not within our mandate' }),
@@ -462,6 +528,8 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       const pending = await register.propose({
         kind: DesignationKind.EXISTING_ORGANISATION,
         proposedBy: dorji,
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         legalBasis: 'Act',
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
@@ -476,9 +544,44 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
     });
   });
 
-  describe('AC-14a: the OWNER has not confirmed their identity', () => {
-    it('is told so on opening the designation, which stays readable', async () => {
+  describe('A2: only the named official decides a Kind E designation, once they own the organisation', () => {
+    it('shows the decision to the official after the handover, and to no other owner', async () => {
       const id = await approved();
+      expect(await decisions.read(officer, authority, id)).toMatchObject({ viewerIsOwner: true });
+      expect(await decisions.read(unanchoredOwner, authority, id)).toMatchObject({ viewerIsOwner: false });
+    });
+
+    it('shows it to nobody, and refuses the official, before they have taken ownership', async () => {
+      const { id } = await register.propose({
+        kind: DesignationKind.EXISTING_ORGANISATION,
+        proposedBy: dorji,
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
+        legalBasis: 'Act',
+        scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
+        orgId: authority
+      });
+      await register.approve(id, pema);
+
+      expect(await decisions.read(officer, authority, id)).toMatchObject({ viewerIsOwner: false });
+      await refused(decisions.accept(officer, authority, id), DesignationErrorCode.WRONG_STATE);
+      expect(store.state.grants).toEqual([]);
+    });
+
+    it('refuses another owner both decisions after the handover', async () => {
+      const id = await approved();
+      anchored.add(unanchoredOwner);
+      await refused(decisions.accept(unanchoredOwner, authority, id), DesignationErrorCode.NOT_THE_OFFICIAL);
+      await refused(decisions.decline(unanchoredOwner, authority, id, 'No'), DesignationErrorCode.NOT_THE_OFFICIAL);
+      expect(await register.get(id)).toMatchObject({ status: DesignationStatus.PENDING, acceptedBy: null });
+      expect(notifier.declined).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AC-14a: the OWNER has not confirmed their identity', () => {
+    // The unanchored owner is the official these designations name.
+    it('is told so on opening the designation, which stays readable', async () => {
+      const id = await approved(authority, 'second-owner@agency.bt');
       expect(await decisions.read(unanchoredOwner, authority, id)).toMatchObject({
         viewerIsOwner: true,
         viewerIdentityConfirmed: false,
@@ -488,7 +591,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
     });
 
     it('is refused both decisions server-side until their account is anchored', async () => {
-      const id = await approved();
+      const id = await approved(authority, 'second-owner@agency.bt');
       await refused(decisions.accept(unanchoredOwner, authority, id), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
       await refused(
         decisions.decline(unanchoredOwner, authority, id, 'No'),
@@ -517,12 +620,59 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       });
     });
 
+    it('returns only what the authority screen shows, leaving out NDI working data and any column added later', async () => {
+      const id = await approved();
+      const row = store.state.designations.get(id) as Designation;
+      store.state.designations.set(id, {
+        ...row,
+        infoRequestedBy: pema,
+        infoRequestedAt: new Date(),
+        infoRequest: 'Which section of the Act?',
+        infoRespondedAt: new Date(),
+        infoResponse: 'Section 4',
+        // A column the database row carries but `Designation` does not declare.
+        trustRegistryLastError: 'timeout'
+      } as Designation);
+
+      const shown = [
+        'id',
+        'kind',
+        'status',
+        'holderType',
+        'orgId',
+        'legalBasis',
+        'scope',
+        'approvedAt',
+        'acceptedBy',
+        'acceptedAt',
+        'activatedAt',
+        'effectiveFrom',
+        'effectiveTo',
+        'withdrawnAt',
+        'withdrawReason',
+        'reason',
+        'createDateTime',
+        'lastChangedDateTime',
+        'organisationName',
+        'proposedByName',
+        'approvedByName',
+        'ndiAccessGranted',
+        'viewerIsOwner',
+        'viewerIdentityConfirmed'
+      ].sort();
+      expect(Object.keys(await decisions.read(member, authority, id)).sort()).toEqual(shown);
+      expect(Object.keys((await decisions.list(member, authority))[0]).sort()).toEqual(shown);
+      expect(Object.keys(await decisions.accept(officer, authority, id)).sort()).toEqual(shown);
+    });
+
     it('keeps a Kind E proposal from the authority until NDI approves it, and one NDI refused or withdrew first', async () => {
       const propose = async (): Promise<string> =>
         (
           await register.propose({
             kind: DesignationKind.EXISTING_ORGANISATION,
             proposedBy: dorji,
+            officialEmail: 'official@agency.bt',
+            officialName: 'Karma Wangmo',
             legalBasis: 'Act',
             scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
             orgId: authority

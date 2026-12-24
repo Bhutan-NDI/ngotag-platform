@@ -9,14 +9,66 @@ import {
   NdiServicePrincipal
 } from './designations.types';
 
+/**
+ * The designation's fields SCR-DSG-03 shows the authority. Listed rather than spread, because the register row also
+ * holds NDI's own working data: the official's email, the approver's question and the proposer's reply, the trust
+ * registry's bookkeeping, and the Platform Admins' account ids. Any member of the organisation can read this view, and
+ * a column added to the row later stays out of it until it is listed here.
+ */
+type AuthorityFields =
+  | 'id'
+  | 'kind'
+  | 'status'
+  | 'holderType'
+  | 'orgId'
+  | 'legalBasis'
+  | 'scope'
+  | 'approvedAt'
+  | 'acceptedBy'
+  | 'acceptedAt'
+  | 'activatedAt'
+  | 'effectiveFrom'
+  | 'effectiveTo'
+  | 'withdrawnAt'
+  | 'withdrawReason'
+  | 'reason'
+  | 'createDateTime'
+  | 'lastChangedDateTime';
+
+function authorityFields(item: Designation): Pick<Designation, AuthorityFields> {
+  return {
+    id: item.id,
+    kind: item.kind,
+    status: item.status,
+    holderType: item.holderType,
+    orgId: item.orgId,
+    legalBasis: item.legalBasis,
+    scope: item.scope,
+    approvedAt: item.approvedAt,
+    acceptedBy: item.acceptedBy,
+    acceptedAt: item.acceptedAt,
+    activatedAt: item.activatedAt,
+    effectiveFrom: item.effectiveFrom,
+    effectiveTo: item.effectiveTo,
+    withdrawnAt: item.withdrawnAt,
+    withdrawReason: item.withdrawReason,
+    reason: item.reason,
+    createDateTime: item.createDateTime,
+    lastChangedDateTime: item.lastChangedDateTime
+  };
+}
+
 /** What the authority is shown: the designation, who proposed and approved it, and whether the viewer can decide. */
-export interface AuthorityDesignationView extends Designation {
+export interface AuthorityDesignationView extends Pick<Designation, AuthorityFields> {
   organisationName: string | null;
   proposedByName: string | null;
   approvedByName: string | null;
   /** NDI's service account holds, or has been offered, VERIFIER in the organisation. */
   ndiAccessGranted: boolean;
-  /** Only an OWNER decides; anyone else in the organisation reads it with the decision disabled. */
+  /**
+   * Only an OWNER decides, and for Kind E only the official it names, once they own the organisation (A2); anyone else
+   * in the organisation reads it with the decision disabled.
+   */
   viewerIsOwner: boolean;
   /** False sends the viewer to confirm their identity before they can decide. */
   viewerIdentityConfirmed: boolean;
@@ -101,23 +153,21 @@ export class DesignationDecisionsService {
       return [];
     }
     const orgIds = [...new Set(items.map((item) => item.orgId).filter((id): id is string => Boolean(id)))];
-    const [names, confirmed, owners, orgNames] = await Promise.all([
+    const [names, confirmed, orgNames] = await Promise.all([
       this.designations.namesOf(items.flatMap((item) => [item.createdBy, item.approvedBy])),
       this.designations.isIdentityConfirmed(userId),
-      Promise.all(orgIds.map(async (id) => [id, await this.designations.isOwner(userId, id)] as const)),
       Promise.all(orgIds.map(async (id) => [id, await this.designations.organisationName(id)] as const))
     ]);
-    const isOwner = new Map(owners);
     const orgName = new Map(orgNames);
     return Promise.all(
       items.map(async (item) => ({
-        ...item,
+        ...authorityFields(item),
         organisationName: (item.orgId && orgName.get(item.orgId)) || null,
         proposedByName: names.get(item.createdBy) ?? null,
         approvedByName: item.approvedBy ? (names.get(item.approvedBy) ?? null) : null,
         ndiAccessGranted:
           DesignationStatus.WITHDRAWN === item.status ? false : await this.designations.ndiAccessGranted(item),
-        viewerIsOwner: Boolean(item.orgId && isOwner.get(item.orgId)),
+        viewerIsOwner: await this.designations.canDecide(userId, item),
         viewerIdentityConfirmed: confirmed
       }))
     );

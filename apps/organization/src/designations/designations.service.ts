@@ -1,8 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Invitation } from '@credebl/enum/enum';
 import { AuditDetail, AuditTransaction, redactLinks } from '@credebl/audit-chain';
 import {
+  EMAIL_PATTERN,
   IDENTITY_CONFIRMATION_CHECK,
-  IdentityConfirmationCheck
+  IdentityConfirmationCheck,
+  MAX_EMAIL
 } from '../organisation-invitations/organisation-invitations.types';
 import {
   AcceptedDesignation,
@@ -22,7 +25,9 @@ import {
   DesignationWithdrawReason,
   Incumbent,
   MAX_CREDENTIAL_TYPES,
+  MAX_INFO_TEXT,
   MAX_LEGAL_BASIS,
+  MAX_OFFICIAL_NAME,
   MAX_PAGE_SIZE,
   MAX_REASON,
   MAX_SCOPE_ITEMS,
@@ -91,6 +96,17 @@ function cleanText(value: unknown, what: string, max: number): string {
   return text;
 }
 
+/** D24: the official's email, stored lower-cased and trimmed, as Flow 1 stores an invitee's. */
+function officialEmailOf(raw: unknown): string {
+  const email = 'string' === typeof raw ? raw.trim().toLowerCase() : '';
+  if (!email || MAX_EMAIL < email.length || !EMAIL_PATTERN.test(email)) {
+    throw new DesignationError(E.INVALID_REQUEST, 'The email of the official is not a valid email address.');
+  }
+  return email;
+}
+
+const given = (value: unknown): boolean => null !== value && undefined !== value && '' !== value;
+
 const cut = (text: string | null): string | null =>
   text ? Array.from(text).slice(0, AUDIT_REASON_CHARS).join('') : text;
 
@@ -120,24 +136,42 @@ export class DesignationsService {
     if (DesignationKind.NEW_ORGANISATION === input.kind && orgId) {
       throw new DesignationError(E.INVALID_REQUEST, 'A new organisation is linked when it is registered.');
     }
+    const named = given(input.officialEmail) && given(input.officialName);
+    if (DesignationKind.EXISTING_ORGANISATION === input.kind && !named) {
+      throw new DesignationError(
+        E.OFFICIAL_REQUIRED,
+        'A designation of an existing organisation names its future owner, the official of the authority, by name and email.'
+      );
+    }
+    if (DesignationKind.NEW_ORGANISATION === input.kind && (given(input.officialEmail) || given(input.officialName))) {
+      throw new DesignationError(E.INVALID_REQUEST, 'The official of a new organisation is named on its invitation.');
+    }
+    const officialEmail = named ? officialEmailOf(input.officialEmail) : null;
+    const officialName = named ? cleanText(input.officialName, 'The name of the official', MAX_OFFICIAL_NAME) : null;
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
+      if (orgId) {
+        await this.requireDesignatable(store, orgId);
+      }
       const created = await store.create({
         kind: input.kind,
         holderType: DesignationHolderType.ORGANISATION,
         proposedBy: input.proposedBy,
         legalBasis,
         scope,
-        orgId
+        orgId,
+        officialEmail,
+        officialName
       });
+      // The official's name and email stay off the audit chain, which is never erased, as an invitee's do in Flow 1.
       await store.appendAudit({
         actorType: 'USER',
         actorId: input.proposedBy,
         action: 'DESIGNATION_PROPOSED',
         subjectType: SUBJECT,
         subjectId: created.id,
-        detail: { kind: created.kind, orgId, scope: scope.map((item) => ({ ...item })) }
+        detail: { kind: created.kind, orgId, scope: scope.map((item) => ({ ...item })), officialNamed: named }
       });
       return created;
     });
@@ -159,34 +193,159 @@ export class DesignationsService {
         if (found.approvedBy) {
           throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved.');
         }
-        if (!(await store.recordApproval(id, approvedBy, new Date()))) {
+        const at = new Date();
+        if (!(await store.recordApproval(id, approvedBy, at))) {
           throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
         }
+        const handoverInvitationId =
+          DesignationKind.EXISTING_ORGANISATION === found.kind
+            ? await this.sendHandover(store, found, approvedBy, at)
+            : null;
         await store.appendAudit({
           actorType: 'USER',
           actorId: approvedBy,
           action: 'DESIGNATION_APPROVED',
           subjectType: SUBJECT,
           subjectId: id,
-          detail: { proposedBy: found.createdBy }
+          detail: { proposedBy: found.createdBy, ...(handoverInvitationId ? { handoverInvitationId } : {}) }
         });
         return this.reload(store, id);
       });
     } catch (error) {
-      if (!join.tx && error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
-        // AC-06, in its own transaction because the refused one rolls back; not when joined, where it would wait on the caller's audit lock.
-        await this.store.transaction((store) =>
-          store.appendAudit({
-            actorType: 'USER',
-            actorId: approvedBy,
-            action: 'DESIGNATION_SELF_APPROVAL_REFUSED',
-            subjectType: SUBJECT,
-            subjectId: id
-          })
-        );
-      }
+      await this.recordSelfApproval(join, error, approvedBy, id);
       throw error;
     }
+  }
+
+  /**
+   * A1a, S8: the official's OWNER invitation, in the approval's own transaction, to the email the two administrators
+   * approved. It does not use checkInvitationExist, which skips an email already invited or a member: an earlier PENDING
+   * member invitation to that email is revoked first, and a member is invited too. Who approved sends it, since NDI's
+   * administrators need not be members of the organisation.
+   */
+  private async sendHandover(
+    store: DesignationStore,
+    found: Designation,
+    approvedBy: string,
+    at: Date
+  ): Promise<string> {
+    if (!found.orgId || !found.officialEmail) {
+      throw new DesignationError(E.WRONG_STATE, 'This designation names no organisation or official.');
+    }
+    // Another designation's handover stays: each designation's invitation is answered, and revoked at A3, on its own.
+    const earlier = (await store.pendingInvitationsTo(found.orgId, found.officialEmail)).filter(
+      (invitation) => !invitation.handsOver
+    );
+    for (const invitation of earlier) {
+      if (!(await store.revokeInvitation(invitation.id, found.orgId, approvedBy, found.id))) {
+        throw new DesignationError(E.WRONG_STATE, 'An invitation to the official has just changed; try again.');
+      }
+    }
+    const invitationId = await store.sendHandoverInvitation(found.id, {
+      orgId: found.orgId,
+      email: found.officialEmail,
+      invitedBy: approvedBy,
+      at
+    });
+    if (!invitationId) {
+      throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+    }
+    return invitationId;
+  }
+
+  /**
+   * AC-06: a proposer deciding on their own proposal is logged as a control failure, in its own transaction because the
+   * refused one rolls back; not when joined, where it would wait on the caller's audit lock.
+   */
+  private async recordSelfApproval(join: Joined, error: unknown, actorId: string, id: string): Promise<void> {
+    if (!join.tx && error instanceof DesignationError && E.SELF_APPROVAL === error.code) {
+      await this.store.transaction((store) =>
+        store.appendAudit({
+          actorType: 'USER',
+          actorId,
+          action: 'DESIGNATION_SELF_APPROVAL_REFUSED',
+          subjectType: SUBJECT,
+          subjectId: id
+        })
+      );
+    }
+  }
+
+  /**
+   * A1: before deciding, a would-be approver asks the proposer of a Kind E proposal for more information; nothing else
+   * changes. The same principals may ask as may approve (S2). A new question replaces the last one and its reply.
+   * Kind N's questions are asked on its invitation.
+   */
+  async requestInformation(id: string, askedBy: string, question: unknown, join: Joined = {}): Promise<Designation> {
+    const text = cleanText(question, 'The question', MAX_INFO_TEXT);
+    try {
+      return await this.run(join, async (store) => {
+        const found = await this.pending(store, id);
+        if (DesignationKind.EXISTING_ORGANISATION !== found.kind) {
+          throw new DesignationError(
+            E.WRONG_STATE,
+            'Ask about the designation of a new organisation on its invitation.'
+          );
+        }
+        const admin = await this.requirePlatformAdmin(store, askedBy);
+        if (admin.isRootAccount) {
+          throw new DesignationError(E.ROOT_CANNOT_APPROVE, 'The NDI root account cannot decide on a designation.');
+        }
+        await this.requireAnchored(askedBy);
+        if (found.createdBy === askedBy) {
+          throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must ask about this.');
+        }
+        if (found.approvedBy) {
+          throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved.');
+        }
+        if (!(await store.recordInfoRequest(id, askedBy, text, new Date()))) {
+          throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+        }
+        await store.appendAudit({
+          actorType: 'USER',
+          actorId: askedBy,
+          action: 'DESIGNATION_INFO_REQUESTED',
+          subjectType: SUBJECT,
+          subjectId: id,
+          detail: redactLinks({ question: cut(text) })
+        });
+        return this.reload(store, id);
+      });
+    } catch (error) {
+      await this.recordSelfApproval(join, error, askedBy, id);
+      throw error;
+    }
+  }
+
+  /** A1: only the proposer replies, and only to the open question, before the decision. */
+  async respondToInformationRequest(
+    id: string,
+    respondedBy: string,
+    answer: unknown,
+    join: Joined = {}
+  ): Promise<Designation> {
+    const text = cleanText(answer, 'The reply', MAX_INFO_TEXT);
+    return this.run(join, async (store) => {
+      const found = await this.pending(store, id);
+      if (found.createdBy !== respondedBy) {
+        throw new DesignationError(E.NOT_THE_PROPOSER, 'Only the administrator who proposed this can reply.');
+      }
+      if (found.approvedBy || !found.infoRequest || found.infoResponse) {
+        throw new DesignationError(E.WRONG_STATE, 'There is no open question on this designation.');
+      }
+      if (!(await store.recordInfoResponse(id, respondedBy, text, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      await store.appendAudit({
+        actorType: 'USER',
+        actorId: respondedBy,
+        action: 'DESIGNATION_INFO_RESPONDED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail: redactLinks({ answer: cut(text) })
+      });
+      return this.reload(store, id);
+    });
   }
 
   /** An owner accepts and, in the same transaction, invites NDI's service account as VERIFIER; Kind N arrives already accepted. */
@@ -204,6 +363,7 @@ export class DesignationsService {
       if (!(await store.isOwner(acceptedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can accept.');
       }
+      await this.requireOfficial(store, found, acceptedBy);
       await this.requireAnchored(acceptedBy);
       await store.lockOrganisation(found.orgId);
       const granted = await store.ndiAccessGranted(found.orgId, principalEmail);
@@ -251,6 +411,7 @@ export class DesignationsService {
       if (!found.orgId || !(await store.isOwner(declinedBy, found.orgId))) {
         throw new DesignationError(E.NOT_AN_OWNER, 'Only an owner of the organisation can decline.');
       }
+      await this.requireOfficial(store, found, declinedBy);
       await this.requireAnchored(declinedBy);
       // The grant is per organisation, so Kind E goes by its own acceptance; Kind N, accepted by its invitation, by the grant.
       const decided =
@@ -297,6 +458,21 @@ export class DesignationsService {
 
   async isOwner(userId: string, orgId: string): Promise<boolean> {
     return this.store.isOwner(userId, orgId);
+  }
+
+  /**
+   * Whether this account may accept or decline the designation (A2): an OWNER of its organisation and, for Kind E, the
+   * official it names, once they have taken ownership (A1a). Until then NDI's staff own the organisation and decide
+   * nothing for the authority.
+   */
+  async canDecide(userId: string, designation: Designation): Promise<boolean> {
+    if (!designation.orgId || !(await this.store.isOwner(userId, designation.orgId))) {
+      return false;
+    }
+    return (
+      DesignationKind.EXISTING_ORGANISATION !== designation.kind ||
+      null === (await this.officialRefusal(this.store, designation, userId))
+    );
   }
 
   async isIdentityConfirmed(userId: string): Promise<boolean> {
@@ -439,13 +615,27 @@ export class DesignationsService {
       if (!withdrawn) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
       }
+      // A3: a handover invitation still PENDING can no longer be accepted. One already answered stays as it is.
+      const handoverRevoked =
+        Boolean(found.handoverInvitationId) &&
+        (await store.revokeInvitation(
+          found.handoverInvitationId,
+          found.orgId,
+          withdrawnBy ?? input.changedBy ?? found.createdBy,
+          id
+        ));
       await store.appendAudit({
         actorType: withdrawnBy ? 'USER' : 'SYSTEM',
         actorId: withdrawnBy,
         action: 'DESIGNATION_WITHDRAWN',
         subjectType: SUBJECT,
         subjectId: id,
-        detail: redactLinks({ withdrawReason, reason: cut(reason), orgId: found.orgId })
+        detail: redactLinks({
+          withdrawReason,
+          reason: cut(reason),
+          orgId: found.orgId,
+          ...(handoverRevoked ? { handoverInvitationRevoked: true } : {})
+        })
       });
       return this.reload(store, id);
     });
@@ -502,6 +692,29 @@ export class DesignationsService {
     });
   }
 
+  /**
+   * A1a: what happened to an ownership handover, on the designation's own record: the official's acceptance with each
+   * account stepped down and the roles it held, or the identity-provider writes still outstanding after their retries.
+   */
+  async recordHandover(
+    id: string,
+    action: 'DESIGNATION_HANDOVER_ACCEPTED' | 'DESIGNATION_HANDOVER_INCOMPLETE',
+    actorId: string | null,
+    detail: AuditDetail,
+    join: Joined = {}
+  ): Promise<void> {
+    await this.run(join, (store) =>
+      store.appendAudit({
+        actorType: actorId ? 'USER' : 'SYSTEM',
+        actorId,
+        action,
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail
+      })
+    );
+  }
+
   /** Designations by id in one read; an unknown id is left out. */
   async describe(ids: string[], join: Joined = {}): Promise<Map<string, Designation>> {
     const unique = [...new Set(ids.filter(Boolean))];
@@ -554,6 +767,10 @@ export class DesignationsService {
       if (found.createdBy === by) {
         throw new DesignationError(E.SELF_APPROVAL, 'A second administrator must refuse this.');
       }
+      if (found.approvedBy) {
+        // E12 is the decision at A1; once approved, ending it is a withdrawal (A3).
+        throw new DesignationError(E.WRONG_STATE, 'This designation has already been approved; withdraw it instead.');
+      }
     } else if (DesignationWithdrawReason.DECLINED === withdrawReason) {
       // A2: the authority's OWNER declines.
       if (!found.orgId || !(await store.isOwner(by, found.orgId))) {
@@ -577,6 +794,47 @@ export class DesignationsService {
       throw new DesignationError(
         E.IDENTITY_NOT_CONFIRMED,
         'Confirm your identity with your NDI wallet before you continue.'
+      );
+    }
+  }
+
+  /** A2: a Kind E designation is decided by the official it names, once they have taken ownership; Kind N by any OWNER. */
+  private async requireOfficial(store: DesignationStore, found: Designation, userId: string): Promise<void> {
+    if (DesignationKind.EXISTING_ORGANISATION !== found.kind) {
+      return;
+    }
+    const refusal = await this.officialRefusal(store, found, userId);
+    if (refusal) {
+      throw refusal;
+    }
+  }
+
+  private async officialRefusal(
+    store: DesignationStore,
+    found: Designation,
+    userId: string
+  ): Promise<DesignationError | null> {
+    const handover = found.handoverInvitationId ? await store.invitationStatus(found.handoverInvitationId) : null;
+    if (Invitation.ACCEPTED !== handover) {
+      return new DesignationError(E.WRONG_STATE, 'The official has not taken ownership of the organisation yet.');
+    }
+    const email = (await store.userEmail(userId))?.trim().toLowerCase();
+    if (!email || email !== found.officialEmail) {
+      return new DesignationError(E.NOT_THE_OFFICIAL, 'Only the official named in this designation can decide on it.');
+    }
+    return null;
+  }
+
+  /** A Kind E proposal names an organisation that exists and isn't the Platform Admin organisation. */
+  private async requireDesignatable(store: DesignationStore, orgId: string): Promise<void> {
+    const org = await store.organisation(orgId);
+    if (!org) {
+      throw new DesignationError(E.NOT_FOUND, 'The organisation was not found.');
+    }
+    if (org.isProtected) {
+      throw new DesignationError(
+        E.PROTECTED_ORGANISATION,
+        'The Platform Admin organisation cannot be designated: its handover would leave no Platform Admin.'
       );
     }
   }
