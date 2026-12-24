@@ -36,6 +36,22 @@ const CLIENT_ROLES = [
 ];
 const PRINCIPAL_EMAIL = 'ndi-service@ndi.bt';
 
+/** Retries an assertion about an email that is sent without being awaited, for up to two seconds. */
+const eventually = async (assertion: () => void, timeoutMs = 2_000): Promise<void> => {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (Date.now() > end) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+};
+
 /**
  * Keycloak's client role mappings, per Keycloak user. A user in `failing` refuses every write. A user in `stalled`
  * gets no answer: the call fails once its timeout passes, as axios does, and never returns without one.
@@ -701,7 +717,7 @@ class FakeKeycloak {
 
       await answers.decline(invitation, ids.official);
 
-      expect(declinedEmails).toHaveLength(1);
+      await eventually(() => expect(declinedEmails).toHaveLength(1));
       expect(declinedEmails[0].declinedBy).toBe(ids.official);
       expect(declinedEmails[0].designation).toMatchObject({
         id,
@@ -716,9 +732,22 @@ class FakeKeycloak {
 
       await answers.decline(invitation, ids.official);
       expect((await designations.get(id)).status).toBe(DesignationStatus.WITHDRAWN);
+      await eventually(() =>
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('declined, but NDI was not emailed'))
+      );
 
       await expect(answers.decline(invitation, ids.official)).rejects.toBeInstanceOf(ConflictException);
       expect(notifier.handoverDeclined).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers the official without waiting for a mail server that does not answer', async () => {
+      const { id, invitation } = await handedOver();
+      notifier.handoverDeclined.mockImplementationOnce(() => new Promise<boolean>(() => undefined));
+
+      await answers.decline(invitation, ids.official);
+
+      expect((await designations.get(id)).status).toBe(DesignationStatus.WITHDRAWN);
+      await eventually(() => expect(notifier.handoverDeclined).toHaveBeenCalledTimes(1));
     });
 
     it('emails nobody when the official accepts', async () => {

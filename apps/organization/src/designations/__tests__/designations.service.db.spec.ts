@@ -44,16 +44,17 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   // A1a: the handover email, recorded instead of sent; emailWorks decides what it answers.
   let emailWorks = true;
   const handoverEmails: string[] = [];
-  // E12: the refusal emails, recorded the same way.
+  // E12: the refusal emails, recorded the same way; refusalHangs stands for a mail server that never answers.
   const refusalEmails: Designation[] = [];
+  let refusalHangs = false;
   const notifier: HandoverNotifier = {
     handoverSent: async (designation) => {
       handoverEmails.push(designation.id);
       return emailWorks;
     },
-    refused: async (designation) => {
+    refused: (designation) => {
       refusalEmails.push(designation);
-      return emailWorks;
+      return refusalHangs ? new Promise<boolean>(() => undefined) : Promise.resolve(emailWorks);
     },
     handoverDeclined: async () => emailWorks
   };
@@ -510,6 +511,17 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         expect((await service.get(id)).withdrawReason).toBe('REFUSED');
       } finally {
         emailWorks = true;
+      }
+    });
+
+    it('E12: the refusal is answered without waiting for a mail server that does not answer', async () => {
+      refusalHangs = true;
+      try {
+        const { id } = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
+        expect((await platform.refuse(ids.pema, id, 'No')).status).toBe('WITHDRAWN');
+        expect(refusalEmails[refusalEmails.length - 1]?.id).toBe(id);
+      } finally {
+        refusalHangs = false;
       }
     });
 

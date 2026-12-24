@@ -228,7 +228,7 @@ export class HandoverAnswers {
 
   /**
    * E14: the official declines; each designation it hands over ends, and the organisation is unchanged. NDI is emailed
-   * once that is committed, and the decline stands without the email.
+   * once that is committed, without the official waiting for it, and the decline stands without the email.
    */
   async decline(invitation: MemberInvitation, userId: string): Promise<void> {
     const ids = await this.prisma.$transaction(
@@ -252,14 +252,18 @@ export class HandoverAnswers {
       },
       { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
     );
+    // Not awaited: a mail server that does not answer must not hold up the official's answer.
+    void this.emailDeclined(invitation.id, ids, userId);
+  }
+
+  /** E14's emails to NDI. A failure is logged, never thrown. */
+  private async emailDeclined(invitationId: string, ids: string[], userId: string): Promise<void> {
     try {
       for (const designation of (await this.designations.describe(ids)).values()) {
         await this.notifier.handoverDeclined(designation, userId);
       }
     } catch (error) {
-      this.logger.warn(
-        `Handover of invitation ${invitation.id} declined, but NDI was not emailed: ${errorName(error)}`
-      );
+      this.logger.warn(`Handover of invitation ${invitationId} declined, but NDI was not emailed: ${errorName(error)}`);
     }
   }
 

@@ -90,8 +90,9 @@ export class PlatformDesignations {
       withdrawnBy: userId,
       reason
     });
-    // The refusal stands without the email: the proposer also sees it on the designation (SCR-DSG-02).
-    await this.notifier.refused(refused);
+    // Not awaited: the refusal stands, and the caller is answered, whatever the mail server does. The proposer also
+    // sees it on the designation (SCR-DSG-02). The notifier logs a failure and answers false rather than throwing.
+    void this.notifier.refused(refused).catch(() => false);
     return refused;
   }
 
