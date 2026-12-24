@@ -20,7 +20,7 @@ import { ClientTokenDto } from './dtos/client-token.dto';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { CommonService } from '@credebl/common';
 import { CreateUserDto } from './dtos/create-user.dto';
-import { IClientRoles } from './interfaces/client.interface';
+import { IClientRoleUser, IClientRoles } from './interfaces/client.interface';
 import { IFormattedResponse } from '@credebl/common/interfaces/interface';
 import { JwtService } from '@nestjs/jwt';
 import { EcosystemServiceRole } from '@credebl/enum/enum';
@@ -29,6 +29,10 @@ import { KeycloakUserRegistrationDto } from 'apps/user/dtos/keycloak-register.dt
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { accessTokenPayloadDto } from './dtos/accessTokenPayloadDto';
 import { userTokenPayloadDto } from './dtos/userTokenPayloadDto';
+
+/** getClientRoleUsers reads a role's users this many at a time, and refuses a role held by more. */
+const CLIENT_ROLE_USERS_PAGE = 100;
+const CLIENT_ROLE_USERS_LIMIT = 10_000;
 
 @Injectable()
 export class ClientRegistrationService {
@@ -449,17 +453,45 @@ export class ClientRegistrationService {
     return 'User holder role is assigned';
   }
 
-  async getAllClientRoles(idpId: string, token: string): Promise<IClientRoles[]> {
+  async getAllClientRoles(idpId: string, token: string, timeoutMs?: number): Promise<IClientRoles[]> {
     const realmName = process.env.KEYCLOAK_REALM;
 
     const clientRolesResponse = await this.commonService.httpGet(
       await this.keycloakUrlService.GetClientRoleURL(realmName, idpId),
-      this.getAuthHeader(token)
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
     );
 
     this.logger.debug(`getAllClientRoles ${JSON.stringify(clientRolesResponse)}`);
 
     return clientRolesResponse;
+  }
+
+  /**
+   * The users the client role is mapped to directly, every page. A failure is thrown, and so is a role held by more
+   * than CLIENT_ROLE_USERS_LIMIT users, rather than answering with part of the list.
+   */
+  async getClientRoleUsers(
+    idpId: string,
+    token: string,
+    roleName: string,
+    timeoutMs?: number
+  ): Promise<IClientRoleUser[]> {
+    const realmName = process.env.KEYCLOAK_REALM;
+    const url = await this.keycloakUrlService.GetClientRoleURL(realmName, idpId, encodeURIComponent(roleName));
+    const config = { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) };
+    const users: IClientRoleUser[] = [];
+    for (let first = 0; first < CLIENT_ROLE_USERS_LIMIT; first += CLIENT_ROLE_USERS_PAGE) {
+      const page = await this.commonService.httpGet(
+        `${url}/users?first=${first}&max=${CLIENT_ROLE_USERS_PAGE}&briefRepresentation=true`,
+        config
+      );
+      const found: IClientRoleUser[] = Array.isArray(page) ? page : [];
+      users.push(...found);
+      if (found.length < CLIENT_ROLE_USERS_PAGE) {
+        return users;
+      }
+    }
+    throw new Error(`More than ${CLIENT_ROLE_USERS_LIMIT} users hold this client role.`);
   }
 
   async getClientSpecificRoles(idpId: string, token: string, roleName: string): Promise<IClientRoles> {

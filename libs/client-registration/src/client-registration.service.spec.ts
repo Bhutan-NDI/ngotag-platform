@@ -289,6 +289,72 @@ describe('ClientRegistrationService — the handover’s Keycloak calls pass the
   });
 });
 
+describe('ClientRegistrationService — P8 reads who holds each client role', () => {
+  const ROLE_URL = 'https://keycloak.example.com/clients/idp-1/roles';
+  const users = (from: number, count: number): { id: string }[] =>
+    Array.from({ length: count }, (_, i) => ({ id: `kc-${from + i}` }));
+  const build = (
+    pages: unknown[]
+  ): { service: ClientRegistrationService; httpGet: jest.Mock; GetClientRoleURL: jest.Mock } => {
+    const httpGet = jest.fn();
+    pages.forEach((page) => httpGet.mockResolvedValueOnce(page));
+    const GetClientRoleURL = jest.fn(async (_realm: string, idpId: string, role = '') =>
+      role ? `${ROLE_URL}/${role}` : ROLE_URL
+    );
+    return {
+      service: new ClientRegistrationService({ httpGet } as never, { GetClientRoleURL } as never),
+      httpGet,
+      GetClientRoleURL
+    };
+  };
+
+  it('getClientRoleUsers reads page after page until a short one, with the timeout', async () => {
+    const { service, httpGet } = build([users(0, 100), users(100, 100), users(200, 3)]);
+
+    const found = await service.getClientRoleUsers('idp-1', TOKEN, 'admin', 5_000);
+
+    expect(found).toHaveLength(203);
+    expect(httpGet.mock.calls.map(([url]) => url)).toEqual([
+      `${ROLE_URL}/admin/users?first=0&max=100&briefRepresentation=true`,
+      `${ROLE_URL}/admin/users?first=100&max=100&briefRepresentation=true`,
+      `${ROLE_URL}/admin/users?first=200&max=100&briefRepresentation=true`
+    ]);
+    expect(httpGet.mock.calls.every(([, config]) => 5_000 === config.timeout)).toBe(true);
+  });
+
+  it('getClientRoleUsers encodes the role name, and answers a role nobody holds with none', async () => {
+    const { service, GetClientRoleURL } = build([[]]);
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'Ecosystem Lead')).resolves.toEqual([]);
+    expect(GetClientRoleURL.mock.calls[0][2]).toBe('Ecosystem%20Lead');
+  });
+
+  it('getClientRoleUsers refuses a role held by more than 10,000 users rather than answer with part of them', async () => {
+    const { service, httpGet } = build([]);
+    httpGet.mockImplementation(async (url: string) => users(Number(/first=(\d+)/.exec(url)?.[1]), 100));
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(/More than 10000 users/);
+    expect(httpGet).toHaveBeenCalledTimes(100);
+  });
+
+  it('getClientRoleUsers lets a failed call through', async () => {
+    const { service, httpGet } = build([]);
+    httpGet.mockRejectedValue(new Error('Request failed with status code 404'));
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'ghost')).rejects.toThrow(/404/);
+  });
+
+  it('getAllClientRoles sends the timeout when given, and none when not', async () => {
+    const { service, httpGet } = build([[{ id: 'r1', name: 'owner' }], []]);
+
+    await service.getAllClientRoles('idp-1', TOKEN, 5_000);
+    await service.getAllClientRoles('idp-1', TOKEN);
+
+    expect(httpGet.mock.calls[0]).toEqual([ROLE_URL, expect.objectContaining({ timeout: 5_000 })]);
+    expect(httpGet.mock.calls[1][1]).not.toHaveProperty('timeout');
+  });
+});
+
 describe('ClientRegistrationService — deleteClient', () => {
   it('succeeds once the client is deleted, although a real HTTP response cannot be turned into JSON', async () => {
     const server = createServer((_request, response) => response.writeHead(204).end());
