@@ -300,7 +300,8 @@ describe('HttpPrincipalGateway', () => {
     const REQUEST = {
       presentationDefinition: { id: 'request', input_descriptors: [{ id: 'citizen' }] },
       comment: 'To confirm who represents the company.',
-      goalCode: 'did:ethr:sepolia:0xabc'
+      goalCode: 'did:ethr:sepolia:0xabc',
+      expiresInSeconds: 300
     };
     const invitation = (data: Record<string, unknown>): Reply => ({ status: 201, data: { statusCode: 201, data } });
 

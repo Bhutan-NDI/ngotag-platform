@@ -75,6 +75,8 @@ export interface OutOfBandProofRequest {
   comment: string;
   /** The NDI app reads goal_code as the verifier's public DID, and checks it in the Trust Registry. */
   goalCode: string;
+  /** How long the citizen has to answer before the agent lets the request lapse. */
+  expiresInSeconds: number;
 }
 
 /** What the gateway gives back for an out-of-band proof request. */

@@ -12,6 +12,8 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomUUID } from 'crypto';
 import {
+  ADOPTED_PROOF_REQUEST_EXPIRES_IN_SECONDS,
+  AdoptedProofRequestNotSendableError,
   AdoptedProofRequestSender,
   EntityTypeNotSupportedError,
   PrincipalNotConfiguredError
@@ -39,7 +41,13 @@ const DEFINITION = {
       id: 'citizen',
       name: 'Citizen ID',
       schema: [{ uri: 'https://schemas.ndi.bt/citizen.json' }],
-      constraints: { fields: [{ path: ['$.credentialSubject.idNumber'] }] }
+      constraints: {
+        limit_disclosure: 'required',
+        fields: [
+          { id: 'id-number', path: ['$.credentialSubject.idNumber'], purpose: 'To match the company register.' },
+          { path: ['$.credentialSubject.status'], filter: { type: 'string', const: 'active' } }
+        ]
+      }
     }
   ]
 };
@@ -60,6 +68,7 @@ const DEFINITION = {
   let principalEmail: string | null;
   let sent: { orgId: string; request: OutOfBandProofRequest }[];
   let logs: jest.SpyInstance;
+  let warnings: jest.SpyInstance;
 
   const artefacts: AdoptedCredentialArtefacts = { isAdopted: async () => templateAdopted };
   const lookupWith = (credentialArtefacts: AdoptedCredentialArtefacts = artefacts): FoundationalIssuerLookup =>
@@ -229,9 +238,13 @@ const DEFINITION = {
     principalEmail = PRINCIPAL_EMAIL;
     sent = [];
     logs = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    warnings = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
 
-  afterEach(() => logs.mockRestore());
+  afterEach(() => {
+    logs.mockRestore();
+    warnings.mockRestore();
+  });
 
   afterAll(async () => {
     await prisma?.$executeRawUnsafe(
@@ -376,10 +389,18 @@ const DEFINITION = {
       expect(sent).toHaveLength(1);
       const [{ orgId, request }] = sent;
       expect(orgId).toBe(ids.authority);
-      expect(Object.keys(request).sort()).toEqual(['comment', 'goalCode', 'presentationDefinition']);
+      expect(Object.keys(request).sort()).toEqual([
+        'comment',
+        'expiresInSeconds',
+        'goalCode',
+        'presentationDefinition'
+      ]);
       expect(JSON.stringify(request.presentationDefinition)).toBe(JSON.stringify(row.requestDefinition));
       expect(request.comment).toBe(row.purpose);
       expect(request.goalCode).toBe(DID);
+      // E4, AC-04: five minutes, whatever the agent's deployment default is.
+      expect(request.expiresInSeconds).toBe(300);
+      expect(ADOPTED_PROOF_REQUEST_EXPIRES_IN_SECONDS).toBe(300);
       expect(result).toEqual({
         designationId,
         orgId: ids.authority,
@@ -424,6 +445,44 @@ const DEFINITION = {
       await prisma.adopted_proof_requests.update({ where: { id: adoptedId }, data: withdrawn() });
       await expect(sender().send(ENTITY_TYPE)).rejects.toBeInstanceOf(EntityTypeNotSupportedError);
       expect(sent).toEqual([]);
+    });
+
+    it('AC-05: refuses, before sending, a definition the gateway would change, naming the parts and not their values', async () => {
+      const { designationId, adoptedId } = await ready();
+      await prisma.adopted_proof_requests.update({ where: { id: adoptedId }, data: withdrawn() });
+      const [descriptor] = DEFINITION.input_descriptors;
+      const unsendable = {
+        ...DEFINITION,
+        format: { ldp_vp: { proof_type: ['Ed25519Signature2018'] } },
+        input_descriptors: [
+          {
+            ...descriptor,
+            constraints: { fields: [{ path: ['$.credentialSubject.idNumber'], optional: true, name: 'ID number' }] }
+          }
+        ]
+      };
+      const second = await adoptRequest(designationId, 2, unsendable);
+
+      const refused = sender().send(ENTITY_TYPE);
+
+      await expect(refused).rejects.toBeInstanceOf(AdoptedProofRequestNotSendableError);
+      await expect(refused).rejects.toMatchObject({
+        adoptedProofRequestId: second,
+        version: 2,
+        // jsonb keeps its own key order, so only the set of parts is fixed.
+        parts: expect.arrayContaining([
+          'format',
+          'input_descriptors[0].constraints.fields[0].optional',
+          'input_descriptors[0].constraints.fields[0].name'
+        ])
+      });
+      await expect(refused).rejects.toMatchObject({ parts: { length: 3 } });
+      expect(sent).toEqual([]);
+      const warned = warnings.mock.calls.map(([message]) => String(message)).join('\n');
+      expect(warned).toContain(`adopted proof request ${second} version 2`);
+      expect(warned).toContain('input_descriptors[0].constraints.fields[0].optional');
+      expect(warned).not.toContain('Ed25519Signature2018');
+      expect(warned).not.toContain('ID number');
     });
 
     it('sends nothing while no credential template can be adopted', async () => {

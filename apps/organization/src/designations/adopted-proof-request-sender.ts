@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { partsTheGatewayWouldChange } from './adopted-definition-shape';
 import { AdoptedProofRequest } from './adoption-readings.repository';
 import { FoundationalIssuer, FoundationalIssuerLookup, UnmetCondition } from './foundational-issuer-lookup';
 import { OutOfBandProofRequest, PRINCIPAL_GATEWAY, PrincipalGateway } from './principal-gateway';
@@ -13,6 +14,27 @@ export class EntityTypeNotSupportedError extends Error {
     this.name = 'EntityTypeNotSupportedError';
   }
 }
+
+/**
+ * The ACTIVE adopted request uses a part of Presentation Exchange that the gateway would drop or refuse, so it cannot
+ * reach the citizen as it was adopted (AC-05). It names the parts by path only.
+ */
+export class AdoptedProofRequestNotSendableError extends Error {
+  constructor(
+    readonly adoptedProofRequestId: string,
+    readonly version: number,
+    readonly parts: string[]
+  ) {
+    super(`The adopted proof request cannot be sent as it was adopted: ${parts.join(', ')}`);
+    this.name = 'AdoptedProofRequestNotSendableError';
+  }
+}
+
+/** FLOW-ORG-01 E4, §7.1: the citizen has five minutes to answer. Fixed, and not part of the adopted definition. */
+export const ADOPTED_PROOF_REQUEST_EXPIRES_IN_SECONDS = 300;
+
+/** At most this many paths go into the log line, so a badly formed definition cannot flood it. */
+const PARTS_LOGGED = 10;
 
 /** The NDI service principal's settings are missing, so no request can be sent in an authority's name. */
 export class PrincipalNotConfiguredError extends Error {
@@ -35,8 +57,8 @@ export interface SentAdoptedProofRequest {
 
 /**
  * EW-FLOW5-SD §4.3, FLOW-ORG-03 AC-05: the request is the ACTIVE row and nothing else. Its definition and purpose go
- * out as they were adopted; the authority's DID goes as goal_code, so the NDI app can check it in the Trust Registry.
- * There is no parameter to override any of it.
+ * out as they were adopted; the authority's DID goes as goal_code, so the NDI app can check it in the Trust Registry;
+ * and the request lapses after five minutes. There is no parameter to override any of it.
  */
 export function composeProofRequest(
   proofRequest: AdoptedProofRequest,
@@ -45,7 +67,8 @@ export function composeProofRequest(
   return {
     presentationDefinition: proofRequest.requestDefinition,
     comment: proofRequest.purpose,
-    goalCode: issuer.publishingDid
+    goalCode: issuer.publishingDid,
+    expiresInSeconds: ADOPTED_PROOF_REQUEST_EXPIRES_IN_SECONDS
   };
 }
 
@@ -63,7 +86,10 @@ export class AdoptedProofRequestSender {
     @Inject(PRINCIPAL_GATEWAY) private readonly gateway: PrincipalGateway | null
   ) {}
 
-  /** Not idempotent: each call raises a request. The gateway's errors are thrown as they are, for `E8`. */
+  /**
+   * Not idempotent: each call raises a request. A definition the gateway would change is refused before anything is
+   * sent. The gateway's errors are thrown as they are, for `E8`.
+   */
   async send(entityType: string): Promise<SentAdoptedProofRequest> {
     if (!this.gateway) {
       throw new PrincipalNotConfiguredError();
@@ -73,6 +99,15 @@ export class AdoptedProofRequestSender {
       throw new EntityTypeNotSupportedError(found.entityType, found.unmet);
     }
     const { issuer, proofRequest } = found;
+    const parts = partsTheGatewayWouldChange(proofRequest.requestDefinition);
+    if (0 < parts.length) {
+      this.logger.warn(
+        `[FLOW-ORG-01 step 4] adopted proof request ${proofRequest.id} version ${proofRequest.version} ` +
+          `(designation ${issuer.designationId}) not sent: the gateway would change ` +
+          `${parts.slice(0, PARTS_LOGGED).join(', ')}${parts.length > PARTS_LOGGED ? ` and ${parts.length - PARTS_LOGGED} more` : ''}`
+      );
+      throw new AdoptedProofRequestNotSendableError(proofRequest.id, proofRequest.version, parts);
+    }
     const sent = await this.gateway.sendProofRequest(issuer.orgId, composeProofRequest(proofRequest, issuer));
     // Which adoption record and version was used, and nothing of what the citizen will present.
     this.logger.log(

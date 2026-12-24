@@ -18,7 +18,8 @@ import {
   IsUrl,
   IsInt,
   Min,
-  ValidateBy
+  ValidateBy,
+  IsIn
 } from 'class-validator';
 import { REDIRECT_URI_VALIDATION_OPTIONS } from './redirect-uris.dto';
 import { trim } from '@credebl/common/cast.helper';
@@ -138,22 +139,60 @@ class ProofPayload {
   expiresInSeconds?: number | null;
 }
 
+/** A JSON Schema `const`: the one value the field must hold. */
+function IsFilterConst(): PropertyDecorator {
+  return ValidateBy({
+    name: 'isFilterConst',
+    validator: {
+      validate: (value: unknown): boolean =>
+        'string' === typeof value ||
+        'boolean' === typeof value ||
+        ('number' === typeof value && Number.isFinite(value)),
+      defaultMessage: (): string => 'const must be a string, a number or a boolean'
+    }
+  });
+}
+
 export class Filter {
   @ApiProperty()
   @IsString({ message: 'type must be a string' })
   @IsNotEmpty({ message: 'type is required' })
   type: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString({ message: 'pattern must be a string' })
-  @IsNotEmpty({ message: 'pattern is required' })
-  pattern: string;
+  @IsNotEmpty({ message: 'pattern must not be empty' })
+  pattern?: string;
+
+  @ApiPropertyOptional({
+    description: 'The one value the field must hold.',
+    oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }]
+  })
+  @IsOptional()
+  @IsFilterConst()
+  const?: string | number | boolean;
 }
+
+// Presentation Exchange v1 field properties only: the agent validates a definition whose descriptors carry a schema as
+// v1, and refuses a field `name` or `optional` there, so neither is kept here.
 export class Fields {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString({ message: 'id must be a string' })
+  @IsNotEmpty({ message: 'id must not be empty' })
+  id?: string;
+
   @ApiProperty()
   @IsArray()
   @IsNotEmpty({ message: 'path is required' })
   path: string[];
+
+  @ApiPropertyOptional({ description: 'Why the field is asked for.' })
+  @IsOptional()
+  @IsString({ message: 'purpose must be a string' })
+  @IsNotEmpty({ message: 'purpose must not be empty' })
+  purpose?: string;
 
   @ApiProperty()
   @IsOptional()
@@ -170,6 +209,12 @@ export class Constraints {
   @ValidateNested()
   @Type(() => Fields)
   fields: Fields[];
+
+  @ApiPropertyOptional({ enum: ['required', 'preferred'] })
+  @IsOptional()
+  @IsIn(['required', 'preferred'], { message: 'limit_disclosure must be required or preferred' })
+  // eslint-disable-next-line camelcase
+  limit_disclosure?: 'required' | 'preferred';
 }
 
 export class Schema {
