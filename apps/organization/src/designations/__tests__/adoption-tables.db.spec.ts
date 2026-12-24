@@ -16,7 +16,10 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     officer: randomUUID(),
     principal: randomUUID(),
     authority: randomUUID(),
-    designation: randomUUID()
+    designation: randomUUID(),
+    orgAgent: randomUUID(),
+    issuer: randomUUID(),
+    template: randomUUID()
   };
 
   const audit = (): { createdBy: string; lastChangedBy: string } => ({
@@ -38,6 +41,20 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
         agreementReference: 'AGR-1',
         reviewedBy: 'Tech Lead',
         reviewedAt: new Date('2027-01-04'),
+        ...extra
+      }
+    });
+
+  const addTemplate = (entityType = 'company', extra: Record<string, unknown> = {}): Promise<{ id: string }> =>
+    prisma.adopted_credential_templates.create({
+      data: {
+        ...audit(),
+        ...set(entityType),
+        credentialTemplateId: ids.template,
+        vct: 'urn:bt:company-registration',
+        templateDefinition: { attributes: [] },
+        adoptedBy: ids.officer,
+        adoptedAt: new Date(),
         ...extra
       }
     });
@@ -81,12 +98,13 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   const update = (table: string, id: string, data: Record<string, unknown>): Promise<unknown> =>
     prisma[table].update({ where: { id }, data });
 
-  const TRUNCATE_ADOPTIONS = 'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts"';
+  const TRUNCATE_ADOPTIONS =
+    'TRUNCATE "adoption_authorisations", "adopted_credential_templates", "adopted_proof_requests", "proof_request_drafts"';
 
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url } } });
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "organisation", "user" CASCADE'
+      'TRUNCATE "foundational_designation_scopes", "foundational_designations", "credential_templates", "oidc_issuer", "org_agents", "organisation", "user" CASCADE'
     );
     await prisma.user.createMany({
       data: [
@@ -96,6 +114,28 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       ]
     });
     await prisma.organisation.create({ data: { id: ids.authority, name: 'Authority', ...audit() } });
+    await prisma.org_agents.create({ data: { id: ids.orgAgent, orgId: ids.authority, ...audit() } });
+    await prisma.oidc_issuer.create({
+      data: {
+        id: ids.issuer,
+        createdBy: ids.officer,
+        publicIssuerId: 'authority',
+        metadata: {},
+        authorizationServerUrl: 'https://issuer.example',
+        orgAgentId: ids.orgAgent
+      }
+    });
+    await prisma.credential_templates.create({
+      data: {
+        id: ids.template,
+        name: 'Company',
+        format: 'dc+sd-jwt',
+        attributes: {},
+        appearance: {},
+        signerOption: 'DID',
+        issuerId: ids.issuer
+      }
+    });
     await prisma.foundational_designations.create({
       data: {
         id: ids.designation,
@@ -116,6 +156,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
   });
 
   const SETS = [
+    ['adopted_credential_templates', addTemplate, { vct: 'urn:bt:other' }],
     ['adopted_proof_requests', addRequest, { requestDefinition: { id: 'other' } }],
     ['adoption_authorisations', addAuthorisation, { permittedPurpose: 'Anything' }]
   ] as const;
@@ -202,10 +243,12 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
     });
   });
 
-  it('keeps the users an adoption names', async () => {
+  it('keeps the template and the users an adoption names', async () => {
+    await addTemplate();
     await addRequest();
     await addAuthorisation();
 
+    await expect(prisma.credential_templates.delete({ where: { id: ids.template } })).rejects.toThrow(/Foreign key/);
     await expect(prisma.user.delete({ where: { id: ids.officer } })).rejects.toThrow(/Foreign key/);
     await expect(prisma.user.delete({ where: { id: ids.principal } })).rejects.toThrow(/Foreign key/);
   });
