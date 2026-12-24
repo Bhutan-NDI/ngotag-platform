@@ -3,6 +3,7 @@ import {
   HttpPost,
   HttpPrincipalGateway,
   PRINCIPAL_TIMEOUT_MS,
+  PROOF_REQUEST_TIMEOUT_MS,
   PrincipalGatewayRefusedError,
   PrincipalGatewayUnavailableError,
   PrincipalSettings,
@@ -35,7 +36,7 @@ function fake(answers: Record<string, Reply[]>): {
     post: async (url, body, config) => {
       calls.push({ url, body, headers: config.headers, timeout: config.timeout });
       const path = url.replace(SETTINGS.gatewayUrl, '');
-      const key = path.startsWith('/users/org-invitations/') ? 'accept' : path;
+      const key = path.startsWith('/users/org-invitations/') ? 'accept' : path.startsWith('/orgs/') ? 'oob' : path;
       const next = answers[key]?.shift();
       if (!next) {
         throw new Error(`unexpected call to ${path}`);
@@ -293,5 +294,66 @@ describe('HttpPrincipalGateway', () => {
     expect(error).toBeInstanceOf(PrincipalGatewayUnavailableError);
     expect(String(error.message) + String(error.stack)).not.toContain(SETTINGS.password);
     expect(error.message).toContain('ECONNREFUSED');
+  });
+
+  describe('sendProofRequest (FLOW-ORG-01 step 4)', () => {
+    const REQUEST = {
+      presentationDefinition: { id: 'request', input_descriptors: [{ id: 'citizen' }] },
+      comment: 'To confirm who represents the company.',
+      goalCode: 'did:ethr:sepolia:0xabc'
+    };
+    const invitation = (data: Record<string, unknown>): Reply => ({ status: 201, data: { statusCode: 201, data } });
+
+    it('posts the request as it is to the out-of-band route of the authority, as the principal, within 15 s', async () => {
+      const { http, calls } = fake({
+        '/auth/signin': [tokens(1)],
+        oob: [invitation({ invitationUrl: 'https://agent/oob', deepLinkURL: 'ndi://oob', proofRecordThId: 'th-1' })]
+      });
+
+      const sent = await new HttpPrincipalGateway(SETTINGS, http).sendProofRequest(ORG, REQUEST);
+
+      expect(sent).toEqual({ invitationUrl: 'https://agent/oob', deepLinkUrl: 'ndi://oob', threadId: 'th-1' });
+      expect(paths(calls)).toEqual(['/auth/signin', `/orgs/${ORG}/proofs/oob?requestType=presentationExchange`]);
+      expect(calls[1].body).toBe(REQUEST);
+      expect(calls[1].headers).toEqual({ Authorization: 'Bearer access-1' });
+      expect(calls[1].timeout).toBe(PROOF_REQUEST_TIMEOUT_MS);
+    });
+
+    it('renews the session and tries once more after a 401', async () => {
+      const { http, calls } = fake({
+        '/auth/signin': [tokens(1)],
+        '/auth/refresh-token': [tokens(2)],
+        oob: [{ status: 401, data: {} }, invitation({ invitationUrl: 'https://agent/oob' })]
+      });
+
+      expect(await new HttpPrincipalGateway(SETTINGS, http).sendProofRequest(ORG, REQUEST)).toEqual({
+        invitationUrl: 'https://agent/oob',
+        deepLinkUrl: null,
+        threadId: null
+      });
+      expect(calls[3].headers).toEqual({ Authorization: 'Bearer access-2' });
+    });
+
+    it('refuses an answer without an invitation, and a 4xx; a 5xx is unavailable', async () => {
+      const { http } = fake({
+        '/auth/signin': [tokens(1)],
+        oob: [
+          invitation({}),
+          { status: 403, data: { message: 'Organization does not have access to verification' } },
+          { status: 503, data: {} }
+        ]
+      });
+      const gateway = new HttpPrincipalGateway(SETTINGS, http);
+
+      await expect(gateway.sendProofRequest(ORG, REQUEST)).rejects.toMatchObject({
+        name: 'PrincipalGatewayRefusedError',
+        reason: 'the gateway answered without an invitation'
+      });
+      await expect(gateway.sendProofRequest(ORG, REQUEST)).rejects.toMatchObject({
+        status: 403,
+        reason: 'Organization does not have access to verification'
+      });
+      await expect(gateway.sendProofRequest(ORG, REQUEST)).rejects.toBeInstanceOf(PrincipalGatewayUnavailableError);
+    });
   });
 });
