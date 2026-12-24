@@ -47,11 +47,20 @@ import {
 } from './organisation-invitations/organisation-invitations.types';
 import { DesignationsService } from './designations/designations.service';
 import { PrismaDesignationStore } from './designations/designations.repository';
-import { DESIGNATION_STORE, NDI_SERVICE_PRINCIPAL, NdiServicePrincipal } from './designations/designations.types';
+import {
+  DESIGNATION_STORE,
+  HANDOVER_NOTIFIER,
+  NDI_SERVICE_PRINCIPAL,
+  NdiServicePrincipal
+} from './designations/designations.types';
 import { DesignationsController } from './designations/designations.controller';
 import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
 import { EmailDesignationNotifier } from './designations/designation-notifier';
 import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
+import { PlatformDesignations } from './designations/platform-designations';
+import { EmailHandoverNotifier } from './designations/handover-notifier';
+import { HandoverAnswers } from './designations/handover-answers';
+
 @Module({
   imports: [
     ClientsModule.register([
@@ -114,6 +123,12 @@ import { RegisterInvitationDesignations } from './designations/invitation-design
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
       inject: [PrismaService]
     },
+    { provide: INVITATION_DESIGNATIONS, useClass: RegisterInvitationDesignations },
+    // The Platform Admins' Kind E endpoints (FLOW-ORG-02 A1, A1a, A3, E12)
+    PlatformDesignations,
+    { provide: HANDOVER_NOTIFIER, useClass: EmailHandoverNotifier },
+    // The official's answer to a handover invitation (A1a, E14)
+    HandoverAnswers,
     {
       provide: NDI_SERVICE_PRINCIPAL,
       useFactory: (): NdiServicePrincipal => ({

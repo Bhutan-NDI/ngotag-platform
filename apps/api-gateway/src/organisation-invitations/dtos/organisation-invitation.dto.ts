@@ -17,7 +17,7 @@ import {
 } from 'class-validator';
 
 /** A query number: absent stays absent; anything else must be a whole number, or the request is refused. */
-const strictNumber = ({ value }: { value: unknown }): number | undefined =>
+export const strictNumber = ({ value }: { value: unknown }): number | undefined =>
   undefined === value || null === value || '' === value ? undefined : Number(value);
 
 const INVITATION_STATUSES = [

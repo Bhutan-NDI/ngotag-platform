@@ -1,0 +1,69 @@
+import { Logger } from '@nestjs/common';
+import { RpcException } from '@nestjs/microservices';
+import { DesignationsController } from '../designations.controller';
+import { DesignationError, DesignationErrorCode } from '../designations.types';
+import { PlatformDesignations } from '../platform-designations';
+
+describe('DesignationsController (NATS)', () => {
+  const platform = {
+    propose: jest.fn(),
+    approve: jest.fn(),
+    refuse: jest.fn(),
+    requestInformation: jest.fn(),
+    respondToInformationRequest: jest.fn(),
+    withdraw: jest.fn(),
+    list: jest.fn(),
+    read: jest.fn()
+  };
+  const logger = { error: jest.fn() } as unknown as Logger;
+  const controller = new DesignationsController(platform as unknown as PlatformDesignations, {} as never, logger);
+
+  const rpcError = async (work: Promise<unknown>): Promise<Record<string, unknown>> => {
+    const error = await work.then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(error).toBeInstanceOf(RpcException);
+    return (error as RpcException).getError() as Record<string, unknown>;
+  };
+
+  beforeEach(() => jest.resetAllMocks());
+
+  it('passes only the user id and the request on to the register', async () => {
+    platform.refuse.mockResolvedValue({ id: 'd1' });
+    expect(await controller.refuse({ userId: 'u1', designationId: 'd1', reason: 'No basis' })).toEqual({ id: 'd1' });
+    expect(platform.refuse).toHaveBeenCalledWith('u1', 'd1', 'No basis');
+
+    platform.list.mockResolvedValue({ items: [] });
+    await controller.list({ userId: 'u1' });
+    expect(platform.list).toHaveBeenCalledWith('u1', {});
+  });
+
+  it('carries the status and code of the register to the gateway', async () => {
+    platform.approve.mockRejectedValue(
+      new DesignationError(DesignationErrorCode.SELF_APPROVAL, 'A second administrator must approve this.')
+    );
+    expect(await rpcError(controller.approve({ userId: 'u1', designationId: 'd1' }))).toEqual({
+      statusCode: 403,
+      message: 'A second administrator must approve this.',
+      error: 'SELF_APPROVAL'
+    });
+  });
+
+  it('refuses a request with no user before calling the register', async () => {
+    expect(await rpcError(controller.read({ userId: '', designationId: 'd1' }))).toMatchObject({
+      statusCode: 403,
+      error: 'NOT_A_PLATFORM_ADMIN'
+    });
+    expect(platform.read).not.toHaveBeenCalled();
+  });
+
+  it('answers 500 for anything unexpected, logging only its kind', async () => {
+    platform.withdraw.mockRejectedValue(new TypeError('secret detail'));
+    expect(await rpcError(controller.withdraw({ userId: 'u1', designationId: 'd1', reason: 'r' }))).toEqual({
+      statusCode: 500,
+      message: 'Something went wrong!'
+    });
+    expect(logger.error).toHaveBeenCalledWith('Designation request failed: TypeError');
+  });
+});

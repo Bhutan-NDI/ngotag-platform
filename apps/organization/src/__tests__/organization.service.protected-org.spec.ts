@@ -48,6 +48,7 @@ function buildService(
     {} as never,
     {} as never,
     {} as never,
+    {} as never,
     {} as never
   );
   return { service, organizationRepository, getManagementToken };

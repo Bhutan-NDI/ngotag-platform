@@ -1122,6 +1122,12 @@ export class OrganizationRepository {
     }
   }
 
+  /** FLOW-ORG-02 A1a: whether this invitation is a designation's handover, which only A3 revokes. */
+  async isHandoverInvitation(invitationId: string): Promise<boolean> {
+    const count = await this.prisma.foundational_designations.count({ where: { handoverInvitationId: invitationId } });
+    return 0 < count;
+  }
+
   /** Deletes a still-pending invitation; the audit record outlives the row. */
   async revokeOrgInvitation(invitation: org_invitations, userId: string): Promise<void> {
     await this.prisma.$transaction(

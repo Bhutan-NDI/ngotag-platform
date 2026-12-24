@@ -64,6 +64,7 @@ const designation = (column: string): Row => ({
   approvedBy: null,
   acceptedBy: null,
   withdrawnBy: null,
+  infoRequestedBy: null,
   [column]: USER
 });
 
@@ -78,7 +79,7 @@ describe('UserRepository.deleteUserAndRelatedData — permanent evidence', () =>
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it.each(['createdBy', 'approvedBy', 'acceptedBy'])(
+  it.each(['createdBy', 'approvedBy', 'acceptedBy', 'infoRequestedBy'])(
     'a user named as %s on a designation is refused the same way',
     async (column) => {
       const { repository, transaction } = repositoryWith([], [designation(column)]);

@@ -20,7 +20,7 @@ import { ClientTokenDto } from './dtos/client-token.dto';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { CommonService } from '@credebl/common';
 import { CreateUserDto } from './dtos/create-user.dto';
-import { IClientRoles } from './interfaces/client.interface';
+import { IClientRoleUser, IClientRoles } from './interfaces/client.interface';
 import { IFormattedResponse } from '@credebl/common/interfaces/interface';
 import { JwtService } from '@nestjs/jwt';
 import { EcosystemServiceRole } from '@credebl/enum/enum';
@@ -29,6 +29,10 @@ import { KeycloakUserRegistrationDto } from 'apps/user/dtos/keycloak-register.dt
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { accessTokenPayloadDto } from './dtos/accessTokenPayloadDto';
 import { userTokenPayloadDto } from './dtos/userTokenPayloadDto';
+
+/** getClientRoleUsers reads a role's users this many at a time, and refuses a role held by more. */
+const CLIENT_ROLE_USERS_PAGE = 100;
+const CLIENT_ROLE_USERS_LIMIT = 10_000;
 
 @Injectable()
 export class ClientRegistrationService {
@@ -263,7 +267,8 @@ export class ClientRegistrationService {
     }
   }
 
-  async getManagementToken(clientId: string, clientSecret: string) {
+  /** `timeoutMs` bounds the token request; without it the request waits as long as Keycloak does. */
+  async getManagementToken(clientId: string, clientSecret: string, timeoutMs?: number) {
     try {
       if (!clientId && !clientSecret) {
         this.logger.error(`getManagementToken ::: Client ID and client secret are missing`);
@@ -274,7 +279,7 @@ export class ClientRegistrationService {
       const decryptClientSecret = await this.commonService.decryptPassword(clientSecret);
 
       const payload = new ClientCredentialTokenPayloadDto(decryptClientId, decryptClientSecret);
-      const mgmtTokenResponse = await this.getToken(payload);
+      const mgmtTokenResponse = await this.getToken(payload, timeoutMs);
       return mgmtTokenResponse.access_token;
     } catch (error) {
       this.logger.error(`Error in getManagementToken: ${JSON.stringify(error)}`);
@@ -390,6 +395,35 @@ export class ClientRegistrationService {
     return 'User client role is assigned';
   }
 
+  /** The client roles mapped to the user in Keycloak. A failure is thrown. */
+  async getUserClientRoles(idpId: string, token: string, userId: string, timeoutMs?: number): Promise<IClientRoles[]> {
+    const realmName = process.env.KEYCLOAK_REALM;
+    const roles = await this.commonService.httpGet(
+      await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId),
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
+    );
+    return Array.isArray(roles) ? roles : [];
+  }
+
+  /** Removes these client roles from the user. Unlike deleteUserClientRoles, a failure is thrown. */
+  async removeUserClientRoles(
+    idpId: string,
+    token: string,
+    userId: string,
+    roles: { id: string; name: string }[],
+    timeoutMs?: number
+  ): Promise<void> {
+    if (!roles.length) {
+      return;
+    }
+    const realmName = process.env.KEYCLOAK_REALM;
+    await this.commonService.httpDelete(await this.keycloakUrlService.GetClientUserRoleURL(realmName, userId, idpId), {
+      ...this.getAuthHeader(token),
+      data: roles,
+      ...(timeoutMs ? { timeout: timeoutMs } : {})
+    });
+  }
+
   async deleteUserClientRoles(idpId: string, token: string, userId: string): Promise<boolean> {
     const realmName = process.env.KEYCLOAK_REALM;
 
@@ -420,17 +454,49 @@ export class ClientRegistrationService {
     return 'User holder role is assigned';
   }
 
-  async getAllClientRoles(idpId: string, token: string): Promise<IClientRoles[]> {
+  async getAllClientRoles(idpId: string, token: string, timeoutMs?: number): Promise<IClientRoles[]> {
     const realmName = process.env.KEYCLOAK_REALM;
 
     const clientRolesResponse = await this.commonService.httpGet(
       await this.keycloakUrlService.GetClientRoleURL(realmName, idpId),
-      this.getAuthHeader(token)
+      { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) }
     );
 
     this.logger.debug(`getAllClientRoles ${JSON.stringify(clientRolesResponse)}`);
 
     return clientRolesResponse;
+  }
+
+  /**
+   * The users the client role is mapped to directly, every page. A failure is thrown, and so is a page that is not a
+   * list (a proxy or maintenance page, say) and a role held by more than CLIENT_ROLE_USERS_LIMIT users, rather than
+   * answering with part of the list or with nobody.
+   */
+  async getClientRoleUsers(
+    idpId: string,
+    token: string,
+    roleName: string,
+    timeoutMs?: number
+  ): Promise<IClientRoleUser[]> {
+    const realmName = process.env.KEYCLOAK_REALM;
+    const url = await this.keycloakUrlService.GetClientRoleURL(realmName, idpId, encodeURIComponent(roleName));
+    const config = { ...this.getAuthHeader(token), ...(timeoutMs ? { timeout: timeoutMs } : {}) };
+    const users: IClientRoleUser[] = [];
+    for (let first = 0; first < CLIENT_ROLE_USERS_LIMIT; first += CLIENT_ROLE_USERS_PAGE) {
+      const page = await this.commonService.httpGet(
+        `${url}/users?first=${first}&max=${CLIENT_ROLE_USERS_PAGE}&briefRepresentation=true`,
+        config
+      );
+      if (!Array.isArray(page)) {
+        throw new Error('Keycloak did not answer with a list of the users of this client role.');
+      }
+      const found: IClientRoleUser[] = page;
+      users.push(...found);
+      if (found.length < CLIENT_ROLE_USERS_PAGE) {
+        return users;
+      }
+    }
+    throw new Error(`More than ${CLIENT_ROLE_USERS_LIMIT} users hold this client role.`);
   }
 
   async getClientSpecificRoles(idpId: string, token: string, roleName: string): Promise<IClientRoles> {
@@ -642,7 +708,7 @@ export class ClientRegistrationService {
     return grantResponse.data.id;
   }
 
-  async getToken(payload: ClientCredentialTokenPayloadDto) {
+  async getToken(payload: ClientCredentialTokenPayloadDto, timeoutMs?: number) {
     if ('client_credentials' !== payload.grant_type || !payload.client_id || !payload.client_secret) {
       throw new Error('Invalid inputs while getting token.');
     }
@@ -651,7 +717,8 @@ export class ClientRegistrationService {
     const config = {
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded'
-      }
+      },
+      ...(timeoutMs ? { timeout: timeoutMs } : {})
     };
     const tokenResponse = await this.commonService.httpPost(
       await this.keycloakUrlService.GetSATURL(process.env.KEYCLOAK_REALM),

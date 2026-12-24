@@ -428,10 +428,17 @@ export class UserRepository {
       throw new ConflictException(USER_NAMED_ON_INVITATION);
     }
     // EW-FLOW5-SD Annex A: designations are permanent evidence too, with RESTRICT keys to user. A declining
-    // official is named only on the designation (withdrawnBy), never on the invitation's user columns.
+    // official is named only on the designation (withdrawnBy), never on the invitation's user columns, and
+    // a Platform Admin who asked the proposer a question (A1) may be named only as infoRequestedBy.
     const namedOnDesignations = await this.prisma.foundational_designations.count({
       where: {
-        OR: [{ createdBy: userId }, { approvedBy: userId }, { acceptedBy: userId }, { withdrawnBy: userId }]
+        OR: [
+          { createdBy: userId },
+          { approvedBy: userId },
+          { acceptedBy: userId },
+          { withdrawnBy: userId },
+          { infoRequestedBy: userId }
+        ]
       }
     });
     if (0 < namedOnDesignations) {
