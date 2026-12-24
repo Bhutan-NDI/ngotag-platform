@@ -6,7 +6,9 @@ import {
   ActivationReadings,
   ActivationReport,
   AgentReading,
-  EntitlementReader
+  EntitlementReader,
+  RoleHolder,
+  RoleHoldings
 } from '../activation-checks';
 import { DesignationsService } from '../designations.service';
 import { Designation, DesignationError, DesignationErrorCode } from '../designations.types';
@@ -16,6 +18,19 @@ const ORG = '00000000-0000-0000-0000-0000000000a1';
 const ID = '00000000-0000-0000-0000-0000000000d1';
 const PRINCIPAL = 'ndi-service@ndi.bt';
 const ETHR = 'did:ethr:0xabc123';
+const OFFICIAL = 'user-officer';
+
+/** P8's readings after a complete handover: the official OWNER, NDI's principal VERIFIER, NDI staff MEMBER. */
+const handedOver = (): RoleHolder[] => [
+  { userId: OFFICIAL, keycloakUserId: 'kc-officer', email: 'officer@agency.bt', roles: ['owner'] },
+  { userId: 'user-principal', keycloakUserId: 'kc-principal', email: PRINCIPAL, roles: ['verifier', 'member'] },
+  { userId: 'user-staff', keycloakUserId: 'kc-staff', email: 'staff@ndi.bt', roles: ['member'] }
+];
+/** Keycloak lists who holds each role but MEMBER. */
+const inKeycloak = (holders: RoleHolder[]): RoleHolder[] =>
+  holders
+    .map((holder) => ({ ...holder, roles: holder.roles.filter((role) => 'member' !== role) }))
+    .filter((holder) => holder.roles.length);
 
 const designation = (extra: Partial<Designation> = {}): Designation =>
   ({
@@ -44,6 +59,8 @@ interface Setup {
   features?: Record<string, boolean> | Error;
   incumbent?: unknown;
   principalEmail?: string | null;
+  database?: RoleHolder[];
+  keycloak?: RoleHolder[] | null | Error;
 }
 
 function build(setup: Setup = {}): {
@@ -51,6 +68,7 @@ function build(setup: Setup = {}): {
   designations: Record<string, jest.Mock>;
   readings: Record<string, jest.Mock>;
   entitlements: Record<string, jest.Mock>;
+  holdings: Record<string, jest.Mock>;
 } {
   const found = 'designation' in setup ? setup.designation : designation();
   const designations = {
@@ -76,13 +94,24 @@ function build(setup: Setup = {}): {
       return features;
     })
   };
+  const holdings = {
+    inDatabase: jest.fn(async () => setup.database ?? handedOver()),
+    inIdentityProvider: jest.fn(async () => {
+      const keycloak = 'keycloak' in setup ? setup.keycloak : inKeycloak(setup.database ?? handedOver());
+      if (keycloak instanceof Error) {
+        throw keycloak;
+      }
+      return keycloak;
+    })
+  };
   const checks = new ActivationChecks(
     designations as unknown as DesignationsService,
     readings as unknown as ActivationReadings,
     entitlements as unknown as EntitlementReader,
-    { email: 'principalEmail' in setup ? setup.principalEmail : PRINCIPAL }
+    { email: 'principalEmail' in setup ? setup.principalEmail : PRINCIPAL },
+    holdings as unknown as RoleHoldings
   );
-  return { checks, designations, readings, entitlements };
+  return { checks, designations, readings, entitlements, holdings };
 }
 
 const result = (report: ActivationReport, check: string): ActivationCheckResult | undefined =>
@@ -290,23 +319,207 @@ describe('ActivationChecks', () => {
     expect(p6?.message).toContain('Rival Registry is already the foundational issuer for PRIVATE_LIMITED_COMPANY');
   });
 
-  describe('P8 — who holds OWNER (Kind E)', () => {
-    it('is not checked for Kind E yet, so the report cannot pass, though everything else does', async () => {
-      const report = await build({
-        designation: designation({ kind: 'EXISTING_ORGANISATION' as never })
-      }).checks.evaluate(ID);
+  describe('P8 — the official is the only OWNER (Kind E, E16)', () => {
+    const kindE = (extra: Partial<Designation> = {}): Designation =>
+      designation({ kind: 'EXISTING_ORGANISATION' as never, officialName: 'Karma Wangmo', ...extra } as never);
+    const p8 = async (setup: Setup = {}): Promise<ActivationCheckResult | undefined> =>
+      result(await build({ designation: kindE(), ...setup }).checks.evaluate(ID), 'P8');
+    const staff = (roles: string[], extra: Partial<RoleHolder> = {}): RoleHolder => ({
+      userId: 'user-staff',
+      keycloakUserId: 'kc-staff',
+      email: 'staff@ndi.bt',
+      roles,
+      ...extra
+    });
+    const withStaff = (holder: RoleHolder): RoleHolder[] => [
+      ...handedOver().filter((h) => 'user-staff' !== h.userId),
+      holder
+    ];
 
-      expect(result(report, 'P8')).toMatchObject({ status: 'NOT_CHECKED' });
-      expect(report.results.filter((r) => 'P8' !== r.check).every((r) => 'PASSED' === r.status)).toBe(true);
-      expect(report.passed).toBe(false);
-      expect(report.observation).not.toBeNull();
+    it('passes after a complete handover, in the database and in Keycloak, and the report passes', async () => {
+      const { checks, holdings } = build({ designation: kindE() });
+
+      const report = await checks.evaluate(ID);
+
+      expect(result(report, 'P8')).toEqual({
+        check: 'P8',
+        status: 'PASSED',
+        message:
+          'The official is the only OWNER and every other account holds MEMBER only, on the platform and in its sign-in client.',
+        observed: {
+          keycloak: 'READ',
+          officialIsOwner: { database: true, keycloak: true },
+          othersCount: 0,
+          others: []
+        }
+      });
+      expect(report.passed).toBe(true);
+      expect(holdings.inDatabase).toHaveBeenCalledWith(ORG);
+      expect(holdings.inIdentityProvider).toHaveBeenCalledWith(ORG, OFFICIAL);
     });
 
-    it('is not part of a Kind N report, which passes', async () => {
-      const report = await build().checks.evaluate(ID);
+    it('reads the database alone for an organisation with no sign-in client', async () => {
+      expect(await p8({ keycloak: null })).toMatchObject({
+        status: 'PASSED',
+        message:
+          'The official is the only OWNER and every other account holds MEMBER only. The organisation has no sign-in client.',
+        observed: { keycloak: 'NO_CLIENT', officialIsOwner: { database: true, keycloak: null } }
+      });
+    });
+
+    it.each(['owner', 'admin', 'issuer', 'verifier', 'super_admin', 'ALLOW_VERIFIER'])(
+      'refuses another account holding %s in the database and in Keycloak, naming it to NDI',
+      async (role) => {
+        const database = withStaff(staff([role]));
+
+        const found = await p8({ database });
+
+        expect(found).toMatchObject({ status: 'FAILED', code: 'E16' });
+        expect(found?.message).toBe(
+          `Other accounts in Royal Registry have more than member access: staff@ndi.bt (${role}). Only Karma Wangmo can have more than member access before this is switched on.`
+        );
+        expect(found?.observed).toEqual({
+          keycloak: 'READ',
+          officialIsOwner: { database: true, keycloak: true },
+          othersCount: 1,
+          others: [{ userId: 'user-staff', keycloakUserId: 'kc-staff', database: [role], keycloak: [role] }]
+        });
+      }
+    );
+
+    it('refuses a role held only in Keycloak, as when a step-down write failed', async () => {
+      const found = await p8({ keycloak: inKeycloak(withStaff(staff(['admin', 'owner']))) });
+
+      expect(found).toMatchObject({ status: 'FAILED', code: 'E16' });
+      expect(found?.message).toContain('staff@ndi.bt (admin, owner)');
+      expect(found?.observed).toMatchObject({
+        others: [{ userId: 'user-staff', database: [], keycloak: ['admin', 'owner'] }]
+      });
+    });
+
+    it('refuses a Keycloak user that matches no platform account, listing it by its Keycloak id', async () => {
+      const stray: RoleHolder = { userId: null, keycloakUserId: 'kc-stray', email: null, roles: ['owner'] };
+
+      const found = await p8({ keycloak: [...inKeycloak(handedOver()), stray] });
+
+      expect(found?.message).toContain('a sign-in account with no email (owner)');
+      expect(found?.observed).toMatchObject({
+        others: [{ userId: null, keycloakUserId: 'kc-stray', database: [], keycloak: ['owner'] }]
+      });
+    });
+
+    it('lets the NDI service principal keep VERIFIER and MEMBER, matched by email in any case, but not more', async () => {
+      const principal: RoleHolder = {
+        userId: 'user-principal',
+        keycloakUserId: 'kc-principal',
+        email: 'NDI-Service@NDI.bt',
+        roles: ['verifier', 'member', 'admin']
+      };
+      const database = [...handedOver().filter((h) => 'user-principal' !== h.userId), principal];
+
+      const found = await p8({ database });
+
+      expect(found?.message).toContain('NDI-Service@NDI.bt (admin)');
+      expect(found?.observed).toMatchObject({
+        others: [{ userId: 'user-principal', database: ['admin'], keycloak: ['admin'] }]
+      });
+    });
+
+    it('treats the principal like anyone else when none is configured', async () => {
+      const found = await p8({ principalEmail: null });
+
+      expect(found?.message).toContain(`${PRINCIPAL} (verifier)`);
+    });
+
+    it('lets the official hold other roles besides OWNER', async () => {
+      const database = handedOver().map((h) => (OFFICIAL === h.userId ? { ...h, roles: ['owner', 'issuer'] } : h));
+
+      expect(await p8({ database })).toMatchObject({ status: 'PASSED' });
+    });
+
+    it.each([
+      ['anywhere', [], [], 'Karma Wangmo is not the owner of Royal Registry.'],
+      ['on the platform', [], ['owner'], 'Karma Wangmo is not the owner of Royal Registry on the platform.'],
+      ['in Keycloak', ['owner'], [], 'Karma Wangmo is not the owner of Royal Registry in its sign-in client.']
+    ])('refuses when the official is not the owner %s', async (_where, inDatabase, inSignIn, message) => {
+      const officer = { userId: OFFICIAL, keycloakUserId: 'kc-officer', email: 'officer@agency.bt' };
+      const rest = handedOver().filter((h) => OFFICIAL !== h.userId);
+      const database = [...rest, { ...officer, roles: inDatabase.length ? inDatabase : ['member'] }];
+      const keycloak = [...inKeycloak(rest), ...(inSignIn.length ? [{ ...officer, roles: inSignIn }] : [])];
+
+      const found = await p8({ database, keycloak });
+
+      expect(found).toMatchObject({ status: 'FAILED', code: 'E16', message });
+    });
+
+    it('gives both reasons together when the official is not the owner and others hold more', async () => {
+      const database = [
+        { userId: OFFICIAL, keycloakUserId: 'kc-officer', email: 'officer@agency.bt', roles: ['member'] },
+        staff(['owner'])
+      ];
+
+      const found = await p8({ database });
+
+      expect(found?.message).toBe(
+        'Karma Wangmo is not the owner of Royal Registry. Other accounts in Royal Registry have more than member access: staff@ndi.bt (owner). Only Karma Wangmo can have more than member access before this is switched on.'
+      );
+    });
+
+    it('refuses when Keycloak cannot be read, rather than passing on the database alone', async () => {
+      const found = await p8({ keycloak: new Error('timeout of 5000ms exceeded') });
+
+      expect(found).toEqual({
+        check: 'P8',
+        status: 'FAILED',
+        code: 'E16',
+        message:
+          'The roles in the sign-in client of Royal Registry could not be read, so it cannot be confirmed that only Karma Wangmo has more than member access.',
+        observed: { keycloak: 'UNREADABLE' }
+      });
+    });
+
+    it('names ten accounts in the message and lists fifty for the audit chain, with the full count', async () => {
+      const many = Array.from({ length: 60 }, (_, i) =>
+        staff(['admin'], {
+          userId: `user-${String(i).padStart(2, '0')}`,
+          keycloakUserId: null,
+          email: `staff${String(i).padStart(2, '0')}@ndi.bt`
+        })
+      );
+
+      const found = await p8({ database: [...handedOver(), ...many], keycloak: inKeycloak(handedOver()) });
+
+      expect(found?.message).toContain('staff09@ndi.bt (admin) and 50 more.');
+      expect(found?.message).not.toContain('staff10@ndi.bt');
+      expect(found?.observed).toMatchObject({ othersCount: 60 });
+      expect((found?.observed as { others: unknown[] }).others).toHaveLength(50);
+    });
+
+    it('keeps emails out of what is recorded on the audit chain', async () => {
+      const found = await p8({ database: withStaff(staff(['admin'])) });
+
+      expect(JSON.stringify(found?.observed)).not.toMatch(/@/);
+    });
+
+    it('is not checked before the official accepts, and calls neither place', async () => {
+      const { checks, holdings } = build({ designation: kindE({ acceptedBy: null } as never) });
+
+      const report = await checks.evaluate(ID);
+
+      expect(result(report, 'P8')).toMatchObject({ status: 'NOT_CHECKED' });
+      expect(report.passed).toBe(false);
+      expect(holdings.inDatabase).not.toHaveBeenCalled();
+      expect(holdings.inIdentityProvider).not.toHaveBeenCalled();
+    });
+
+    it('is not part of a Kind N report, which passes without reading the roles', async () => {
+      const { checks, holdings } = build();
+
+      const report = await checks.evaluate(ID);
 
       expect(report.results.map((r) => r.check)).toEqual(['P1', 'P2', 'P3', 'P4', 'P5', 'P6']);
       expect(report.passed).toBe(true);
+      expect(holdings.inDatabase).not.toHaveBeenCalled();
     });
   });
 
