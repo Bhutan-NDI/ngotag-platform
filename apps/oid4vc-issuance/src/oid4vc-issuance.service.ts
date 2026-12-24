@@ -175,10 +175,10 @@ export class Oid4vcIssuanceService {
         throw new NotFoundException(ResponseMessages.issuance.error.orgAgentTypeNotFound);
       }
 
-      const addOidcIssuerDetails = await this.oid4vcIssuanceRepository.updateOidcIssuerDetails(
-        userDetails.id,
-        issuerUpdationConfig
-      );
+      const addOidcIssuerDetails = await this.oid4vcIssuanceRepository.updateOidcIssuerDetails(userDetails.id, {
+        ...issuerUpdationConfig,
+        orgId
+      });
 
       if (!addOidcIssuerDetails) {
         throw new InternalServerErrorException('Error in updating OID4VC Issuer details in DB');
@@ -301,7 +301,10 @@ export class Oid4vcIssuanceService {
       if ('PrismaClientKnownRequestError' === error.name) {
         throw new BadRequestException(error.meta?.cause ?? ResponseMessages.oidcIssuer.error.deleteFailed);
       }
-      throw new Error(error.response ? error.response : error);
+      if (error instanceof RpcException) {
+        throw error;
+      }
+      throw new RpcException(error.response ?? error);
     }
   }
 

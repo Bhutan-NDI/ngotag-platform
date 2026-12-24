@@ -241,25 +241,22 @@ export class Oid4vcIssuanceRepository {
 
       return await this.prisma.$transaction(async (tx) => {
         const issuer = await tx.oidc_issuer.findFirst({
-          where: {
-            id: issuerId,
-            orgId
-          }
+          where: { id: issuerId, orgAgent: { orgId } }
         });
 
         if (!issuer) {
           throw new NotFoundException(ResponseMessages.oidcIssuer.error.notFound);
         }
 
-        if (isPrimary) {
+        if (true === isPrimary) {
           await tx.oidc_issuer.updateMany({
-            where: { orgId, isPrimary: true },
+            where: { orgAgent: { orgId }, isPrimary: true },
             data: { isPrimary: false }
           });
-        } else {
+        } else if (false === isPrimary) {
           const otherPrimaryExists = await tx.oidc_issuer.count({
             where: {
-              orgId,
+              orgAgent: { orgId },
               isPrimary: true,
               NOT: { id: issuerId }
             }

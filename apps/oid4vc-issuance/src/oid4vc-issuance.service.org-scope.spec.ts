@@ -89,6 +89,14 @@ describe('Oid4vcIssuanceService organisation scoping', () => {
     expect(repo.getTemplateByIds).not.toHaveBeenCalled();
   });
 
+  it('passes the route organisation to the issuer update', async () => {
+    const { service, repo } = build();
+    await service
+      .oidcIssuerUpdate({ issuerId: OWN_ISSUER, isPrimary: true } as never, OWN_ORG, { id: 'u' } as never)
+      .catch(() => undefined);
+    expect(repo.updateOidcIssuerDetails).toHaveBeenCalledWith('u', expect.objectContaining({ orgId: OWN_ORG }));
+  });
+
   it('refuses to read or update an issuer of another organisation', async () => {
     const { service, repo } = build();
     await expect(service.oidcIssuerGetById(FOREIGN_ISSUER, OWN_ORG)).rejects.toBeInstanceOf(RpcException);

@@ -324,7 +324,14 @@ export class Oid4vcIssuanceController {
       })
     )
     orgId: string,
-    @Param('issuerId')
+    @Param(
+      'issuerId',
+      new ParseUUIDPipe({
+        exceptionFactory: (): Error => {
+          throw new BadRequestException(ResponseMessages.oidcIssuer.error.invalidId);
+        }
+      })
+    )
     issuerId: string,
     @Param('templateId')
     templateId: string,
