@@ -18,8 +18,7 @@ import {
   IsUrl,
   IsInt,
   Min,
-  ValidateBy,
-  IsIn
+  ValidateBy
 } from 'class-validator';
 import { REDIRECT_URI_VALIDATION_OPTIONS } from './redirect-uris.dto';
 import { trim } from '@credebl/common/cast.helper';
@@ -200,6 +199,9 @@ export class Fields {
   filter: Filter;
 }
 
+// `limit_disclosure` is not kept: with `required`, the NDI app finds no credential to share, since neither of the
+// signature suites NDI issues with supports selective disclosure, and a caller that sends it works today only because
+// it is dropped here.
 export class Constraints {
   @ApiProperty({ type: () => [Fields] })
   @IsOptional()
@@ -207,12 +209,6 @@ export class Constraints {
   @ValidateNested()
   @Type(() => Fields)
   fields: Fields[];
-
-  @ApiPropertyOptional({ enum: ['required', 'preferred'] })
-  @IsOptional()
-  @IsIn(['required', 'preferred'], { message: 'limit_disclosure must be required or preferred' })
-  // eslint-disable-next-line camelcase
-  limit_disclosure?: 'required' | 'preferred';
 }
 
 export class Schema {

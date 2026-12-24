@@ -76,6 +76,10 @@ export function composeProofRequest(
  * FLOW-ORG-01 step 4: the identity proof request, raised in the authority's name. The five conditions are read again
  * for every send, so a withdrawn designation, proof request or authorisation stops it; and it goes through the gateway
  * as the NDI service principal (EW-FLOW5-SD D13), never over the internal message pattern.
+ *
+ * Not to be wired into Flow 2 until the check of "Part 1 — Refuse requests when the authority's organisation or issuing
+ * DID has changed" exists: this sender does not refuse a suspended or deleted organisation (FLOW-ORG-02 E9), or a
+ * primary DID that no longer matches the designation's publishing DID (E10).
  */
 @Injectable()
 export class AdoptedProofRequestSender {

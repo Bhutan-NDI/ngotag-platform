@@ -3,6 +3,7 @@
  * (D13), whose validation keeps only the presentation-definition properties its DTO declares and refuses some values,
  * and the verification service then passes on only the definition's id, name, purpose and input descriptors. A
  * definition that uses anything else would be changed or refused on the way, so it is refused here, before it is sent.
+ * So are the few things the gateway passes on but the agent refuses, such as an empty top-level name or purpose.
  *
  * This mirrors `ProofRequestPresentationDefinition` in the gateway's `request-proof.dto.ts`; a test runs the gateway's
  * own validation pipe over both kinds of definition, so the two cannot drift apart unnoticed.
@@ -13,6 +14,8 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json =>
   Boolean(value) && 'object' === typeof value && !Array.isArray(value);
 const isText = (value: unknown): boolean => 'string' === typeof value && '' !== value;
+// A key of the JSON itself, never one inherited from Object, such as `constructor`.
+const has = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 
 /** The paths this level's own keys may take, and a check for each. */
 type Shape = Record<string, (value: unknown, at: string, found: string[]) => void>;
@@ -24,11 +27,10 @@ function checkObject(value: unknown, at: string, shape: Shape, found: string[]):
   }
   for (const [key, item] of Object.entries(value)) {
     const where = at ? `${at}.${key}` : key;
-    const check = shape[key];
-    if (!check) {
-      found.push(where);
+    if (has(shape, key)) {
+      shape[key](item, where, found);
     } else {
-      check(item, where, found);
+      found.push(where);
     }
   }
 }
@@ -50,19 +52,12 @@ function checkList(
 function checkRequired(value: unknown, at: string, shape: Shape, required: string[], found: string[]): void {
   checkObject(value, at, shape, found);
   if (isRecord(value)) {
-    required.filter((key) => !(key in value)).forEach((key) => found.push(`${at}.${key}`));
+    required.filter((key) => !has(value, key)).forEach((key) => found.push(`${at}.${key}`));
   }
 }
 
 const text = (value: unknown, at: string, found: string[]): void => {
   if (!isText(value)) {
-    found.push(at);
-  }
-};
-
-// The definition's top-level `name` is `@IsString()` only, so an empty one passes.
-const anyString = (value: unknown, at: string, found: string[]): void => {
-  if ('string' !== typeof value) {
     found.push(at);
   }
 };
@@ -86,13 +81,8 @@ const FIELD: Shape = {
 
 const CONSTRAINTS: Shape = {
   fields: (value, at, found) =>
-    checkList(value, at, found, (item, where, into) => checkRequired(item, where, FIELD, ['path'], into)),
-  // eslint-disable-next-line camelcase
-  limit_disclosure: (value, at, found) => {
-    if ('required' !== value && 'preferred' !== value) {
-      found.push(at);
-    }
-  }
+    checkList(value, at, found, (item, where, into) => checkRequired(item, where, FIELD, ['path'], into))
+  // No `limit_disclosure`: the gateway drops it, and with `required` the NDI app would find no credential to share.
 };
 
 const SCHEMA: Shape = { uri: text };
@@ -106,10 +96,11 @@ const DESCRIPTOR: Shape = {
   constraints: (value, at, found) => checkObject(value, at, CONSTRAINTS, found)
 };
 
+// An empty top-level `name` or `purpose` passes the gateway's `@IsString()`, but the agent refuses it.
 const DEFINITION: Shape = {
   id: text,
-  name: anyString,
-  purpose: anyString,
+  name: text,
+  purpose: text,
   // eslint-disable-next-line camelcase
   input_descriptors: (value, at, found) =>
     checkList(value, at, found, (item, where, into) => checkRequired(item, where, DESCRIPTOR, ['id', 'schema'], into))

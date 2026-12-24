@@ -85,19 +85,16 @@ const ID_NUMBER = { path: ['$.credentialSubject.idNumber'] };
 const SENDABLE: [string, Json][] = [
   ['no constraints', definition()],
   ['no name or purpose on the definition', { id: 'request', input_descriptors: [descriptor()] }],
-  ['an empty top-level name and purpose', definition(undefined, { name: '', purpose: '' })],
   [
     'a field with its id and purpose',
     definition([descriptor(fields({ id: 'id-number', ...ID_NUMBER, purpose: 'To match the register.' }))])
   ],
-  ['limit_disclosure required', definition([descriptor({ limit_disclosure: 'required', ...fields(ID_NUMBER) })])],
-  ['limit_disclosure preferred', definition([descriptor({ limit_disclosure: 'preferred', ...fields(ID_NUMBER) })])],
   [
     'a filter by pattern',
     definition([descriptor(fields({ path: ['$.issuer'], filter: { type: 'string', pattern: '^did:ethr:' } }))])
   ],
   [
-    'a filter by const of each kind',
+    'a filter by a string or a number const',
     definition([
       descriptor(
         fields(
@@ -169,15 +166,32 @@ const UNSENDABLE: [string, unknown, string[]][] = [
     ['input_descriptors[0].constraints.fields[0].filter.const']
   ],
   [
-    'an unknown limit_disclosure',
-    definition([descriptor({ limit_disclosure: 'always', ...fields(ID_NUMBER) })]),
+    'limit_disclosure required (the NDI app would find no credential to share)',
+    definition([descriptor({ limit_disclosure: 'required', ...fields(ID_NUMBER) })]),
     ['input_descriptors[0].constraints.limit_disclosure']
+  ],
+  [
+    'limit_disclosure preferred',
+    definition([descriptor({ limit_disclosure: 'preferred', ...fields(ID_NUMBER) })]),
+    ['input_descriptors[0].constraints.limit_disclosure']
+  ],
+  [
+    'a key named like one Object inherits',
+    JSON.parse(
+      '{"id":"request","constructor":"x","input_descriptors":[{"id":"citizen","schema":[{"uri":"https://schemas.ndi.bt/citizen.json"}],"toString":"y"}]}'
+    ),
+    ['constructor', 'input_descriptors[0].toString']
   ],
   [
     'a constraint the gateway does not keep',
     definition([descriptor({ statuses: { active: { directive: 'required' } }, ...fields(ID_NUMBER) })]),
     ['input_descriptors[0].constraints.statuses']
   ]
+];
+
+/** Definitions the gateway passes on unchanged but the agent refuses (checked with Credo 0.6.2's createRequest). */
+const AGENT_REFUSES: [string, unknown, string[]][] = [
+  ['an empty top-level name and purpose', definition(undefined, { name: '', purpose: '' }), ['name', 'purpose']]
 ];
 
 describe('adopted definitions through the gateway — FLOW-ORG-03 AC-05', () => {
@@ -198,6 +212,10 @@ describe('adopted definitions through the gateway — FLOW-ORG-03 AC-05', () => 
     if (result) {
       expect(result.definition).not.toEqual(unsendable);
     }
+  });
+
+  it.each(AGENT_REFUSES)('refuses %s, which the agent would refuse', async (_case, unsendable, parts) => {
+    expect(partsTheGatewayWouldChange(unsendable)).toEqual(parts);
   });
 
   it('keeps the comment, the goal code and the five-minute lifetime on the way through (E4)', async () => {

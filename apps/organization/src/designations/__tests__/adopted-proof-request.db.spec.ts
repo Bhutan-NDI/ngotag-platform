@@ -42,7 +42,6 @@ const DEFINITION = {
       name: 'Citizen ID',
       schema: [{ uri: 'https://schemas.ndi.bt/citizen.json' }],
       constraints: {
-        limit_disclosure: 'required',
         fields: [
           { id: 'id-number', path: ['$.credentialSubject.idNumber'], purpose: 'To match the company register.' },
           { path: ['$.credentialSubject.status'], filter: { type: 'string', const: 'active' } }
