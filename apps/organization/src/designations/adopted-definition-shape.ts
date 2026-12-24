@@ -3,7 +3,8 @@
  * (D13), whose validation keeps only the presentation-definition properties its DTO declares and refuses some values,
  * and the verification service then passes on only the definition's id, name, purpose and input descriptors. A
  * definition that uses anything else would be changed or refused on the way, so it is refused here, before it is sent.
- * So are the few things the gateway passes on but the agent refuses, such as an empty top-level name or purpose.
+ * So are the few things the gateway passes on but the agent refuses, such as an empty top-level name or purpose, or
+ * an id used twice.
  *
  * This mirrors `ProofRequestPresentationDefinition` in the gateway's `request-proof.dto.ts`; a test runs the gateway's
  * own validation pipe over both kinds of definition, so the two cannot drift apart unnoticed.
@@ -107,6 +108,38 @@ const DEFINITION: Shape = {
 };
 
 /**
+ * The agent refuses an input descriptor id, or a field id, used twice anywhere in the definition, as #218's draft check
+ * does. The repeat is named, not the first use.
+ */
+function checkRepeatedIds(definition: unknown, found: string[]): void {
+  const descriptors =
+    isRecord(definition) && Array.isArray(definition.input_descriptors) ? definition.input_descriptors : [];
+  const descriptorIds = new Set<string>();
+  const fieldIds = new Set<string>();
+  const once = (seen: Set<string>, id: unknown, at: string): void => {
+    if (!isText(id)) {
+      return;
+    }
+    if (seen.has(id as string)) {
+      found.push(at);
+    }
+    seen.add(id as string);
+  };
+  descriptors.forEach((descriptor, index) => {
+    if (!isRecord(descriptor)) {
+      return;
+    }
+    once(descriptorIds, descriptor.id, `input_descriptors[${index}].id`);
+    const fields = isRecord(descriptor.constraints) ? descriptor.constraints.fields : undefined;
+    (Array.isArray(fields) ? fields : []).forEach((field, position) => {
+      if (isRecord(field)) {
+        once(fieldIds, field.id, `input_descriptors[${index}].constraints.fields[${position}].id`);
+      }
+    });
+  });
+}
+
+/**
  * The parts of a presentation definition that the gateway would drop, or refuse, on the way to the agent: their paths
  * only (such as `input_descriptors[0].constraints.fields[1].optional`), never their values. Empty means the definition
  * reaches the agent as it is.
@@ -114,5 +147,6 @@ const DEFINITION: Shape = {
 export function partsTheGatewayWouldChange(definition: unknown): string[] {
   const found: string[] = [];
   checkRequired(definition, '', DEFINITION, ['id', 'input_descriptors'], found);
+  checkRepeatedIds(definition, found);
   return found.map((path) => path.replace(/^\./, '') || '(the definition)');
 }

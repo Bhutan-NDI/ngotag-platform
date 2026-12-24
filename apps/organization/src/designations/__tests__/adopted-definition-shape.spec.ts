@@ -113,6 +113,13 @@ const SENDABLE: [string, Json][] = [
         schema: [{ uri: 'https://schemas.ndi.bt/a.json' }, { uri: 'https://schemas.ndi.bt/b.json' }]
       })
     ])
+  ],
+  [
+    'every descriptor and field id different',
+    definition([
+      descriptor(fields({ id: 'number', ...ID_NUMBER }, { id: 'issuer', path: ['$.issuer'] })),
+      descriptor(fields({ id: 'registration', path: ['$.credentialSubject.registrationNumber'] }), { id: 'company' })
+    ])
   ]
 ];
 
@@ -191,7 +198,21 @@ const UNSENDABLE: [string, unknown, string[]][] = [
 
 /** Definitions the gateway passes on unchanged but the agent refuses (checked with Credo 0.6.2's createRequest). */
 const AGENT_REFUSES: [string, unknown, string[]][] = [
-  ['an empty top-level name and purpose', definition(undefined, { name: '', purpose: '' }), ['name', 'purpose']]
+  ['an empty top-level name and purpose', definition(undefined, { name: '', purpose: '' }), ['name', 'purpose']],
+  [
+    'a field id used twice in one descriptor',
+    definition([descriptor(fields({ id: 'number', ...ID_NUMBER }, { id: 'number', path: ['$.issuer'] }))]),
+    ['input_descriptors[0].constraints.fields[1].id']
+  ],
+  [
+    'a field id used again in another descriptor',
+    definition([
+      descriptor(fields({ id: 'number', ...ID_NUMBER })),
+      descriptor(fields({ id: 'number', path: ['$.issuer'] }), { id: 'company' })
+    ]),
+    ['input_descriptors[1].constraints.fields[0].id']
+  ],
+  ['an input descriptor id used twice', definition([descriptor(), descriptor()]), ['input_descriptors[1].id']]
 ];
 
 describe('adopted definitions through the gateway — FLOW-ORG-03 AC-05', () => {
