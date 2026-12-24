@@ -4,6 +4,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
+import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
 import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { ActivationCheckResult, ActivationChecks, ActivationReport } from '../activation-checks';
@@ -11,18 +12,32 @@ import { PrismaActivationReadings } from '../activation-readings.repository';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { DesignationKind } from '../designations.types';
+import { OrganisationRoleHoldings } from '../organisation-role-holdings';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
 const SCOPE = [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }];
 const PRINCIPAL_EMAIL = 'ndi-service@ndi.bt';
 const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
+const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
 
 (url ? describe : describe.skip)('activation checks — PostgreSQL', () => {
   let prisma: PrismaClient;
   let service: DesignationsService;
   let checks: ActivationChecks;
   let features: Record<string, boolean> = ALL_FEATURES;
+  /** The organisation's Keycloak client: who holds each role, by Keycloak user. Error when it cannot be read. */
+  let signIn: Record<string, { id: string; email?: string }[]> | Error = {};
+  const keycloak = {
+    getManagementToken: jest.fn(async () => 'management-token'),
+    getAllClientRoles: jest.fn(async () => CLIENT_ROLES.map((name) => ({ id: `role-${name}`, name }))),
+    getClientRoleUsers: jest.fn(async (_idpId: string, _token: string, role: string) => {
+      if (signIn instanceof Error) {
+        throw signIn;
+      }
+      return signIn[role] ?? [];
+    })
+  };
   const ids = {
     root: randomUUID(),
     dorji: randomUUID(),
@@ -32,6 +47,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     adminRole: randomUUID(),
     ownerRole: randomUUID(),
     verifierRole: randomUUID(),
+    orgAdminRole: randomUUID(),
+    memberRole: randomUUID(),
     adminOrg: randomUUID(),
     authority: randomUUID(),
     other: randomUUID(),
@@ -85,10 +102,17 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     await prisma.user.createMany({
       data: [
         { id: ids.root, email: 'root@ndi.bt', isEmailVerified: true, isRootAccount: true },
-        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true },
+        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true, keycloakUserId: 'kc-dorji' },
         { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true },
-        { id: ids.officer, email: 'officer@agency.bt', isEmailVerified: true },
-        { id: ids.principal, email: PRINCIPAL_EMAIL, isEmailVerified: true }
+        {
+          id: ids.officer,
+          email: 'officer@agency.bt',
+          isEmailVerified: true,
+          keycloakUserId: 'kc-officer',
+          clientId: 'officer-client-id',
+          clientSecret: 'officer-client-secret'
+        },
+        { id: ids.principal, email: PRINCIPAL_EMAIL, isEmailVerified: true, keycloakUserId: 'kc-principal' }
       ]
     });
     await prisma.user_identity_anchor.createMany({
@@ -103,7 +127,9 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       data: [
         { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' },
         { id: ids.ownerRole, name: 'owner', description: 'Owner' },
-        { id: ids.verifierRole, name: 'verifier', description: 'Verifier' }
+        { id: ids.verifierRole, name: 'verifier', description: 'Verifier' },
+        { id: ids.orgAdminRole, name: 'admin', description: 'Admin' },
+        { id: ids.memberRole, name: 'member', description: 'Member' }
       ]
     });
     await prisma.organisation.createMany({
@@ -135,15 +161,20 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       service,
       new PrismaActivationReadings(db),
       { features: async (): Promise<Record<string, boolean>> => features },
-      { email: PRINCIPAL_EMAIL }
+      { email: PRINCIPAL_EMAIL },
+      new OrganisationRoleHoldings(db, keycloak as unknown as ClientRegistrationService)
     );
   });
 
   beforeEach(async () => {
     features = ALL_FEATURES;
+    signIn = {};
+    jest.clearAllMocks();
     await prisma.$executeRawUnsafe('TRUNCATE "foundational_designation_scopes", "foundational_designations" CASCADE');
     await prisma.org_invitations.deleteMany({});
     await prisma.user_org_roles.deleteMany({ where: { userId: ids.principal } });
+    await prisma.user_org_roles.deleteMany({ where: { orgId: ids.authority, userId: { not: ids.officer } } });
+    await prisma.organisation.update({ where: { id: ids.authority }, data: { idpId: null } });
     await setAgent(ids.authority, readyAgent);
     await setAgent(ids.other, null);
   });
@@ -182,7 +213,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     expect(resultOf(report, 'P2')?.observed).toEqual({ principal: 'GRANTED' });
   });
 
-  it('cannot pass for Kind E until P8 is checked, though P1 to P6 pass', async () => {
+  it('passes for Kind E when the official is the only OWNER, with P8 after P1 to P6', async () => {
     const report = await evaluate(await accepted(ids.authority));
 
     expect(report.results.map((r) => [r.check, r.status])).toEqual([
@@ -192,9 +223,9 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       ['P4', 'PASSED'],
       ['P5', 'PASSED'],
       ['P6', 'PASSED'],
-      ['P8', 'NOT_CHECKED']
+      ['P8', 'PASSED']
     ]);
-    expect(report.passed).toBe(false);
+    expect(report.passed).toBe(true);
   });
 
   it('reads the designation from the register once', async () => {
@@ -321,6 +352,139 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
       expect(resultOf(report, 'P1')?.status).toBe('PASSED');
       expect(resultOf(report, 'P2')).toMatchObject({ status: 'FAILED', code: 'E1', observed: { accepted: false } });
+    });
+  });
+
+  describe('P8 — the official is the only OWNER (E16)', () => {
+    const grant = async (userId: string, orgRoleId: string): Promise<void> => {
+      await prisma.user_org_roles.create({ data: { userId, orgRoleId, orgId: ids.authority } });
+    };
+    const withClient = async (): Promise<void> => {
+      await prisma.organisation.update({ where: { id: ids.authority }, data: { idpId: 'idp-authority' } });
+    };
+
+    it('refuses another account holding ADMIN in user_org_roles, naming it to NDI and keeping its email off the record', async () => {
+      const id = await accepted(ids.authority);
+      await grant(ids.dorji, ids.orgAdminRole);
+      await grant(ids.dorji, ids.memberRole);
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8).toMatchObject({ status: 'FAILED', code: 'E16' });
+      expect(p8?.message).toBe(
+        'Other accounts in Royal Registry have more than member access: dorji@ndi.bt (admin). Only Karma Wangmo can have more than member access before this is switched on.'
+      );
+      expect(p8?.observed).toEqual({
+        keycloak: 'NO_CLIENT',
+        officialIsOwner: { database: true, keycloak: null },
+        othersCount: 1,
+        others: [{ userId: ids.dorji, keycloakUserId: 'kc-dorji', database: ['admin'], keycloak: [] }]
+      });
+      expect(keycloak.getManagementToken).not.toHaveBeenCalled();
+    });
+
+    it('lets the NDI service principal keep VERIFIER and MEMBER, and refuses anything more', async () => {
+      const id = await accepted(ids.authority);
+      await grant(ids.principal, ids.verifierRole);
+      await grant(ids.principal, ids.memberRole);
+
+      expect(resultOf(await evaluate(id), 'P8')?.status).toBe('PASSED');
+
+      await grant(ids.principal, ids.ownerRole);
+      expect(resultOf(await evaluate(id), 'P8')?.message).toContain(`${PRINCIPAL_EMAIL} (owner)`);
+    });
+
+    it('refuses when the official no longer holds OWNER', async () => {
+      const id = await accepted(ids.authority);
+      await prisma.user_org_roles.updateMany({
+        where: { orgId: ids.authority, userId: ids.officer },
+        data: { orgRoleId: ids.memberRole }
+      });
+      try {
+        expect(resultOf(await evaluate(id), 'P8')).toMatchObject({
+          status: 'FAILED',
+          code: 'E16',
+          message: 'Karma Wangmo is not the owner of Royal Registry on the platform.'
+        });
+      } finally {
+        await prisma.user_org_roles.updateMany({
+          where: { orgId: ids.authority, userId: ids.officer },
+          data: { orgRoleId: ids.ownerRole }
+        });
+      }
+    });
+
+    it('reads the Keycloak client of the organisation with the credentials of the official, every role but MEMBER', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      signIn = { owner: [{ id: 'kc-officer' }], verifier: [{ id: 'kc-principal' }] };
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8).toMatchObject({
+        status: 'PASSED',
+        observed: { keycloak: 'READ', officialIsOwner: { database: true, keycloak: true } }
+      });
+      expect(keycloak.getManagementToken).toHaveBeenCalledWith('officer-client-id', 'officer-client-secret', 5_000);
+      expect(keycloak.getClientRoleUsers.mock.calls.map(([idpId, , role]) => [idpId, role]).sort()).toEqual([
+        ['idp-authority', 'admin'],
+        ['idp-authority', 'issuer'],
+        ['idp-authority', 'owner'],
+        ['idp-authority', 'verifier']
+      ]);
+    });
+
+    it('refuses a role held only in Keycloak, matched to the platform account by its Keycloak id', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      await grant(ids.dorji, ids.memberRole);
+      signIn = { owner: [{ id: 'kc-officer' }, { id: 'kc-dorji', email: 'other-address@ndi.bt' }] };
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8?.message).toContain('dorji@ndi.bt (owner)');
+      expect(p8?.observed).toMatchObject({
+        others: [{ userId: ids.dorji, keycloakUserId: 'kc-dorji', database: [], keycloak: ['owner'] }]
+      });
+    });
+
+    it('refuses a Keycloak user with no platform account, and an official missing OWNER in Keycloak', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      signIn = { admin: [{ id: 'kc-stray', email: 'stray@agency.bt' }] };
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8?.message).toBe(
+        'Karma Wangmo is not the owner of Royal Registry in its sign-in client. Other accounts in Royal Registry have more than member access: stray@agency.bt (admin). Only Karma Wangmo can have more than member access before this is switched on.'
+      );
+      expect(p8?.observed).toMatchObject({
+        others: [{ userId: null, keycloakUserId: 'kc-stray', database: [], keycloak: ['admin'] }]
+      });
+    });
+
+    it('refuses when Keycloak cannot be read', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      signIn = new Error('timeout of 5000ms exceeded');
+
+      expect(resultOf(await evaluate(id), 'P8')).toMatchObject({
+        status: 'FAILED',
+        code: 'E16',
+        observed: { keycloak: 'UNREADABLE' }
+      });
+    });
+
+    it('refuses as unreadable, not as a missing owner, when the role list is not a list', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      signIn = { owner: [{ id: 'kc-officer' }] };
+      keycloak.getAllClientRoles.mockResolvedValueOnce('<html>Down for maintenance</html>' as never);
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8).toMatchObject({ status: 'FAILED', code: 'E16', observed: { keycloak: 'UNREADABLE' } });
+      expect(p8?.message).not.toContain('is not the owner');
     });
   });
 
