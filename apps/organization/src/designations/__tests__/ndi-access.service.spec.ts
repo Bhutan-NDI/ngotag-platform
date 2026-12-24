@@ -1,0 +1,309 @@
+import { Logger } from '@nestjs/common';
+import { EmailDesignationNotifier } from '../designation-notifier';
+import { DesignationError, DesignationErrorCode, DesignationStatus } from '../designations.types';
+import { NdiAccessService } from '../ndi-access.service';
+
+const PRINCIPAL = 'ndi-service@ndi.bt';
+const DESIGNATION = {
+  id: 'd1',
+  orgId: 'o1',
+  status: DesignationStatus.ACTIVE,
+  createdBy: 'dorji',
+  approvedBy: 'pema'
+};
+const MEMBERSHIP = [
+  { id: 'r1', userId: 'p1', orgRole: { name: 'verifier' }, user: { keycloakUserId: 'kc-p1' } },
+  { id: 'r2', userId: 'p1', orgRole: { name: 'member' }, user: { keycloakUserId: 'kc-p1' } }
+];
+
+describe('NdiAccessService.remove', () => {
+  const tx = {
+    // eslint-disable-next-line camelcase
+    user_org_roles: { findMany: jest.fn(), deleteMany: jest.fn() },
+    // eslint-disable-next-line camelcase
+    adoption_authorisations: { findMany: jest.fn(), updateMany: jest.fn() },
+    // eslint-disable-next-line camelcase
+    adopted_proof_requests: { findMany: jest.fn() },
+    // eslint-disable-next-line camelcase
+    foundational_designations: { findMany: jest.fn() }
+  };
+  const prisma = {
+    $transaction: jest.fn(),
+    // eslint-disable-next-line camelcase
+    foundational_designations: { findMany: jest.fn() },
+    organisation: { findUnique: jest.fn() },
+    user: { findUnique: jest.fn(), count: jest.fn() }
+  };
+  const store = {
+    using: jest.fn(),
+    findById: jest.fn(),
+    findByIds: jest.fn(),
+    isOwner: jest.fn(),
+    lockForDecision: jest.fn(),
+    lockOrganisation: jest.fn(),
+    pendingInvitationsTo: jest.fn(),
+    revokeInvitation: jest.fn(),
+    appendAudit: jest.fn()
+  };
+  const decisions = { read: jest.fn() };
+  const keycloak = { getManagementToken: jest.fn(), getUserClientRoles: jest.fn(), removeUserClientRoles: jest.fn() };
+  const notifier = { ndiAccessRemoved: jest.fn() };
+  const logger = { warn: jest.fn(), error: jest.fn() };
+
+  const build = (email: string | null = PRINCIPAL): NdiAccessService =>
+    new NdiAccessService(
+      prisma as never,
+      store as never,
+      decisions as never,
+      keycloak as never,
+      notifier as never,
+      { email },
+      logger as unknown as Logger
+    );
+
+  const refused = async (work: Promise<unknown>, code: DesignationErrorCode): Promise<void> => {
+    const error = await work.then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    expect(error).toBeInstanceOf(DesignationError);
+    expect((error as DesignationError).code).toBe(code);
+    expect(notifier.ndiAccessRemoved).not.toHaveBeenCalled();
+  };
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    prisma.$transaction.mockImplementation((work: (client: typeof tx) => Promise<unknown>) => work(tx));
+    prisma.organisation.findUnique.mockResolvedValue({ idpId: 'idp-1', name: 'Royal Registry' });
+    prisma.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }]);
+    prisma.user.count.mockResolvedValue(1);
+    tx.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }]);
+    tx.adopted_proof_requests.findMany.mockResolvedValue([{ designationId: 'd1', entityType: 'company', version: 2 }]);
+    prisma.user.findUnique.mockResolvedValue({ clientId: 'c', clientSecret: 's' });
+    store.using.mockReturnValue(store);
+    store.findById.mockResolvedValue(DESIGNATION);
+    store.findByIds.mockResolvedValue([DESIGNATION]);
+    store.isOwner.mockResolvedValue(true);
+    store.pendingInvitationsTo.mockResolvedValue([]);
+    store.revokeInvitation.mockResolvedValue(true);
+    tx.user_org_roles.findMany.mockResolvedValue(MEMBERSHIP);
+    tx.adoption_authorisations.findMany.mockResolvedValue([{ id: 'a1', designationId: 'd1', entityType: 'company' }]);
+    tx.adoption_authorisations.updateMany.mockResolvedValue({ count: 1 });
+    keycloak.getManagementToken.mockResolvedValue('token');
+    keycloak.getUserClientRoles.mockResolvedValue([{ id: 'kc-verifier', name: 'verifier' }]);
+    decisions.read.mockResolvedValue({ id: 'd1', organisationName: 'Royal Registry', ndiAccessGranted: false });
+  });
+
+  it('removes every role, withdraws the authorisations, records it and tells NDI', async () => {
+    const view = await build().remove('owner', 'o1', 'd1');
+
+    expect(tx.user_org_roles.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['r1', 'r2'] } } });
+    expect(tx.adoption_authorisations.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['a1'] }, status: 'ACTIVE' },
+      data: expect.objectContaining({ status: 'WITHDRAWN', withdrawnBy: 'owner', withdrawnAt: expect.any(Date) })
+    });
+    expect(keycloak.removeUserClientRoles).toHaveBeenCalledWith(
+      'idp-1',
+      'token',
+      'kc-p1',
+      [{ id: 'kc-verifier', name: 'verifier' }],
+      expect.any(Number)
+    );
+    expect(store.appendAudit).toHaveBeenCalledTimes(1);
+    expect(store.appendAudit).toHaveBeenCalledWith({
+      actorType: 'USER',
+      actorId: 'owner',
+      action: 'DESIGNATION_NDI_ACCESS_REMOVED',
+      subjectType: 'foundational_designation',
+      subjectId: 'd1',
+      detail: {
+        orgId: 'o1',
+        accounts: [{ userId: 'p1', roles: ['member', 'verifier'] }],
+        withdrawn: [{ entityType: 'company', version: 2 }],
+        invitationsRevoked: 0
+      }
+    });
+    expect(notifier.ndiAccessRemoved).toHaveBeenCalledWith([DESIGNATION], 'Royal Registry');
+    expect(view).toMatchObject({ id: 'd1', ndiAccessGranted: false });
+  });
+
+  it('withdraws and records the authorisations of every designation of the organisation', async () => {
+    tx.adoption_authorisations.findMany.mockResolvedValue([
+      { id: 'a1', designationId: 'd1', entityType: 'company' },
+      { id: 'a2', designationId: 'd2', entityType: 'partnership' }
+    ]);
+    tx.adoption_authorisations.updateMany.mockResolvedValue({ count: 2 });
+    tx.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }, { id: 'd2' }]);
+    tx.adopted_proof_requests.findMany.mockResolvedValue([
+      { designationId: 'd1', entityType: 'company', version: 2 },
+      { designationId: 'd2', entityType: 'partnership', version: 1 }
+    ]);
+
+    await build().remove('owner', 'o1', 'd1');
+
+    expect(store.appendAudit.mock.calls.map(([entry]) => [entry.subjectId, entry.detail.withdrawn])).toEqual([
+      ['d1', [{ entityType: 'company', version: 2 }]],
+      ['d2', [{ entityType: 'partnership', version: 1 }]]
+    ]);
+    expect(store.findByIds).toHaveBeenCalledWith(['d1', 'd2']);
+  });
+
+  it('revokes an invitation the service account has not accepted, but not a handover', async () => {
+    tx.user_org_roles.findMany.mockResolvedValue([]);
+    tx.adoption_authorisations.findMany.mockResolvedValue([]);
+    store.pendingInvitationsTo.mockResolvedValue([
+      { id: 'i1', handsOver: false },
+      { id: 'i2', handsOver: true }
+    ]);
+
+    await build().remove('owner', 'o1', 'd1');
+
+    expect(store.revokeInvitation.mock.calls).toEqual([['i1', 'o1', 'owner', 'd1']]);
+    expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('is refused when the invitation was accepted in the meantime', async () => {
+    store.pendingInvitationsTo.mockResolvedValue([{ id: 'i1', handsOver: false }]);
+    store.revokeInvitation.mockResolvedValue(false);
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+  });
+
+  it('is refused when an authorisation was withdrawn in the meantime', async () => {
+    tx.adoption_authorisations.updateMany.mockResolvedValue({ count: 0 });
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+  });
+
+  it('is refused when there is nothing left to remove', async () => {
+    tx.user_org_roles.findMany.mockResolvedValue([]);
+    tx.adoption_authorisations.findMany.mockResolvedValue([]);
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+    expect(store.appendAudit).not.toHaveBeenCalled();
+  });
+
+  it('is refused to anyone but an owner', async () => {
+    store.isOwner.mockResolvedValue(false);
+    await refused(build().remove('member', 'o1', 'd1'), DesignationErrorCode.NOT_AN_OWNER);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unknown', null],
+    ["another organisation's", { ...DESIGNATION, orgId: 'o2' }],
+    ['not approved', { ...DESIGNATION, approvedBy: null }]
+  ])('answers not found for a designation that is %s', async (_name, found) => {
+    store.findById.mockResolvedValue(found);
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.NOT_FOUND);
+  });
+
+  it.each([DesignationStatus.PENDING, DesignationStatus.WITHDRAWN])(
+    'is refused while the designation is %s',
+    async (status) => {
+      store.findById.mockResolvedValue({ ...DESIGNATION, status });
+      await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+    }
+  );
+
+  it('checks again under the lock', async () => {
+    store.findById.mockResolvedValueOnce(DESIGNATION);
+    store.findById.mockResolvedValue({ ...DESIGNATION, status: DesignationStatus.WITHDRAWN });
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+    expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('records nothing and can be tried again when Keycloak fails', async () => {
+    keycloak.removeUserClientRoles.mockRejectedValue(new Error('secret detail'));
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE);
+    expect(store.appendAudit).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('secret detail');
+  });
+
+  it('leaves Keycloak alone for an organisation without a client there', async () => {
+    prisma.organisation.findUnique.mockResolvedValue({ idpId: null, name: 'Royal Registry' });
+    await build().remove('owner', 'o1', 'd1');
+    expect(keycloak.getManagementToken).not.toHaveBeenCalled();
+    expect(keycloak.removeUserClientRoles).not.toHaveBeenCalled();
+    expect(store.appendAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused when the environment has not named the service account', async () => {
+    await refused(build(null).remove('owner', 'o1', 'd1'), DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED);
+  });
+
+  it('still succeeds when NDI cannot be emailed', async () => {
+    notifier.ndiAccessRemoved.mockRejectedValue(new Error('mail is down'));
+    await expect(build().remove('owner', 'o1', 'd1')).resolves.toMatchObject({ id: 'd1' });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  describe('through the members list', () => {
+    it('ends in the same state, for whoever may change roles there', async () => {
+      store.isOwner.mockResolvedValue(false);
+
+      expect(await build().removeMember('admin', 'o1', 'p1')).toBe(true);
+
+      expect(tx.user_org_roles.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['r1', 'r2'] } } });
+      expect(tx.adoption_authorisations.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'WITHDRAWN', withdrawnBy: 'admin' }) })
+      );
+      expect(keycloak.removeUserClientRoles).toHaveBeenCalledTimes(1);
+      expect(store.appendAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ actorId: 'admin', action: 'DESIGNATION_NDI_ACCESS_REMOVED', subjectId: 'd1' })
+      );
+      expect(notifier.ndiAccessRemoved).toHaveBeenCalledWith([DESIGNATION], 'Royal Registry');
+    });
+
+    it.each([
+      ['the member is not the service account', (): unknown => prisma.user.count.mockResolvedValue(0)],
+      [
+        'the organisation has no active designation',
+        (): unknown => prisma.foundational_designations.findMany.mockResolvedValue([])
+      ]
+    ])('leaves the role change alone when %s', async (_name, arrange) => {
+      arrange();
+      expect(await build().removeMember('admin', 'o1', 'p1')).toBe(false);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('leaves the role change alone when the environment has not named the service account', async () => {
+      expect(await build(null).removeMember('admin', 'o1', 'p1')).toBe(false);
+      expect(prisma.user.count).not.toHaveBeenCalled();
+    });
+
+    it('is refused when nobody can be recorded as having done it', async () => {
+      await refused(build().removeMember(undefined, 'o1', 'p1'), DesignationErrorCode.NOT_AN_OWNER);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('is refused when the designation ended in the meantime', async () => {
+      tx.foundational_designations.findMany.mockResolvedValue([]);
+      await refused(build().removeMember('admin', 'o1', 'p1'), DesignationErrorCode.WRONG_STATE);
+      expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('EmailDesignationNotifier.ndiAccessRemoved', () => {
+  it('tells each administrator once that the authority withdrew the permission', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ email: 'dorji@ndi.bt' }, { email: 'pema@ndi.bt' }]);
+    const sendEmail = jest.fn().mockResolvedValue(true);
+    const notifier = new EmailDesignationNotifier(
+      {
+        // eslint-disable-next-line camelcase
+        platform_config: { findFirst: jest.fn().mockResolvedValue({ emailFrom: 'no-reply@ndi.bt' }) },
+        user: { findMany }
+      } as never,
+      { sendEmail } as never,
+      {} as never
+    );
+
+    await notifier.ndiAccessRemoved([DESIGNATION, { ...DESIGNATION, id: 'd2' }] as never, 'Trade & Industry');
+
+    expect(findMany).toHaveBeenCalledWith({ where: { id: { in: ['dorji', 'pema'] } }, select: { email: true } });
+    expect(sendEmail.mock.calls.map(([email]) => email.emailTo)).toEqual(['dorji@ndi.bt', 'pema@ndi.bt']);
+    const [[email]] = sendEmail.mock.calls;
+    expect(email.emailText).toBe(
+      "Trade & Industry has withdrawn the platform's permission to request proofs in its name."
+    );
+    expect(email.emailHtml).toContain('Trade &amp; Industry');
+  });
+});

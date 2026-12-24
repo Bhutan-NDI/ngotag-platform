@@ -4,6 +4,7 @@ import { toRpc } from '../organisation-invitations/organisation-invitations.cont
 import { DesignationDecisionsService } from './designation-decisions.service';
 import { DESIGNATION_COMMANDS } from './designations.commands';
 import { DesignationError, DesignationErrorCode, DesignationFilter } from './designations.types';
+import { NdiAccessService } from './ndi-access.service';
 import { KindEProposal, PlatformDesignations } from './platform-designations';
 
 interface ActorPayload {
@@ -30,6 +31,7 @@ export class DesignationsController {
   constructor(
     private readonly designations: PlatformDesignations,
     private readonly decisions: DesignationDecisionsService,
+    private readonly ndiAccess: NdiAccessService,
     private readonly logger: Logger
   ) {}
 
@@ -102,6 +104,11 @@ export class DesignationsController {
     return this.runForOrganisation(() =>
       this.decisions.decline(payload.userId, payload.orgId, payload.designationId, payload.reason)
     );
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.removeNdiAccess })
+  removeNdiAccess(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
+    return this.runForOrganisation(() => this.ndiAccess.remove(payload.userId, payload.orgId, payload.designationId));
   }
 
   private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {

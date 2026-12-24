@@ -16,7 +16,13 @@ describe('DesignationsController (NATS)', () => {
     read: jest.fn()
   };
   const logger = { error: jest.fn() } as unknown as Logger;
-  const controller = new DesignationsController(platform as unknown as PlatformDesignations, {} as never, logger);
+  const ndiAccess = { remove: jest.fn() };
+  const controller = new DesignationsController(
+    platform as unknown as PlatformDesignations,
+    {} as never,
+    ndiAccess as never,
+    logger
+  );
 
   const rpcError = async (work: Promise<unknown>): Promise<Record<string, unknown>> => {
     const error = await work.then(
@@ -56,6 +62,12 @@ describe('DesignationsController (NATS)', () => {
       error: 'NOT_A_PLATFORM_ADMIN'
     });
     expect(platform.read).not.toHaveBeenCalled();
+  });
+
+  it("passes the owner, organisation and designation on when NDI's access is removed", async () => {
+    ndiAccess.remove.mockResolvedValue({ id: 'd1' });
+    expect(await controller.removeNdiAccess({ userId: 'u1', orgId: 'o1', designationId: 'd1' })).toEqual({ id: 'd1' });
+    expect(ndiAccess.remove).toHaveBeenCalledWith('u1', 'o1', 'd1');
   });
 
   it('answers 500 for anything unexpected, logging only its kind', async () => {

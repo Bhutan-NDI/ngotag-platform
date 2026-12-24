@@ -1,0 +1,262 @@
+/**
+ * Removing NDI's access against a real, migrated PostgreSQL database, with Keycloak and email replaced.
+ * Skipped unless DESIGNATIONS_TEST_DB_URL is set; it truncates tables, so use only a throwaway database.
+ */
+import { Logger } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { PrismaService } from '@credebl/prisma-service';
+import { randomUUID } from 'crypto';
+import { DesignationDecisionsService } from '../designation-decisions.service';
+import { PrismaDesignationStore } from '../designations.repository';
+import { DesignationsService } from '../designations.service';
+import { DesignationErrorCode } from '../designations.types';
+import { NdiAccessService } from '../ndi-access.service';
+
+const url = process.env.DESIGNATIONS_TEST_DB_URL;
+const PRINCIPAL = 'ndi-service@ndi.bt';
+
+(url ? describe : describe.skip)("removing NDI's access — PostgreSQL", () => {
+  let prisma: PrismaClient;
+  let access: NdiAccessService;
+  let register: DesignationsService;
+  const keycloak = { getManagementToken: jest.fn(), getUserClientRoles: jest.fn(), removeUserClientRoles: jest.fn() };
+  const notifier = { ndiAccessGranted: jest.fn(), declined: jest.fn(), ndiAccessRemoved: jest.fn() };
+  const ids = {
+    dorji: randomUUID(),
+    pema: randomUUID(),
+    officer: randomUUID(),
+    principal: randomUUID(),
+    adminRole: randomUUID(),
+    ownerRole: randomUUID(),
+    verifierRole: randomUUID(),
+    memberRole: randomUUID(),
+    adminOrg: randomUUID(),
+    authority: randomUUID(),
+    other: randomUUID()
+  };
+  let designationId: string;
+
+  const TRUNCATE =
+    'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts", "foundational_designation_scopes", "foundational_designations", "org_invitations", "user_org_roles" CASCADE';
+
+  /** An ACTIVE designation of the authority, taken through the states the database's trigger allows. */
+  const activeDesignation = async (entityType: string): Promise<string> => {
+    const now = new Date();
+    const { id } = await prisma.foundational_designations.create({
+      data: {
+        kind: 'NEW_ORGANISATION',
+        createdBy: ids.dorji,
+        lastChangedBy: ids.dorji,
+        legalBasis: 'Act 12, section 3',
+        scope: { create: [{ entityType, credentialType: `${entityType}-registration`, createdBy: ids.dorji }] }
+      }
+    });
+    const steps = [
+      { approvedBy: ids.pema, approvedAt: now },
+      { acceptedBy: ids.officer, acceptedAt: now },
+      { orgId: ids.authority },
+      {
+        status: 'ACTIVE',
+        publishingDid: 'did:ethr:0x1234',
+        didMethodAtActivation: 'ethr',
+        trustRegistryEntryId: 7,
+        activatedAt: now,
+        effectiveFrom: now
+      }
+    ];
+    for (const data of steps) {
+      await prisma.foundational_designations.update({ where: { id }, data });
+    }
+    return id;
+  };
+
+  const adopt = async (designation: string, entityType: string): Promise<void> => {
+    const by = { createdBy: ids.officer, designationId: designation, entityType };
+    const draft = await prisma.proof_request_drafts.create({
+      data: {
+        ...by,
+        createdBy: ids.dorji,
+        requestDefinition: { id: 'request' },
+        purpose: 'To confirm who represents the company.',
+        agreementReference: 'AGR-1',
+        reviewedBy: 'Tech Lead',
+        reviewedAt: new Date('2027-01-04')
+      }
+    });
+    await prisma.adopted_proof_requests.create({
+      data: {
+        ...by,
+        lastChangedBy: ids.officer,
+        version: 1,
+        requestDefinition: { id: 'request' },
+        purpose: 'To confirm who represents the company.',
+        draftId: draft.id,
+        adoptedBy: ids.officer,
+        adoptedAt: new Date()
+      }
+    });
+    await prisma.adoption_authorisations.create({
+      data: {
+        ...by,
+        lastChangedBy: ids.officer,
+        principalUserId: ids.principal,
+        permittedPurpose: 'Entity onboarding',
+        grantedBy: ids.officer,
+        grantedAt: new Date()
+      }
+    });
+  };
+
+  const principalRoles = (orgId: string): Promise<number> =>
+    prisma.user_org_roles.count({ where: { orgId, userId: ids.principal } });
+
+  const actionsOn = async (subjectId: string): Promise<string[]> =>
+    (
+      await prisma.$queryRaw<{ action: string }[]>`
+        SELECT "action" FROM "audit_event" WHERE "subjectId" = ${subjectId} ORDER BY "seq"`
+    ).map((row) => row.action);
+
+  beforeAll(async () => {
+    prisma = new PrismaClient({ datasources: { db: { url } } });
+    await prisma.$executeRawUnsafe(TRUNCATE);
+    await prisma.$executeRawUnsafe('TRUNCATE "org_roles", "organisation", "user" CASCADE');
+    await prisma.user.createMany({
+      data: [
+        { id: ids.dorji, email: 'dorji@ndi.bt', isEmailVerified: true },
+        { id: ids.pema, email: 'pema@ndi.bt', isEmailVerified: true },
+        { id: ids.officer, email: 'officer@agency.bt', isEmailVerified: true },
+        { id: ids.principal, email: PRINCIPAL, isEmailVerified: true, keycloakUserId: 'kc-principal' }
+      ]
+    });
+    await prisma.org_roles.createMany({
+      data: [
+        { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' },
+        { id: ids.ownerRole, name: 'owner', description: 'Owner' },
+        { id: ids.verifierRole, name: 'verifier', description: 'Verifier' },
+        { id: ids.memberRole, name: 'member', description: 'Member' }
+      ]
+    });
+    const by = { createdBy: ids.dorji, lastChangedBy: ids.dorji };
+    await prisma.organisation.createMany({
+      data: [
+        { id: ids.adminOrg, name: 'Platform-admin', ...by },
+        { id: ids.authority, name: 'Royal Registry', idpId: 'idp-1', ...by },
+        { id: ids.other, name: 'Other Registry', ...by }
+      ]
+    });
+    const db = prisma as unknown as PrismaService;
+    const principal = { email: PRINCIPAL };
+    const store = new PrismaDesignationStore(db);
+    const logger = new Logger('test');
+    register = new DesignationsService(store, { isConfirmed: async (): Promise<boolean> => true }, principal);
+    const decisions = new DesignationDecisionsService(register, notifier, principal, logger);
+    access = new NdiAccessService(db, store, decisions, keycloak as never, notifier, principal, logger);
+  });
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    keycloak.getManagementToken.mockResolvedValue('token');
+    keycloak.getUserClientRoles.mockResolvedValue([{ id: 'kc-verifier', name: 'verifier' }]);
+    await prisma.$executeRawUnsafe(TRUNCATE);
+    await prisma.user_org_roles.createMany({
+      data: [
+        { userId: ids.officer, orgRoleId: ids.ownerRole, orgId: ids.authority },
+        { userId: ids.principal, orgRoleId: ids.verifierRole, orgId: ids.authority },
+        { userId: ids.principal, orgRoleId: ids.memberRole, orgId: ids.authority },
+        { userId: ids.principal, orgRoleId: ids.verifierRole, orgId: ids.other }
+      ]
+    });
+    designationId = await activeDesignation('company');
+    await adopt(designationId, 'company');
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  it('ends the membership and the authorisation, and keeps the designation and what was adopted', async () => {
+    const view = await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(view).toMatchObject({ status: 'ACTIVE', ndiAccessGranted: false });
+    expect(await principalRoles(ids.authority)).toBe(0);
+    expect(await principalRoles(ids.other)).toBe(1);
+    expect(await prisma.adoption_authorisations.findMany()).toEqual([
+      expect.objectContaining({ status: 'WITHDRAWN', withdrawnBy: ids.officer, withdrawnAt: expect.any(Date) })
+    ]);
+    expect(await prisma.adopted_proof_requests.findMany()).toEqual([expect.objectContaining({ status: 'ACTIVE' })]);
+    expect(await actionsOn(designationId)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
+    const [{ detail }] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
+      SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${designationId}`;
+    expect(detail).toMatchObject({ withdrawn: [{ entityType: 'company', version: 1 }] });
+  });
+
+  it('ends in the same state through the members list', async () => {
+    expect(await access.removeMember(ids.officer, ids.authority, ids.principal)).toBe(true);
+
+    expect(await principalRoles(ids.authority)).toBe(0);
+    expect(await prisma.adoption_authorisations.findMany()).toEqual([
+      expect.objectContaining({ status: 'WITHDRAWN', withdrawnBy: ids.officer })
+    ]);
+    expect(await prisma.adopted_proof_requests.count({ where: { status: 'ACTIVE' } })).toBe(1);
+    expect(await actionsOn(designationId)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
+  });
+
+  it('leaves other members, and organisations without an active designation, to the ordinary role change', async () => {
+    expect(await access.removeMember(ids.officer, ids.authority, ids.officer)).toBe(false);
+    expect(await access.removeMember(ids.officer, ids.other, ids.principal)).toBe(false);
+    expect(await principalRoles(ids.other)).toBe(1);
+  });
+
+  it('ends the authorisations of the other designation of the organisation too', async () => {
+    const second = await activeDesignation('partnership');
+    await adopt(second, 'partnership');
+
+    await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(await prisma.adoption_authorisations.count({ where: { status: 'ACTIVE' } })).toBe(0);
+    expect(await actionsOn(second)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
+  });
+
+  it('revokes an invitation the service account has not answered', async () => {
+    const invitation = await prisma.org_invitations.create({
+      data: {
+        email: PRINCIPAL,
+        userId: ids.officer,
+        orgId: ids.authority,
+        orgRoles: [ids.verifierRole],
+        status: 'pending',
+        createdBy: ids.officer,
+        lastChangedBy: ids.officer
+      }
+    });
+
+    await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(await prisma.org_invitations.count()).toBe(0);
+    expect(await actionsOn(invitation.id)).toEqual(['ORG_MEMBER_INVITATION_REVOKED']);
+  });
+
+  it('changes nothing when Keycloak fails, and succeeds when tried again', async () => {
+    keycloak.removeUserClientRoles.mockRejectedValueOnce(new Error('down'));
+
+    await expect(access.remove(ids.officer, ids.authority, designationId)).rejects.toMatchObject({
+      code: DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE
+    });
+    expect(await principalRoles(ids.authority)).toBe(2);
+    expect(await prisma.adoption_authorisations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+    expect(await actionsOn(designationId)).toEqual([]);
+
+    await access.remove(ids.officer, ids.authority, designationId);
+    expect(await principalRoles(ids.authority)).toBe(0);
+  });
+
+  it('lets only one of two removals at once through', async () => {
+    const results = await Promise.allSettled([
+      access.remove(ids.officer, ids.authority, designationId),
+      access.remove(ids.officer, ids.authority, designationId)
+    ]);
+
+    expect(results.filter((result) => 'fulfilled' === result.status)).toHaveLength(1);
+    expect(await actionsOn(designationId)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
+  });
+});

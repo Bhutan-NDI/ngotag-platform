@@ -71,4 +71,8 @@ export class DesignationsService {
   decline(userId: string, orgId: string, designationId: string, reason: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.decline, { userId, orgId, designationId, reason });
   }
+
+  removeNdiAccess(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.removeNdiAccess, { userId, orgId, designationId });
+  }
 }

@@ -687,6 +687,7 @@ export class OrganizationController {
     @Body() updateUserDto: UpdateUserRolesDto,
     @Param('orgId') orgId: string,
     @Param('userId') userId: string,
+    @User() reqUser: user,
     @Res() res: Response
   ): Promise<Response> {
     updateUserDto.orgId = orgId;
@@ -699,7 +700,7 @@ export class OrganizationController {
       throw new BadRequestException(ResponseMessages.organisation.error.invalidUserId);
     }
 
-    await this.organizationService.updateUserRoles(updateUserDto, updateUserDto.userId);
+    await this.organizationService.updateUserRoles(updateUserDto, updateUserDto.userId, reqUser.id);
 
     const finalResponse: IResponse = {
       statusCode: HttpStatus.OK,

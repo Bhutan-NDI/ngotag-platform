@@ -15,5 +15,6 @@ export const DESIGNATION_COMMANDS = {
   listForOrganisation: 'designation-list-for-organisation',
   readForOrganisation: 'designation-read-for-organisation',
   accept: 'designation-accept',
-  decline: 'designation-decline'
+  decline: 'designation-decline',
+  removeNdiAccess: 'designation-ndi-access-remove'
 };

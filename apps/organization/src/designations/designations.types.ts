@@ -325,7 +325,9 @@ export enum DesignationErrorCode {
   /** The Platform Admin organisation is never designated: its handover would leave no Platform Admin. */
   PROTECTED_ORGANISATION = 'PROTECTED_ORGANISATION',
   /** The environment has not named the NDI service principal, so its access cannot be granted or checked. */
-  NDI_PRINCIPAL_NOT_CONFIGURED = 'NDI_PRINCIPAL_NOT_CONFIGURED'
+  NDI_PRINCIPAL_NOT_CONFIGURED = 'NDI_PRINCIPAL_NOT_CONFIGURED',
+  /** Keycloak did not confirm a role change, so the change was not recorded and can be tried again. */
+  IDENTITY_PROVIDER_UNAVAILABLE = 'IDENTITY_PROVIDER_UNAVAILABLE'
 }
 
 const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
@@ -347,7 +349,8 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.NOT_THE_OFFICIAL]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT,
   [DesignationErrorCode.PROTECTED_ORGANISATION]: HttpStatus.FORBIDDEN,
-  [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE
+  [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE,
+  [DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
 export class DesignationError extends HttpException {
