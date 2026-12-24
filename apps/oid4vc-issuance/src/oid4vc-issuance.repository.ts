@@ -317,6 +317,28 @@ export class Oid4vcIssuanceRepository {
     }
   }
 
+  async getOidcIssuerForOrg(issuerId: string, orgId: string): Promise<oidc_issuer | null> {
+    try {
+      return await this.prisma.oidc_issuer.findFirst({
+        where: { id: issuerId, orgAgent: { orgId } }
+      });
+    } catch (error) {
+      this.logger.error(`Error in getOidcIssuerForOrg: ${error.message}`);
+      throw error;
+    }
+  }
+
+  async getTemplateForIssuer(templateId: string, issuerId: string): Promise<credential_templates | null> {
+    try {
+      return await this.prisma.credential_templates.findFirst({
+        where: { id: templateId, issuerId }
+      });
+    } catch (error) {
+      this.logger.error(`Error in getTemplateForIssuer: ${error.message}`);
+      throw error;
+    }
+  }
+
   async getTemplateById(templateId: string): Promise<credential_templates | null> {
     try {
       return await this.prisma.credential_templates.findUnique({

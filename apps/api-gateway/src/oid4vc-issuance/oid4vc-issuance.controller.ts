@@ -324,11 +324,13 @@ export class Oid4vcIssuanceController {
       })
     )
     orgId: string,
+    @Param('issuerId')
+    issuerId: string,
     @Param('templateId')
     templateId: string,
     @Res() res: Response
   ): Promise<Response> {
-    const template = await this.oid4vcIssuanceService.findByIdTemplate(orgId, templateId);
+    const template = await this.oid4vcIssuanceService.findByIdTemplate(orgId, templateId, issuerId);
 
     const finalResponse: IResponse = {
       statusCode: HttpStatus.OK,
