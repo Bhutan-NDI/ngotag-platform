@@ -85,7 +85,7 @@ function cleanScope(scope: DesignationScopeItem[]): DesignationScopeItem[] {
   return items;
 }
 
-function cleanText(value: unknown, what: string, max: number): string {
+export function cleanText(value: unknown, what: string, max: number): string {
   const text = 'string' === typeof value ? value.trim() : '';
   if (!text) {
     throw new DesignationError(E.INVALID_REQUEST, `${what} is required.`);

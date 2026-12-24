@@ -8,6 +8,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -62,6 +63,40 @@ export class ProposeDesignationDto {
   @ValidateNested({ each: true })
   @Type(() => DesignationScopeItemDto)
   scope: DesignationScopeItemDto[];
+}
+
+/** FLOW-ORG-03 step 3: a proof request NDI drafted from the artefact agreement and reviewed (EW-FLOW5-SD/D22). */
+export class OfferProofRequestDraftDto {
+  @ApiProperty({ example: 'PRIVATE_LIMITED_COMPANY', description: "An entity type in the designation's scope" })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  entityType: string;
+
+  @ApiProperty({
+    description:
+      "The presentation definition, exactly as the wallet will get it. Each field asked of the citizen has a name and a purpose, and one is the citizen ID number, $.credentialSubject['ID Number']",
+    type: Object
+  })
+  @IsObject()
+  requestDefinition: Record<string, unknown>;
+
+  @ApiProperty({ description: 'The artefact agreement it was drafted from' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  agreementReference: string;
+
+  @ApiProperty({ description: 'Who reviewed it for NDI, as recorded in the agreement' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  reviewedBy: string;
+
+  @ApiProperty({ example: '2027-01-04', description: 'When it was reviewed (YYYY-MM-DD)' })
+  @IsString()
+  @IsNotEmpty()
+  reviewedAt: string;
 }
 
 /** E12 and A3 both need the person's own words. */

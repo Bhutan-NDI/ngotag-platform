@@ -1,6 +1,12 @@
+import { ValidationPipe } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { DesignationReasonDto, ListDesignationsQueryDto, ProposeDesignationDto } from '../dtos/designation.dto';
+import {
+  DesignationReasonDto,
+  ListDesignationsQueryDto,
+  OfferProofRequestDraftDto,
+  ProposeDesignationDto
+} from '../dtos/designation.dto';
 
 async function errorsFor<T extends object>(type: new () => T, body: Record<string, unknown>): Promise<string[]> {
   return (await validate(plainToInstance(type, body))).map((error) => error.property);
@@ -69,5 +75,37 @@ describe('ListDesignationsQueryDto', () => {
     [{ pageSize: 'ten' }, 'pageSize']
   ])('refuses %p', async (query, property) => {
     expect(await errorsFor(ListDesignationsQueryDto, query)).toEqual([property]);
+  });
+});
+
+describe('OfferProofRequestDraftDto', () => {
+  const DRAFT = {
+    entityType: 'PRIVATE_LIMITED_COMPANY',
+    requestDefinition: {
+      id: 'request',
+      // eslint-disable-next-line camelcase
+      input_descriptors: [{ constraints: { fields: [{ path: ['$.a'], name: 'ID number', purpose: 'Register' }] } }]
+    },
+    agreementReference: 'AGR-1',
+    reviewedBy: 'Pema Lhamo',
+    reviewedAt: '2027-01-04'
+  };
+
+  it('keeps every part of the request through the whitelisting pipe', async () => {
+    const pipe = new ValidationPipe({ whitelist: true, transform: true });
+
+    const body = await pipe.transform(structuredClone(DRAFT), { type: 'body', metatype: OfferProofRequestDraftDto });
+
+    expect(body.requestDefinition).toEqual(DRAFT.requestDefinition);
+  });
+
+  it.each([
+    [{ entityType: '' }, 'entityType'],
+    [{ requestDefinition: 'request' }, 'requestDefinition'],
+    [{ agreementReference: undefined }, 'agreementReference'],
+    [{ reviewedBy: 'x'.repeat(501) }, 'reviewedBy'],
+    [{ reviewedAt: undefined }, 'reviewedAt']
+  ])('refuses %p', async (change, property) => {
+    expect(await errorsFor(OfferProofRequestDraftDto, { ...DRAFT, ...change })).toEqual([property]);
   });
 });
