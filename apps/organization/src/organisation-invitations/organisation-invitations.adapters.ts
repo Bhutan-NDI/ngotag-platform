@@ -4,6 +4,8 @@ import { EmailDto } from '@credebl/common/dtos/email.dto';
 import { EmailService } from '@credebl/common/email.service';
 import { AuditDetail, AuditEntry, MAX_DETAIL_BYTES, append, redactLinks } from '@credebl/audit-chain';
 import { getNdiRootAccountId, isNdiRootAccount, NdiRootAccountNotSetError } from '@credebl/common/root-account';
+import { escapeHtml, organisationInvitationEmail } from '../../templates/organisation-invitation-email.template';
+import { inviteeEmailFragment } from '@credebl/common/invitation-links';
 import {
   IdentityConfirmationCheck,
   InvitationAudit,
@@ -137,9 +139,6 @@ export class ChainedInvitationAudit implements InvitationAudit {
   }
 }
 
-const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
-
 /**
  * Invitation emails. The link names the invitation and carries no token (S3): only the invited
  * address, signed in and verified, can open or accept it.
@@ -155,24 +154,26 @@ export class EmailInvitationNotifier implements InvitationNotifier {
   async invitationSent(invitation: OrganisationInvitation): Promise<boolean> {
     const platform = process.env.PLATFORM_NAME ?? 'Bhutan NDI';
     const inviter = invitation.issuedByRoot ? ROOT_INVITER_NAME : await this.nameOf(invitation.createdBy);
-    // TODO(Studio): the SCR-INV-04 route; agree the path with the screens task.
-    const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}`;
-    const what =
+    // SCR-INV-04. The address is after the #, so Studio can fill it in at sign-in while it stays out of every request.
+    const link = `${process.env.FRONT_END_URL}/organisation-invitations/${encodeURIComponent(invitation.id)}${inviteeEmailFragment(
+      invitation.email
+    )}`;
+    const [highlight, tail] =
       InvitationKind.PLATFORM_ADMIN === invitation.kind
-        ? `become a platform administrator on ${platform}`
-        : `bring ${invitation.orgName} onto ${platform}`;
-    const expires = invitation.expiresAt ? invitation.expiresAt.toUTCString() : '';
+        ? ['platform administrator', ` on ${platform}`]
+        : [invitation.orgName ?? 'your organisation', ` onto ${platform}`];
+    const lead = InvitationKind.PLATFORM_ADMIN === invitation.kind ? 'become a ' : 'bring ';
+    const what = `${lead}${highlight}${tail}`;
 
-    return this.send(
-      invitation.email,
-      `You're invited to ${what}`,
-      [
-        `${inviter ?? 'An NDI platform administrator'} has invited you to ${what}.`,
-        'Sign in with this email address to see the invitation and accept or decline it. Before you accept, you will be asked to confirm your identity with your NDI wallet.',
-        expires ? `The invitation expires on ${expires}.` : ''
-      ],
-      { label: 'Open the invitation', href: link }
-    );
+    const { html, text } = organisationInvitationEmail({
+      platform,
+      heading: { lead: `You're invited to ${lead}`, highlight, tail },
+      summary: `${inviter ?? 'An NDI platform administrator'} has invited you to ${what}.`,
+      link,
+      expires: invitation.expiresAt ? invitation.expiresAt.toUTCString() : '',
+      logoUrl: process.env.BRAND_LOGO
+    });
+    return this.deliver(invitation.email, `You're invited to ${what}`, text, html);
   }
 
   async inviterTold(
@@ -225,6 +226,17 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     lines: string[],
     button?: { label: string; href: string }
   ): Promise<boolean> {
+    const paragraphs = lines.filter(Boolean);
+    const text = [...paragraphs, button ? `${button.label}: ${button.href}` : ''].filter(Boolean).join('\n\n');
+    const html = [
+      ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
+      // clicktracking=off, as the colleague template sets: a tracked link would keep the invitee's address.
+      button ? `<p><a clicktracking=off href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
+    ].join('');
+    return this.deliver(to, subject, text, html);
+  }
+
+  private async deliver(to: string, subject: string, text: string, html: string): Promise<boolean> {
     const config = await this.prisma.platform_config.findFirst({ select: { emailFrom: true } });
     if (!config?.emailFrom) {
       this.logger.error('Invitation email not sent: platform_config.emailFrom is not set');
@@ -234,12 +246,8 @@ export class EmailInvitationNotifier implements InvitationNotifier {
     email.emailFrom = config.emailFrom;
     email.emailTo = to;
     email.emailSubject = subject;
-    const paragraphs = lines.filter(Boolean);
-    email.emailText = [...paragraphs, button ? `${button.label}: ${button.href}` : ''].filter(Boolean).join('\n\n');
-    email.emailHtml = [
-      ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
-      button ? `<p><a href="${escapeHtml(button.href)}">${escapeHtml(button.label)}</a></p>` : ''
-    ].join('');
+    email.emailText = text;
+    email.emailHtml = html;
     return this.emailService.sendEmail(email);
   }
 

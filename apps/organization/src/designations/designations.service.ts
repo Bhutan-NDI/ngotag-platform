@@ -9,6 +9,7 @@ import {
 } from '../organisation-invitations/organisation-invitations.types';
 import {
   AcceptedDesignation,
+  ActivationFailure,
   ActivationInput,
   DEFAULT_PAGE_SIZE,
   DESIGNATION_STORE,
@@ -22,9 +23,11 @@ import {
   DesignationStatus,
   DesignationStore,
   DesignationWithdrawReason,
+  Incumbent,
   MAX_CREDENTIAL_TYPES,
   MAX_INFO_TEXT,
   MAX_LEGAL_BASIS,
+  MAX_OFFICIAL_NAME,
   MAX_PAGE_SIZE,
   MAX_REASON,
   MAX_SCOPE_ITEMS,
@@ -102,6 +105,8 @@ function officialEmailOf(raw: unknown): string {
   return email;
 }
 
+const given = (value: unknown): boolean => null !== value && undefined !== value && '' !== value;
+
 const cut = (text: string | null): string | null =>
   text ? Array.from(text).slice(0, AUDIT_REASON_CHARS).join('') : text;
 
@@ -131,17 +136,18 @@ export class DesignationsService {
     if (DesignationKind.NEW_ORGANISATION === input.kind && orgId) {
       throw new DesignationError(E.INVALID_REQUEST, 'A new organisation is linked when it is registered.');
     }
-    const named = null !== input.officialEmail && undefined !== input.officialEmail && '' !== input.officialEmail;
+    const named = given(input.officialEmail) && given(input.officialName);
     if (DesignationKind.EXISTING_ORGANISATION === input.kind && !named) {
       throw new DesignationError(
         E.OFFICIAL_REQUIRED,
-        'A designation of an existing organisation names the official of the authority, who will be its owner.'
+        'A designation of an existing organisation names its future owner, the official of the authority, by name and email.'
       );
     }
-    if (DesignationKind.NEW_ORGANISATION === input.kind && named) {
+    if (DesignationKind.NEW_ORGANISATION === input.kind && (given(input.officialEmail) || given(input.officialName))) {
       throw new DesignationError(E.INVALID_REQUEST, 'The official of a new organisation is named on its invitation.');
     }
     const officialEmail = named ? officialEmailOf(input.officialEmail) : null;
+    const officialName = named ? cleanText(input.officialName, 'The name of the official', MAX_OFFICIAL_NAME) : null;
     return this.run(join, async (store) => {
       await this.requirePlatformAdmin(store, input.proposedBy);
       await this.requireAnchored(input.proposedBy);
@@ -155,9 +161,10 @@ export class DesignationsService {
         legalBasis,
         scope,
         orgId,
-        officialEmail
+        officialEmail,
+        officialName
       });
-      // The official's email stays off the audit chain, which can never be erased, as Flow 1 keeps an invitee's.
+      // The official's name and email stay off the audit chain, which is never erased, as an invitee's do in Flow 1.
       await store.appendAudit({
         actorType: 'USER',
         actorId: input.proposedBy,
@@ -363,10 +370,12 @@ export class DesignationsService {
       if (found.acceptedBy && granted) {
         throw new DesignationError(E.WRONG_STATE, 'This designation has already been accepted.');
       }
+      if (!found.acceptedBy && !(await store.recordAcceptance(id, acceptedBy, new Date()))) {
+        throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
+      }
+      // The grant's audit record comes first, so accepts and approvals take the two audit locks in the same order and can't deadlock.
+      const invitationId = granted ? null : await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
       if (!found.acceptedBy) {
-        if (!(await store.recordAcceptance(id, acceptedBy, new Date()))) {
-          throw new DesignationError(E.WRONG_STATE, 'This designation has changed; reload it.');
-        }
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -376,9 +385,7 @@ export class DesignationsService {
           detail: { orgId: found.orgId }
         });
       }
-      let invitationId: string | null = null;
-      if (!granted) {
-        invitationId = await store.grantNdiAccess(found.orgId, principalEmail, acceptedBy);
+      if (invitationId) {
         await store.appendAudit({
           actorType: 'USER',
           actorId: acceptedBy,
@@ -632,6 +639,31 @@ export class DesignationsService {
       });
       return this.reload(store, id);
     });
+  }
+
+  /** E5, read-only: the authority that already holds an entity type in scope, if any. */
+  async findIncumbent(designation: Designation): Promise<Incumbent | null> {
+    return this.incumbent(this.store, designation);
+  }
+
+  /** An activation attempt its checks refused (E1–E5), for the audit chain. */
+  async recordActivationRefusal(
+    id: string,
+    requestedBy: string,
+    failed: ActivationFailure[],
+    join: Joined = {}
+  ): Promise<void> {
+    const detail = JSON.parse(JSON.stringify({ failed })) as AuditDetail;
+    await this.run(join, (store) =>
+      store.appendAudit({
+        actorType: 'USER',
+        actorId: requestedBy,
+        action: 'DESIGNATION_ACTIVATION_REFUSED',
+        subjectType: SUBJECT,
+        subjectId: id,
+        detail
+      })
+    );
   }
 
   /** Kind N, FLOW-ORG-02 step 2: accepting the Kind O invitation is the authority's acceptance (D4), before any organisation exists. */

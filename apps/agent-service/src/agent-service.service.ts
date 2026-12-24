@@ -881,6 +881,15 @@ export class AgentServiceService {
    */
   async createDid(createDidPayload: IDidCreate, orgId: string, user: IUserRequestInterface): Promise<object> {
     try {
+      // Before the agent is called, so a refused request creates no DID in the wallet or on the ledger.
+      if (
+        createDidPayload.isPrimaryDid &&
+        DidMethod.ETHEREUM !== createDidPayload.method &&
+        (await this.agentServiceRepository.hasActiveDesignation(orgId))
+      ) {
+        throw new BadRequestException(ResponseMessages.organisation.error.designatedPrimaryDidMethod);
+      }
+
       const agentDetails = await this.agentServiceRepository.getOrgAgentDetails(orgId);
 
       // Look up the ledger for the requested network once and reuse it for both the network

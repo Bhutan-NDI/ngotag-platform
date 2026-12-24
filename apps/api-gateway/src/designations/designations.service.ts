@@ -13,10 +13,10 @@ export class DesignationsService {
   ) {}
 
   propose(userId: string, proposal: ProposeDesignationDto): Promise<unknown> {
-    const { orgId, officialEmail, legalBasis, scope } = proposal;
+    const { orgId, officialEmail, officialName, legalBasis, scope } = proposal;
     return this.nats.sendNatsMessage(this.proxy, CMD.propose, {
       userId,
-      proposal: { orgId, officialEmail, legalBasis, scope }
+      proposal: { orgId, officialEmail, officialName, legalBasis, scope }
     });
   }
 

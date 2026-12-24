@@ -27,12 +27,14 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
 const SCOPE = [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }];
 // Keycloak's role ids are UUIDs, as user_org_roles.idpRoleId is.
-const KC = { owner: randomUUID(), admin: randomUUID(), member: randomUUID() };
+const KC = { owner: randomUUID(), admin: randomUUID(), member: randomUUID(), verifier: randomUUID() };
 const CLIENT_ROLES = [
   { id: KC.owner, name: 'owner' },
   { id: KC.admin, name: 'admin' },
-  { id: KC.member, name: 'member' }
+  { id: KC.member, name: 'member' },
+  { id: KC.verifier, name: 'verifier' }
 ];
+const PRINCIPAL_EMAIL = 'ndi-service@ndi.bt';
 
 /**
  * Keycloak's client role mappings, per Keycloak user. A user in `failing` refuses every write. A user in `stalled`
@@ -119,10 +121,13 @@ class FakeKeycloak {
     staffAdmin: randomUUID(),
     staffMember: randomUUID(),
     outsider: randomUUID(),
+    principal: randomUUID(),
     adminRole: randomUUID(),
     ownerRole: randomUUID(),
     orgAdminRole: randomUUID(),
     memberRole: randomUUID(),
+    verifierRole: randomUUID(),
+    issuerRole: randomUUID(),
     adminOrg: randomUUID(),
     authority: randomUUID(),
     other: randomUUID()
@@ -152,7 +157,8 @@ class FakeKeycloak {
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE,
       orgId,
-      officialEmail: 'official@agency.bt'
+      officialEmail: 'official@agency.bt',
+      officialName: 'Karma Wangmo'
     });
     const { handoverInvitationId } = await designations.approve(id, ids.pema);
     return { id, invitation: await prisma.org_invitations.findUniqueOrThrow({ where: { id: handoverInvitationId } }) };
@@ -239,7 +245,16 @@ class FakeKeycloak {
           keycloakUserId: kc(id),
           clientId: 'client-1',
           clientSecret: 'secret'
-        }))
+        })),
+        // NDI's service principal, its address in another case than the environment's.
+        {
+          id: ids.principal,
+          email: 'NDI-Service@ndi.bt',
+          isEmailVerified: true,
+          keycloakUserId: kc(ids.principal),
+          clientId: 'client-1',
+          clientSecret: 'secret'
+        }
       ]
     });
     await prisma.user_identity_anchor.createMany({
@@ -255,7 +270,9 @@ class FakeKeycloak {
         { id: ids.adminRole, name: 'platform_admin', description: 'Platform Admin' },
         { id: ids.ownerRole, name: 'owner', description: 'Owner' },
         { id: ids.orgAdminRole, name: 'admin', description: 'Admin' },
-        { id: ids.memberRole, name: 'member', description: 'Member' }
+        { id: ids.memberRole, name: 'member', description: 'Member' },
+        { id: ids.verifierRole, name: 'verifier', description: 'Verifier' },
+        { id: ids.issuerRole, name: 'issuer', description: 'Issuer' }
       ]
     });
     await prisma.organisation.createMany({
@@ -274,7 +291,7 @@ class FakeKeycloak {
     });
     const db = prisma as unknown as PrismaService;
     designations = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
-      email: 'ndi-service@ndi.bt'
+      email: PRINCIPAL_EMAIL
     });
   });
 
@@ -311,7 +328,8 @@ class FakeKeycloak {
       designations,
       keycloak as never,
       notifier,
-      logger as never
+      logger as never,
+      { email: PRINCIPAL_EMAIL }
     );
     jest.clearAllMocks();
   });
@@ -395,6 +413,81 @@ class FakeKeycloak {
       });
       expect(idpRoles.find((row) => ids.official === row.userId)?.idpRoleId).toBe(KC.owner);
       expect(idpRoles.find((row) => ids.staffAdmin === row.userId)?.idpRoleId).toBe(KC.member);
+    });
+
+    describe('NDI’s service principal (Q7, P8)', () => {
+      /** The principal's roles in the organisation, in the database and in Keycloak. */
+      const principalHolds = async (roles: string[], clientRoles: string[]): Promise<void> => {
+        await prisma.user_org_roles.createMany({
+          data: roles.map((orgRoleId) => ({
+            userId: ids.principal,
+            orgRoleId,
+            orgId: ids.authority,
+            ...(ids.verifierRole === orgRoleId ? { idpRoleId: KC.verifier } : {})
+          }))
+        });
+        keycloak.mappings.set(kc(ids.principal), new Set(clientRoles));
+      };
+
+      it('keeps its VERIFIER, in the database and in Keycloak, while everyone else steps down', async () => {
+        await principalHolds([ids.verifierRole], [KC.verifier]);
+        const { invitation } = await handedOver();
+
+        const steppedDown = await answers.accept(invitation, official, 'idp-1');
+
+        expect(await rolesIn(ids.authority)).toEqual({
+          [ids.official]: ['owner'],
+          [ids.principal]: ['verifier'],
+          [ids.staffOwner]: ['member'],
+          [ids.staffAdmin]: ['member'],
+          [ids.staffMember]: ['member']
+        });
+        expect(keycloak.holds(kc(ids.principal))).toEqual([KC.verifier]);
+        expect(keycloak.holds(kc(ids.staffAdmin))).toEqual([KC.member]);
+        expect(steppedDown.map((account) => account.userId)).not.toContain(ids.principal);
+        const row = await prisma.user_org_roles.findFirstOrThrow({
+          where: { orgId: ids.authority, userId: ids.principal }
+        });
+        expect(row.idpRoleId).toBe(KC.verifier);
+      });
+
+      it('keeps only its VERIFIER, and MEMBER if it has it, when it also holds ADMIN or ISSUER', async () => {
+        await principalHolds(
+          [ids.verifierRole, ids.memberRole, ids.orgAdminRole, ids.issuerRole],
+          [KC.verifier, KC.member, KC.admin]
+        );
+        const { id, invitation } = await handedOver();
+
+        const steppedDown = await answers.accept(invitation, official, 'idp-1');
+
+        expect((await rolesIn(ids.authority))[ids.principal]).toEqual(['member', 'verifier']);
+        expect(keycloak.holds(kc(ids.principal))).toEqual([KC.member, KC.verifier].sort());
+        expect(steppedDown).toContainEqual({ userId: ids.principal, roles: ['admin', 'issuer', 'member', 'verifier'] });
+        expect((await auditOf(id))[2].detail).toMatchObject({ steppedDownCount: 3 });
+      });
+
+      it('steps down like everyone else when it holds no VERIFIER in the organisation', async () => {
+        await principalHolds([ids.orgAdminRole], [KC.admin]);
+        const { invitation } = await handedOver();
+
+        await answers.accept(invitation, official, 'idp-1');
+
+        expect((await rolesIn(ids.authority))[ids.principal]).toEqual(['member']);
+        expect(keycloak.holds(kc(ids.principal))).toEqual([KC.member]);
+      });
+
+      it('steps down another account holding VERIFIER: only the principal keeps it', async () => {
+        await prisma.user_org_roles.create({
+          data: { userId: ids.staffMember, orgRoleId: ids.verifierRole, orgId: ids.authority }
+        });
+        keycloak.mappings.set(kc(ids.staffMember), new Set([KC.member, KC.verifier]));
+        const { invitation } = await handedOver();
+
+        await answers.accept(invitation, official, 'idp-1');
+
+        expect((await rolesIn(ids.authority))[ids.staffMember]).toEqual(['member']);
+        expect(keycloak.holds(kc(ids.staffMember))).toEqual([KC.member]);
+      });
     });
 
     it('retries a Keycloak write that fails, finishes the rest, and records what is still outstanding (E16)', async () => {
@@ -508,7 +601,8 @@ class FakeKeycloak {
           legalBasis: 'Act',
           scope: SCOPE,
           orgId: ids.authority,
-          officialEmail: 'official@agency.bt'
+          officialEmail: 'official@agency.bt',
+          officialName: 'Karma Wangmo'
         });
 
         const results = await Promise.allSettled([
@@ -647,7 +741,8 @@ class FakeKeycloak {
           legalBasis: 'Act',
           scope: SCOPE,
           orgId: ids.authority,
-          officialEmail: 'official@agency.bt'
+          officialEmail: 'official@agency.bt',
+          officialName: 'Karma Wangmo'
         });
 
         const results = await Promise.allSettled([

@@ -174,6 +174,7 @@ class FakeStore implements DesignationStore {
       withdrawReason: null,
       reason: null,
       officialEmail: designation.officialEmail ?? null,
+      officialName: designation.officialName ?? null,
       handoverInvitationId: null,
       infoRequestedBy: null,
       infoRequestedAt: null,
@@ -316,6 +317,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       kind: DesignationKind.EXISTING_ORGANISATION,
       proposedBy: dorji,
       officialEmail,
+      officialName: 'Karma Wangmo',
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }],
       orgId
@@ -380,6 +382,18 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         PRINCIPAL
       );
       expect((await register.activate(id, ACTIVATION, dorji)).status).toBe(DesignationStatus.ACTIVE);
+    });
+
+    it('writes the invitation before its own audit records, the order an approval takes the audit locks in', async () => {
+      const id = await approved();
+      const grant = jest.spyOn(store, 'grantNdiAccess');
+      const audit = jest.spyOn(store, 'appendAudit');
+      await decisions.accept(officer, authority, id);
+      expect(audit.mock.calls.map(([entry]) => entry.action)).toEqual([
+        'DESIGNATION_ACCEPTED',
+        'DESIGNATION_NDI_ACCESS_GRANTED'
+      ]);
+      expect(grant.mock.invocationCallOrder[0]).toBeLessThan(audit.mock.invocationCallOrder[0]);
     });
 
     it('records neither when the grant cannot be written', async () => {
@@ -515,6 +529,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         kind: DesignationKind.EXISTING_ORGANISATION,
         proposedBy: dorji,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         legalBasis: 'Act',
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
@@ -541,6 +556,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         kind: DesignationKind.EXISTING_ORGANISATION,
         proposedBy: dorji,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         legalBasis: 'Act',
         scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
         orgId: authority
@@ -656,6 +672,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
             kind: DesignationKind.EXISTING_ORGANISATION,
             proposedBy: dorji,
             officialEmail: 'official@agency.bt',
+            officialName: 'Karma Wangmo',
             legalBasis: 'Act',
             scope: [{ entityType: 'SOCIETY', credentialType: 'SocietyRegistration' }],
             orgId: authority

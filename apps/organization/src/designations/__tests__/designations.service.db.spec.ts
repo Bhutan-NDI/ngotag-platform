@@ -10,6 +10,7 @@ import { ResponseMessages } from '@credebl/common/response-messages';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomBytes, randomUUID } from 'crypto';
 import { OrganizationRepository } from '../../../repositories/organization.repository';
+import { AgentServiceRepository } from '../../../../agent-service/src/repositories/agent-service.repository';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
@@ -101,7 +102,9 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         legalBasis: 'Companies Act of Bhutan 2016, section 4',
         scope: SCOPE,
         orgId: ids.authority,
-        ...(DesignationKind.NEW_ORGANISATION === extra?.kind ? {} : { officialEmail: 'Official@Agency.bt ' }),
+        ...(DesignationKind.NEW_ORGANISATION === extra?.kind
+          ? {}
+          : { officialEmail: 'Official@Agency.bt ', officialName: ' Karma Wangmo ' }),
         ...(extra ?? {})
       },
       join
@@ -110,6 +113,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   const kindEProposal = (): Parameters<PlatformDesignations['propose']>[1] => ({
     orgId: ids.authority,
     officialEmail: 'official@agency.bt',
+    officialName: 'Karma Wangmo',
     legalBasis: 'Companies Act of Bhutan 2016, section 4',
     scope: SCOPE
   });
@@ -150,7 +154,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         { id: ids.member, email: 'member@agency.bt', isEmailVerified: true },
         { id: ids.bare, email: 'bare@ndi.bt', isEmailVerified: true },
         { id: ids.newOwner, email: 'new-owner@agency.bt', isEmailVerified: true },
-        { id: ids.principal, email: 'NDI-Service@ndi.bt', isEmailVerified: true }
+        { id: ids.principal, email: PRINCIPAL, isEmailVerified: true }
       ]
     });
     await prisma.user_identity_anchor.createMany({
@@ -264,13 +268,14 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   });
 
   describe('Kind E: the official (D24)', () => {
-    it('stores the official lower-cased and trimmed, and keeps the email off the audit chain', async () => {
+    it('stores the official, the email lower-cased and both trimmed, and keeps them off the audit chain', async () => {
       const created = await propose();
-      expect(created.officialEmail).toBe('official@agency.bt');
+      expect(created).toMatchObject({ officialEmail: 'official@agency.bt', officialName: 'Karma Wangmo' });
+      expect(await service.get(created.id)).toMatchObject({ officialName: 'Karma Wangmo' });
       const [entry] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
         SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${created.id} AND "action" = 'DESIGNATION_PROPOSED'`;
       expect(entry.detail).toMatchObject({ kind: 'EXISTING_ORGANISATION', officialNamed: true });
-      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt/i);
+      expect(JSON.stringify(entry.detail)).not.toMatch(/official@agency\.bt|karma|wangmo/i);
     });
 
     it('refuses a Kind E proposal with no official, or with an email that is not one', async () => {
@@ -281,6 +286,18 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         await refused(propose({ officialEmail }), DesignationErrorCode.INVALID_REQUEST);
       }
       expect(await prisma.foundational_designations.count()).toBe(0);
+    });
+
+    it('refuses a Kind E proposal without the name of the official, or with one blank or too long', async () => {
+      for (const officialName of [undefined, null, '']) {
+        await refused(propose({ officialName }), DesignationErrorCode.OFFICIAL_REQUIRED);
+      }
+      for (const officialName of ['   ', 'x'.repeat(501), 42]) {
+        await refused(propose({ officialName }), DesignationErrorCode.INVALID_REQUEST);
+      }
+      expect(await prisma.foundational_designations.count()).toBe(0);
+      expect((await propose({ officialName: 'ཀརྨ་དབང་མོ' })).officialName).toBe('ཀརྨ་དབང་མོ');
+      expect((await propose({ officialName: 'x'.repeat(500) })).officialName).toHaveLength(500);
     });
 
     it('refuses the Platform Admin organisation, whose handover would leave no Platform Admin', async () => {
@@ -311,6 +328,10 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     it('refuses an official on a Kind N proposal, whose official is named on its invitation', async () => {
       await refused(
         propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialEmail: 'official@agency.bt' }),
+        DesignationErrorCode.INVALID_REQUEST
+      );
+      await refused(
+        propose({ kind: DesignationKind.NEW_ORGANISATION, orgId: null, officialName: 'Karma Wangmo' }),
         DesignationErrorCode.INVALID_REQUEST
       );
     });
@@ -415,6 +436,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     const proposal = {
       orgId: '',
       officialEmail: ' Official@Agency.bt',
+      officialName: 'Karma Wangmo',
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE
     };
@@ -427,10 +449,15 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         kind: 'EXISTING_ORGANISATION',
         orgId: ids.authority,
         officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo',
         createdBy: ids.dorji
       });
       await refused(
         platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialEmail: '' }),
+        DesignationErrorCode.OFFICIAL_REQUIRED
+      );
+      await refused(
+        platform.propose(ids.dorji, { ...proposal, orgId: ids.authority, officialName: '' }),
         DesignationErrorCode.OFFICIAL_REQUIRED
       );
       await refused(
@@ -510,7 +537,10 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       const kindE = await platform.propose(ids.dorji, { ...proposal, orgId: ids.authority });
       await kindN();
 
-      expect((await platform.read(ids.pema, kindE.id)).officialEmail).toBe('official@agency.bt');
+      expect(await platform.read(ids.pema, kindE.id)).toMatchObject({
+        officialEmail: 'official@agency.bt',
+        officialName: 'Karma Wangmo'
+      });
       expect((await platform.list(ids.pema, {})).total).toBe(2);
       expect(await platform.list(ids.pema, { kind: DesignationKind.EXISTING_ORGANISATION })).toMatchObject({
         total: 1,
@@ -793,6 +823,38 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
         'DESIGNATION_ACCEPTED',
         'DESIGNATION_NDI_ACCESS_GRANTED'
       ]);
+    });
+
+    it.each([
+      [
+        'for VERIFIER and another role',
+        (): Record<string, unknown> => ({ orgRoles: [ids.verifierRole, ids.memberRole] })
+      ],
+      ['to the address in another case', (): Record<string, unknown> => ({ email: PRINCIPAL.toUpperCase() })]
+    ])('still issues it when a pending invitation is %s, which step 4 cannot accept', async (_what, extra) => {
+      await prisma.org_invitations.create({
+        data: {
+          email: PRINCIPAL,
+          userId: ids.officer,
+          orgId: ids.authority,
+          orgRoles: [ids.verifierRole],
+          status: 'pending',
+          createdBy: ids.officer,
+          lastChangedBy: ids.officer,
+          ...extra()
+        }
+      });
+      const { id } = await propose();
+      await service.approve(id, ids.pema);
+
+      const { invitationId } = await acceptAsOfficial(id, ids.officer);
+
+      expect(invitationId).not.toBeNull();
+      expect(await prisma.org_invitations.findUniqueOrThrow({ where: { id: invitationId } })).toMatchObject({
+        email: PRINCIPAL,
+        orgRoles: [ids.verifierRole],
+        status: 'pending'
+      });
     });
 
     it("issues NDI's principal a VERIFIER invitation from the owner, in the same change (A2, S5)", async () => {
@@ -1186,18 +1248,29 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     const join = (orgId: string, orgRoleId: string): Promise<unknown> =>
       prisma.user_org_roles.create({ data: { userId: ids.principal, orgId, orgRoleId } });
 
+    const lookalike = randomUUID();
+
     afterEach(async () => {
-      await prisma.user_org_roles.deleteMany({ where: { userId: ids.principal } });
+      await prisma.user_org_roles.deleteMany({ where: { userId: { in: [ids.principal, lookalike] } } });
+      await prisma.user.deleteMany({ where: { id: lookalike } });
     });
 
-    it('counts a pending VERIFIER invitation, or a VERIFIER membership, whatever the case of the address', async () => {
+    it('counts a pending invitation for VERIFIER alone, or a VERIFIER membership, at the configured address', async () => {
       expect(await granted()).toBe(false);
-      await invite({ email: PRINCIPAL.toUpperCase() });
+      await invite();
       expect(await granted()).toBe(true);
       await prisma.org_invitations.deleteMany();
-      // The seeded account's address is in mixed case.
       await join(ids.authority, ids.verifierRole);
       expect(await granted()).toBe(true);
+    });
+
+    it('does not count a membership held by the same address in another case', async () => {
+      await prisma.user.create({ data: { id: lookalike, email: PRINCIPAL.toUpperCase(), isEmailVerified: true } });
+      await prisma.user_org_roles.create({
+        data: { userId: lookalike, orgId: ids.authority, orgRoleId: ids.verifierRole }
+      });
+
+      expect(await granted()).toBe(false);
     });
 
     it.each([
@@ -1205,7 +1278,12 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       ['that was deleted', (): Record<string, unknown> => ({ deletedAt: new Date() })],
       ['for another role', (): Record<string, unknown> => ({ orgRoles: [ids.memberRole] })],
       ['already answered', (): Record<string, unknown> => ({ status: 'accepted' })],
-      ['to another address', (): Record<string, unknown> => ({ email: 'someone@ndi.bt' })]
+      ['to another address', (): Record<string, unknown> => ({ email: 'someone@ndi.bt' })],
+      ['to the address in another case', (): Record<string, unknown> => ({ email: PRINCIPAL.toUpperCase() })],
+      [
+        'for VERIFIER and another role',
+        (): Record<string, unknown> => ({ orgRoles: [ids.verifierRole, ids.memberRole] })
+      ]
     ])('does not count an invitation %s', async (_what, extra) => {
       await invite(extra());
       expect(await granted()).toBe(false);
@@ -1271,7 +1349,8 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
               legalBasis: 'Act',
               scope: SCOPE,
               orgId: ids.authority,
-              officialEmail: 'official@agency.bt'
+              officialEmail: 'official@agency.bt',
+              officialName: 'Karma Wangmo'
             },
             { tx: tx as never }
           ));
@@ -1429,6 +1508,41 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
       expect(await organisations().countDesignationsNamingOrg(orgId)).toBe(0);
       await expect(organisations().deleteOrg(orgId)).resolves.toMatchObject({ deleteOrg: { id: orgId } });
       expect(await prisma.organisation.count({ where: { id: orgId } })).toBe(0);
+    });
+  });
+
+  describe('whether an organisation has an active designation', () => {
+    const organisations = (): OrganizationRepository =>
+      new OrganizationRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never, {} as never);
+    const agents = (): AgentServiceRepository =>
+      new AgentServiceRepository(prisma as unknown as PrismaService, { error: jest.fn() } as never);
+
+    it('is false while the designation is pending or withdrawn, and true once it is active', async () => {
+      const { id } = await propose();
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+      expect(await agents().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Superseded'
+      });
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(false);
+
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      expect(await organisations().hasActiveDesignation(ids.authority)).toBe(true);
+      expect(await agents().hasActiveDesignation(ids.authority)).toBe(true);
+      expect(await agents().hasActiveDesignation(randomUUID())).toBe(false);
+    });
+
+    it('is false for an organisation another authority’s active designation does not name', async () => {
+      await service.activate(await accepted(), ACTIVATION, ids.dorji);
+      const other = randomUUID();
+      await prisma.organisation.create({
+        data: { id: other, name: `Agency ${other.slice(0, 8)}`, createdBy: ids.officer, lastChangedBy: ids.officer }
+      });
+
+      expect(await organisations().hasActiveDesignation(other)).toBe(false);
     });
   });
 });

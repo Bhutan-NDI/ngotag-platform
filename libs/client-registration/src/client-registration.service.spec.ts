@@ -16,6 +16,9 @@
  * to fake directly.
  */
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import axios from 'axios';
+import { createServer } from 'http';
+import { AddressInfo } from 'net';
 import { ClientRegistrationService } from './client-registration.service';
 
 const REALM = 'test-realm';
@@ -283,5 +286,26 @@ describe('ClientRegistrationService — the handover’s Keycloak calls pass the
       URL,
       expect.objectContaining({ data: [{ id: 'r2', name: 'admin' }], timeout: 5_000 })
     ]);
+  });
+});
+
+describe('ClientRegistrationService — deleteClient', () => {
+  it('succeeds once the client is deleted, although a real HTTP response cannot be turned into JSON', async () => {
+    const server = createServer((_request, response) => response.writeHead(204).end());
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/clients/idp-1`;
+    const service = new ClientRegistrationService(
+      { httpDelete: (target: string, config: object) => axios.delete(target, config) } as never,
+      { GetClientIdpURL: async () => url } as never
+    );
+
+    try {
+      const response = await service.deleteClient('idp-1', TOKEN);
+      expect(response.status).toBe(204);
+      expect(() => JSON.stringify(response)).toThrow(/circular/);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

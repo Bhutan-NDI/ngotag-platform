@@ -20,6 +20,7 @@ import {
 export interface KindEProposal {
   orgId: string;
   officialEmail: string;
+  officialName: string;
   legalBasis: string;
   scope: DesignationScopeItem[];
 }
@@ -48,6 +49,7 @@ export class PlatformDesignations {
       proposedBy: userId,
       orgId: proposal?.orgId,
       officialEmail: proposal?.officialEmail,
+      officialName: proposal?.officialName,
       legalBasis: proposal?.legalBasis,
       scope: proposal?.scope
     });

@@ -9,6 +9,7 @@ async function errorsFor<T extends object>(type: new () => T, body: Record<strin
 const PROPOSAL = {
   orgId: '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b',
   officialEmail: 'registrar@moice.gov.bt',
+  officialName: 'Karma Wangmo',
   legalBasis: 'Companies Act of Bhutan 2016, section 4',
   scope: [{ entityType: 'PRIVATE_LIMITED_COMPANY', credentialType: 'CompanyRegistration' }]
 };
@@ -23,6 +24,10 @@ describe('ProposeDesignationDto', () => {
     [{ orgId: undefined }, 'orgId'],
     [{ officialEmail: 'registrar' }, 'officialEmail'],
     [{ officialEmail: undefined }, 'officialEmail'],
+    [{ officialName: undefined }, 'officialName'],
+    [{ officialName: '' }, 'officialName'],
+    [{ officialName: 42 }, 'officialName'],
+    [{ officialName: 'x'.repeat(501) }, 'officialName'],
     [{ legalBasis: '' }, 'legalBasis'],
     [{ legalBasis: 'x'.repeat(2001) }, 'legalBasis'],
     [{ scope: [] }, 'scope'],

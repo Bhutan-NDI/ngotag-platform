@@ -67,6 +67,7 @@ function buildService(did: string): {
       }
       return Promise.reject(new Error(`no ledger seeded for namespace ${namespace}`));
     }),
+    hasActiveDesignation: jest.fn().mockResolvedValue(false),
     getLedger: jest.fn().mockResolvedValue(NOT_APPLICABLE_LEDGER),
     setOrgsPrimaryDid: jest.fn().mockResolvedValue(undefined)
   };
@@ -280,5 +281,41 @@ describe('OrganizationService.setPrimaryDid — id/did/orgId validation and atom
     expect(organizationRepository.setOrgsPrimaryDid).toHaveBeenCalledWith(
       expect.objectContaining({ previousDidId: undefined })
     );
+  });
+});
+
+describe('OrganizationService.setPrimaryDid — an organisation with an active designation', () => {
+  const ethr = 'did:ethr:sepolia:0xabc';
+
+  it.each(['did:polygon:testnet:0xabc', 'did:key:z6Mk', 'did:indy:bcovrin:testnet:abc'])(
+    'refuses %s as the primary DID and changes nothing',
+    async (did) => {
+      const { service, organizationRepository } = buildService(did);
+      organizationRepository.hasActiveDesignation.mockResolvedValue(true);
+
+      const error = await service.setPrimaryDid(ORG_ID, did, ORG_DID_ID).catch((e) => e);
+
+      expect(error.getError()).toMatchObject({ statusCode: 400, message: expect.stringContaining('did:ethr') });
+      expect(organizationRepository.hasActiveDesignation).toHaveBeenCalledWith(ORG_ID);
+      expect(organizationRepository.setOrgsPrimaryDid).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still lets it switch to a did:ethr DID, without reading the register', async () => {
+    const { service, organizationRepository } = buildService(ethr);
+    organizationRepository.hasActiveDesignation.mockResolvedValue(true);
+
+    await service.setPrimaryDid(ORG_ID, ethr, ORG_DID_ID);
+
+    expect(organizationRepository.setOrgsPrimaryDid).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an organisation with no active designation free to use any method', async () => {
+    const did = 'did:polygon:testnet:0xabc';
+    const { service, organizationRepository } = buildService(did);
+
+    await service.setPrimaryDid(ORG_ID, did, ORG_DID_ID);
+
+    expect(organizationRepository.setOrgsPrimaryDid).toHaveBeenCalledTimes(1);
   });
 });
