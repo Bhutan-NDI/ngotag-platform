@@ -138,22 +138,58 @@ class ProofPayload {
   expiresInSeconds?: number | null;
 }
 
+/** A filter's `const`: the one value the field must hold. Presentation Exchange v1 allows a string or a number only. */
+function IsFilterConst(): PropertyDecorator {
+  return ValidateBy({
+    name: 'isFilterConst',
+    validator: {
+      validate: (value: unknown): boolean =>
+        'string' === typeof value || ('number' === typeof value && Number.isFinite(value)),
+      defaultMessage: (): string => 'const must be a string or a number'
+    }
+  });
+}
+
 export class Filter {
   @ApiProperty()
   @IsString({ message: 'type must be a string' })
   @IsNotEmpty({ message: 'type is required' })
   type: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString({ message: 'pattern must be a string' })
-  @IsNotEmpty({ message: 'pattern is required' })
-  pattern: string;
+  @IsNotEmpty({ message: 'pattern must not be empty' })
+  pattern?: string;
+
+  @ApiPropertyOptional({
+    description: 'The one value the field must hold.',
+    oneOf: [{ type: 'string' }, { type: 'number' }]
+  })
+  @IsOptional()
+  @IsFilterConst()
+  const?: string | number;
 }
+
+// Presentation Exchange v1 field properties only: the agent validates a definition whose descriptors carry a schema as
+// v1, and refuses a field `name` or `optional` there, so neither is kept here.
 export class Fields {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString({ message: 'id must be a string' })
+  @IsNotEmpty({ message: 'id must not be empty' })
+  id?: string;
+
   @ApiProperty()
   @IsArray()
   @IsNotEmpty({ message: 'path is required' })
   path: string[];
+
+  @ApiPropertyOptional({ description: 'Why the field is asked for.' })
+  @IsOptional()
+  @IsString({ message: 'purpose must be a string' })
+  @IsNotEmpty({ message: 'purpose must not be empty' })
+  purpose?: string;
 
   @ApiProperty()
   @IsOptional()
@@ -163,6 +199,9 @@ export class Fields {
   filter: Filter;
 }
 
+// `limit_disclosure` is not kept: with `required`, the NDI app finds no credential to share, since neither of the
+// signature suites NDI issues with supports selective disclosure, and a caller that sends it works today only because
+// it is dropped here.
 export class Constraints {
   @ApiProperty({ type: () => [Fields] })
   @IsOptional()
