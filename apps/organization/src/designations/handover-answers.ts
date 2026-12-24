@@ -15,6 +15,8 @@ import { DesignationsService } from './designations.service';
 import {
   DesignationStatus,
   DesignationWithdrawReason,
+  HANDOVER_NOTIFIER,
+  HandoverNotifier,
   NDI_SERVICE_PRINCIPAL,
   NdiServicePrincipal
 } from './designations.types';
@@ -98,6 +100,7 @@ export class HandoverAnswers {
     private readonly prisma: PrismaService,
     private readonly designations: DesignationsService,
     private readonly clientRegistration: ClientRegistrationService,
+    @Inject(HANDOVER_NOTIFIER) private readonly notifier: HandoverNotifier,
     private readonly logger: Logger,
     @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal
   ) {}
@@ -223,28 +226,45 @@ export class HandoverAnswers {
     return steppedDown;
   }
 
-  /** E14: the official declines; each designation it hands over ends, and the organisation is unchanged. */
+  /**
+   * E14: the official declines; each designation it hands over ends, and the organisation is unchanged. NDI is emailed
+   * once that is committed, without the official waiting for it, and the decline stands without the email.
+   */
   async decline(invitation: MemberInvitation, userId: string): Promise<void> {
-    await this.prisma.$transaction(
+    const ids = await this.prisma.$transaction(
       async (tx) => {
-        const ids = await this.openDesignations(tx, invitation.id);
+        const declined = await this.openDesignations(tx, invitation.id);
         await this.answer(tx, invitation, Invitation.REJECTED, userId);
         // The invitation's record first: see AUDIT_LOCK_ORDER.
         await append(
           tx as unknown as AuditTransaction,
-          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: ids })
+          memberInvitationAuditEntry('REJECTED', invitation, userId, { designationIds: declined })
         );
         const join = { tx: tx as unknown as AuditTransaction };
-        for (const id of ids) {
+        for (const id of declined) {
           await this.designations.withdraw(
             id,
             { withdrawReason: DesignationWithdrawReason.HANDOVER_DECLINED, withdrawnBy: userId },
             join
           );
         }
+        return declined;
       },
       { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
     );
+    // Not awaited: a mail server that does not answer must not hold up the official's answer.
+    void this.emailDeclined(invitation.id, ids, userId);
+  }
+
+  /** E14's emails to NDI. A failure is logged, never thrown. */
+  private async emailDeclined(invitationId: string, ids: string[], userId: string): Promise<void> {
+    try {
+      for (const designation of (await this.designations.describe(ids)).values()) {
+        await this.notifier.handoverDeclined(designation, userId);
+      }
+    } catch (error) {
+      this.logger.warn(`Handover of invitation ${invitationId} declined, but NDI was not emailed: ${errorName(error)}`);
+    }
   }
 
   /**

@@ -7,11 +7,19 @@ import { inviteeEmailFragment } from '@credebl/common/invitation-links';
 import { Designation, HandoverNotifier } from './designations.types';
 
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+/** Ends a person's own words with a full stop unless they already end a sentence. */
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /**
- * FLOW-ORG-02 A1a, UX-EW-02 FLOW-ORG-02/A1a: the email to the official. It is sent by the service, so it names NDI and
- * the two administrators who approved it. The links are the member invitation's: an official with an account signs in
- * to their invitations; one without sets up an account first (FLOW-ONB-02 S12). Nothing here logs the email address.
+ * The Kind E emails (UX-EW-02 §3.5). Nothing here logs an email address.
+ *
+ * A1a: the email to the official. It is sent by the service, so it names NDI and the two administrators who approved
+ * it. The links are the member invitation's: an official with an account signs in to their invitations; one without
+ * sets up an account first (FLOW-ONB-02 S12).
+ *
+ * E12 and E14 carry SCR-DSG-02's messages to the Platform Admins it concerns, who would otherwise learn of them only by
+ * opening the designation: the proposer when the second Platform Admin refuses, and the proposer and the approver when
+ * the official declines ownership.
  */
 @Injectable()
 export class EmailHandoverNotifier implements HandoverNotifier {
@@ -78,6 +86,89 @@ export class EmailHandoverNotifier implements HandoverNotifier {
       this.logger.warn(`Handover email for designation ${designation.id} could not be sent: ${errorName(error)}`);
       return false;
     }
+  }
+
+  async refused(designation: Designation): Promise<boolean> {
+    if (!designation.withdrawnBy || !designation.reason) {
+      return false;
+    }
+    try {
+      const [from, organisation, approver, proposer] = await Promise.all([
+        this.emailFrom(),
+        this.organisationName(designation.orgId),
+        this.nameOf(designation.withdrawnBy),
+        this.prisma.user.findUnique({ where: { id: designation.createdBy }, select: { email: true } })
+      ]);
+      if (!from || !proposer?.email) {
+        return false;
+      }
+      return await this.send(from, proposer.email, `Your proposal for ${organisation} was declined`, [
+        sentence(`${approver ?? 'The second NDI administrator'} declined this: ${designation.reason}`),
+        `The proposal to designate ${organisation} as a foundational issuer has ended, and nothing reached ${organisation}. You can propose it again, changed.`
+      ]);
+    } catch (error) {
+      this.logger.warn(`Refusal email for designation ${designation.id} could not be sent: ${errorName(error)}`);
+      return false;
+    }
+  }
+
+  async handoverDeclined(designation: Designation, declinedBy: string): Promise<boolean> {
+    try {
+      const admins = [...new Set([designation.createdBy, designation.approvedBy])].filter((id): id is string =>
+        Boolean(id)
+      );
+      const [from, organisation, official, recipients] = await Promise.all([
+        this.emailFrom(),
+        this.organisationName(designation.orgId),
+        this.nameOf(declinedBy),
+        this.prisma.user.findMany({ where: { id: { in: admins } }, select: { email: true } })
+      ]);
+      const addresses = recipients.map((user) => user.email).filter((email): email is string => Boolean(email));
+      if (!from || !addresses.length) {
+        return false;
+      }
+      const subject = `${official ?? 'The official'} declined to take ownership of ${organisation}`;
+      const sent = await Promise.all(
+        addresses.map((to) =>
+          this.send(from, to, subject, [
+            `${subject}.`,
+            'The designation is withdrawn and nothing changed in the organisation. You can propose it again.'
+          ])
+        )
+      );
+      return sent.every(Boolean);
+    } catch (error) {
+      this.logger.warn(
+        `Handover-declined email for designation ${designation.id} could not be sent: ${errorName(error)}`
+      );
+      return false;
+    }
+  }
+
+  private async send(from: string, to: string, subject: string, paragraphs: string[]): Promise<boolean> {
+    const email = new EmailDto();
+    email.emailFrom = from;
+    email.emailTo = to;
+    email.emailSubject = subject;
+    email.emailText = paragraphs.join('\n\n');
+    email.emailHtml = paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('');
+    return this.emailService.sendEmail(email);
+  }
+
+  private async emailFrom(): Promise<string | null> {
+    const config = await this.prisma.platform_config.findFirst({ select: { emailFrom: true } });
+    if (!config?.emailFrom) {
+      this.logger.error('Designation email not sent: platform_config.emailFrom is not set');
+      return null;
+    }
+    return config.emailFrom;
+  }
+
+  private async organisationName(orgId: string | null): Promise<string> {
+    const organisation = orgId
+      ? await this.prisma.organisation.findUnique({ where: { id: orgId }, select: { name: true } })
+      : null;
+    return organisation?.name ?? 'the organisation';
   }
 
   private async nameOf(userId: string | null): Promise<string | null> {
