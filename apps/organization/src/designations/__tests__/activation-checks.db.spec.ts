@@ -425,7 +425,7 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
         status: 'PASSED',
         observed: { keycloak: 'READ', officialIsOwner: { database: true, keycloak: true } }
       });
-      expect(keycloak.getManagementToken).toHaveBeenCalledWith('officer-client-id', 'officer-client-secret');
+      expect(keycloak.getManagementToken).toHaveBeenCalledWith('officer-client-id', 'officer-client-secret', 5_000);
       expect(keycloak.getClientRoleUsers.mock.calls.map(([idpId, , role]) => [idpId, role]).sort()).toEqual([
         ['idp-authority', 'admin'],
         ['idp-authority', 'issuer'],
@@ -473,6 +473,18 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
         code: 'E16',
         observed: { keycloak: 'UNREADABLE' }
       });
+    });
+
+    it('refuses as unreadable, not as a missing owner, when the role list is not a list', async () => {
+      const id = await accepted(ids.authority);
+      await withClient();
+      signIn = { owner: [{ id: 'kc-officer' }] };
+      keycloak.getAllClientRoles.mockResolvedValueOnce('<html>Down for maintenance</html>' as never);
+
+      const p8 = resultOf(await evaluate(id), 'P8');
+
+      expect(p8).toMatchObject({ status: 'FAILED', code: 'E16', observed: { keycloak: 'UNREADABLE' } });
+      expect(p8?.message).not.toContain('is not the owner');
     });
   });
 

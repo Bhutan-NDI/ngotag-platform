@@ -267,7 +267,8 @@ export class ClientRegistrationService {
     }
   }
 
-  async getManagementToken(clientId: string, clientSecret: string) {
+  /** `timeoutMs` bounds the token request; without it the request waits as long as Keycloak does. */
+  async getManagementToken(clientId: string, clientSecret: string, timeoutMs?: number) {
     try {
       if (!clientId && !clientSecret) {
         this.logger.error(`getManagementToken ::: Client ID and client secret are missing`);
@@ -278,7 +279,7 @@ export class ClientRegistrationService {
       const decryptClientSecret = await this.commonService.decryptPassword(clientSecret);
 
       const payload = new ClientCredentialTokenPayloadDto(decryptClientId, decryptClientSecret);
-      const mgmtTokenResponse = await this.getToken(payload);
+      const mgmtTokenResponse = await this.getToken(payload, timeoutMs);
       return mgmtTokenResponse.access_token;
     } catch (error) {
       this.logger.error(`Error in getManagementToken: ${JSON.stringify(error)}`);
@@ -467,8 +468,9 @@ export class ClientRegistrationService {
   }
 
   /**
-   * The users the client role is mapped to directly, every page. A failure is thrown, and so is a role held by more
-   * than CLIENT_ROLE_USERS_LIMIT users, rather than answering with part of the list.
+   * The users the client role is mapped to directly, every page. A failure is thrown, and so is a page that is not a
+   * list (a proxy or maintenance page, say) and a role held by more than CLIENT_ROLE_USERS_LIMIT users, rather than
+   * answering with part of the list or with nobody.
    */
   async getClientRoleUsers(
     idpId: string,
@@ -485,7 +487,10 @@ export class ClientRegistrationService {
         `${url}/users?first=${first}&max=${CLIENT_ROLE_USERS_PAGE}&briefRepresentation=true`,
         config
       );
-      const found: IClientRoleUser[] = Array.isArray(page) ? page : [];
+      if (!Array.isArray(page)) {
+        throw new Error('Keycloak did not answer with a list of the users of this client role.');
+      }
+      const found: IClientRoleUser[] = page;
       users.push(...found);
       if (found.length < CLIENT_ROLE_USERS_PAGE) {
         return users;
@@ -703,7 +708,7 @@ export class ClientRegistrationService {
     return grantResponse.data.id;
   }
 
-  async getToken(payload: ClientCredentialTokenPayloadDto) {
+  async getToken(payload: ClientCredentialTokenPayloadDto, timeoutMs?: number) {
     if ('client_credentials' !== payload.grant_type || !payload.client_id || !payload.client_secret) {
       throw new Error('Invalid inputs while getting token.');
     }
@@ -712,7 +717,8 @@ export class ClientRegistrationService {
     const config = {
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded'
-      }
+      },
+      ...(timeoutMs ? { timeout: timeoutMs } : {})
     };
     const tokenResponse = await this.commonService.httpPost(
       await this.keycloakUrlService.GetSATURL(process.env.KEYCLOAK_REALM),

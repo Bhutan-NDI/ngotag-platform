@@ -344,6 +344,34 @@ describe('ClientRegistrationService — P8 reads who holds each client role', ()
     await expect(service.getClientRoleUsers('idp-1', TOKEN, 'ghost')).rejects.toThrow(/404/);
   });
 
+  it('getClientRoleUsers refuses a page that is not a list rather than read it as nobody', async () => {
+    const maintenance = '<html><body>Down for maintenance</body></html>';
+    const first = build([maintenance]);
+    const later = build([users(0, 100), { error: 'unknown' }]);
+
+    await expect(first.service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(
+      /did not answer with a list/
+    );
+    await expect(later.service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(
+      /did not answer with a list/
+    );
+  });
+
+  it('getManagementToken sends the timeout with the token request, and none when not given', async () => {
+    // Keycloak's own field name.
+    const httpPost: jest.Mock = jest.fn(async () => ({ ['access_token']: 'management-token' }));
+    const service = new ClientRegistrationService(
+      { httpPost, decryptPassword: jest.fn(async (value: string) => `plain-${value}`) } as never,
+      { GetSATURL: jest.fn(async () => 'https://keycloak.example.com/token') } as never
+    );
+
+    await expect(service.getManagementToken('id', 'secret', 5_000)).resolves.toBe('management-token');
+    await service.getManagementToken('id', 'secret');
+
+    expect(httpPost.mock.calls[0][2]).toMatchObject({ timeout: 5_000 });
+    expect(httpPost.mock.calls[1][2]).not.toHaveProperty('timeout');
+  });
+
   it('getAllClientRoles sends the timeout when given, and none when not', async () => {
     const { service, httpGet } = build([[{ id: 'r1', name: 'owner' }], []]);
 

@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
 import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
+import { IClientRoles } from '@credebl/client-registration/interfaces/client.interface';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { RoleHolder, RoleHoldings } from './activation-checks';
 
-/** Each Keycloak call P8 makes; a stall counts as unreadable. */
+/** Each Keycloak call P8 makes, the token request included; a stall counts as unreadable. */
 const ROLE_READ_TIMEOUT_MS = 5_000;
 
 /**
@@ -44,7 +45,8 @@ export class OrganisationRoleHoldings implements RoleHoldings {
   /**
    * Every role of the organisation's client but MEMBER, and who holds it, so an account that holds a role only in
    * Keycloak is found too. Keycloak users are matched to platform accounts by `keycloakUserId`. The token is the one
-   * the handover uses, from the official's stored client credentials.
+   * the handover uses, from the official's stored client credentials. An answer that is not a list is thrown, so P8
+   * reports Keycloak as unreadable rather than reading it as nobody holding the role.
    */
   async inIdentityProvider(orgId: string, officialId: string): Promise<RoleHolder[] | null> {
     const organisation = await this.prisma.organisation.findUnique({ where: { id: orgId }, select: { idpId: true } });
@@ -56,10 +58,17 @@ export class OrganisationRoleHoldings implements RoleHoldings {
       where: { id: officialId },
       select: { clientId: true, clientSecret: true }
     });
-    const token = await this.clientRegistration.getManagementToken(official?.clientId, official?.clientSecret);
-    const roles = await this.clientRegistration.getAllClientRoles(idpId, token, ROLE_READ_TIMEOUT_MS);
+    const token = await this.clientRegistration.getManagementToken(
+      official?.clientId,
+      official?.clientSecret,
+      ROLE_READ_TIMEOUT_MS
+    );
+    const roles: unknown = await this.clientRegistration.getAllClientRoles(idpId, token, ROLE_READ_TIMEOUT_MS);
+    if (!Array.isArray(roles)) {
+      throw new Error('Keycloak did not answer with a list of the client roles.');
+    }
     const held = await Promise.all(
-      (Array.isArray(roles) ? roles : [])
+      (roles as IClientRoles[])
         .filter((role) => OrgRoles.MEMBER !== role.name)
         .map(async (role) => ({
           role: role.name,
