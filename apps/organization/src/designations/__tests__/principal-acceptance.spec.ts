@@ -54,6 +54,9 @@ function build(
       if (next) {
         throw next;
       }
+    },
+    sendProofRequest: async () => {
+      throw new Error('not used here');
     }
   };
   const service = new PrincipalAcceptance(settings, grants, gateway);
