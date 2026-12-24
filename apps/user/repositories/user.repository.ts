@@ -444,6 +444,16 @@ export class UserRepository {
     if (0 < namedOnDesignations) {
       throw new ConflictException(USER_NAMED_ON_DESIGNATION);
     }
+    const namedOnAdoptions = await Promise.all([
+      this.prisma.proof_request_drafts.count({ where: { OR: [{ createdBy: userId }] } }),
+      this.prisma.adopted_proof_requests.count({ where: { OR: [{ adoptedBy: userId }, { withdrawnBy: userId }] } }),
+      this.prisma.adoption_authorisations.count({
+        where: { OR: [{ grantedBy: userId }, { principalUserId: userId }, { withdrawnBy: userId }] }
+      })
+    ]);
+    if (namedOnAdoptions.some((count) => 0 < count)) {
+      throw new ConflictException(USER_NAMED_ON_DESIGNATION);
+    }
     try {
       const results = await this.prisma.$transaction([
         this.prisma.token.deleteMany({ where: { userId } }),
