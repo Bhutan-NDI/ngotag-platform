@@ -67,9 +67,9 @@ const anyString = (value: unknown, at: string, found: string[]): void => {
   }
 };
 
+// Presentation Exchange v1 allows a string or a number only, and the agent refuses anything else.
 const filterConst = (value: unknown, at: string, found: string[]): void => {
-  const sendable =
-    'string' === typeof value || 'boolean' === typeof value || ('number' === typeof value && Number.isFinite(value));
+  const sendable = 'string' === typeof value || ('number' === typeof value && Number.isFinite(value));
   if (!sendable) {
     found.push(at);
   }

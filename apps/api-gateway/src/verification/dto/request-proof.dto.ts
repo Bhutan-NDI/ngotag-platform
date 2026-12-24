@@ -139,16 +139,14 @@ class ProofPayload {
   expiresInSeconds?: number | null;
 }
 
-/** A JSON Schema `const`: the one value the field must hold. */
+/** A filter's `const`: the one value the field must hold. Presentation Exchange v1 allows a string or a number only. */
 function IsFilterConst(): PropertyDecorator {
   return ValidateBy({
     name: 'isFilterConst',
     validator: {
       validate: (value: unknown): boolean =>
-        'string' === typeof value ||
-        'boolean' === typeof value ||
-        ('number' === typeof value && Number.isFinite(value)),
-      defaultMessage: (): string => 'const must be a string, a number or a boolean'
+        'string' === typeof value || ('number' === typeof value && Number.isFinite(value)),
+      defaultMessage: (): string => 'const must be a string or a number'
     }
   });
 }
@@ -167,11 +165,11 @@ export class Filter {
 
   @ApiPropertyOptional({
     description: 'The one value the field must hold.',
-    oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }]
+    oneOf: [{ type: 'string' }, { type: 'number' }]
   })
   @IsOptional()
   @IsFilterConst()
-  const?: string | number | boolean;
+  const?: string | number;
 }
 
 // Presentation Exchange v1 field properties only: the agent validates a definition whose descriptors carry a schema as

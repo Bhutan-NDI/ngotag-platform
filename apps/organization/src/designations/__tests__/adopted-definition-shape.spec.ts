@@ -102,8 +102,7 @@ const SENDABLE: [string, Json][] = [
       descriptor(
         fields(
           { path: ['$.credentialSubject.status'], filter: { type: 'string', const: 'active' } },
-          { path: ['$.credentialSubject.level'], filter: { type: 'number', const: 2 } },
-          { path: ['$.credentialSubject.citizen'], filter: { type: 'boolean', const: true } }
+          { path: ['$.credentialSubject.level'], filter: { type: 'number', const: 2 } }
         )
       )
     ])
@@ -158,6 +157,11 @@ const UNSENDABLE: [string, unknown, string[]][] = [
     'a filter without a type',
     definition([descriptor(fields({ path: ['$.x'], filter: { const: 'a' } }))]),
     ['input_descriptors[0].constraints.fields[0].filter.type']
+  ],
+  [
+    'a boolean const (refused by the agent under Presentation Exchange v1)',
+    definition([descriptor(fields({ path: ['$.x'], filter: { type: 'boolean', const: true } }))]),
+    ['input_descriptors[0].constraints.fields[0].filter.const']
   ],
   [
     'a const that is an object',
