@@ -51,6 +51,7 @@ import { PaginationDto } from '@credebl/common/dtos/pagination.dto';
 import { UserAccessGuard } from '../authz/guards/user-access-guard';
 import { TrimStringParamPipe } from '@credebl/common/cast.helper';
 import { OrganisationInvitationsService } from '../organisation-invitations/organisation-invitations.service';
+import { DesignationsEnabledGuard, isDesignationsEnabled } from '../authz/guards/designations-enabled.guard';
 
 @UseFilters(CustomExceptionFilter)
 @Controller('users')
@@ -144,7 +145,8 @@ export class UserController {
     summary: 'Fetch login user details',
     description:
       'Retrieves the profile details of the currently logged-in user, with isRootAccount, isPlatformAdmin ' +
-      '(also true for the root account) and isIdentityConfirmed, so screens can be chosen. These only ' +
+      '(also true for the root account) and, while designations are enabled, isIdentityConfirmed, so screens ' +
+      'can be chosen. These only ' +
       'choose screens; every rule is still enforced by the API.'
   })
   @UseGuards(AuthGuard('jwt'), UserAccessGuard)
@@ -155,7 +157,8 @@ export class UserController {
     const finalResponse: IResponse = {
       statusCode: HttpStatus.OK,
       message: ResponseMessages.user.success.fetchProfile,
-      data: userData
+      // Studio offers identity confirmation only when this is false, so it is left out while the routes are off.
+      data: isDesignationsEnabled() ? userData : { ...userData, isIdentityConfirmed: undefined }
     };
 
     return res.status(HttpStatus.OK).json(finalResponse);
@@ -281,7 +284,7 @@ export class UserController {
    */
   @Get('/organisation-invitations')
   @ApiOperation({ summary: 'List invitations sent to the verified email of the signed-in user' })
-  @UseGuards(AuthGuard('jwt'))
+  @UseGuards(DesignationsEnabledGuard, AuthGuard('jwt'))
   @ApiBearerAuth()
   async listOrganisationInvitations(@User() reqUser: user, @Res() res: Response): Promise<Response> {
     const data = await this.organisationInvitations.listForInvitee(reqUser.id);
