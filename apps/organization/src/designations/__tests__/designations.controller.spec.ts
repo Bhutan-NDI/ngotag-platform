@@ -16,7 +16,7 @@ describe('DesignationsController (NATS)', () => {
     read: jest.fn()
   };
   const logger = { error: jest.fn() } as unknown as Logger;
-  const ndiAccess = { remove: jest.fn() };
+  const ndiAccess = { remove: jest.fn(), restore: jest.fn() };
   const controller = new DesignationsController(
     platform as unknown as PlatformDesignations,
     {} as never,
@@ -69,6 +69,21 @@ describe('DesignationsController (NATS)', () => {
     ndiAccess.remove.mockResolvedValue({ id: 'd1' });
     expect(await controller.removeNdiAccess({ userId: 'u1', orgId: 'o1', designationId: 'd1' })).toEqual({ id: 'd1' });
     expect(ndiAccess.remove).toHaveBeenCalledWith('u1', 'o1', 'd1');
+  });
+
+  it("passes the same on when NDI's access is restored, and its code back when NDI has not accepted", async () => {
+    ndiAccess.restore.mockResolvedValue({ id: 'd1' });
+    const request = { userId: 'u1', orgId: 'o1', designationId: 'd1' };
+    expect(await controller.restoreNdiAccess(request)).toEqual({ id: 'd1' });
+    expect(ndiAccess.restore).toHaveBeenCalledWith('u1', 'o1', 'd1');
+
+    ndiAccess.restore.mockRejectedValue(
+      new DesignationError(DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED, 'Not accepted yet.')
+    );
+    expect(await rpcError(controller.restoreNdiAccess(request))).toMatchObject({
+      statusCode: 503,
+      error: 'NDI_ACCESS_NOT_ACCEPTED'
+    });
   });
 
   it('answers 500 for anything unexpected, logging only its kind', async () => {

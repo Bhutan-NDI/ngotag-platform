@@ -63,7 +63,7 @@ export interface AuthorityDesignationView extends Pick<Designation, AuthorityFie
   organisationName: string | null;
   proposedByName: string | null;
   approvedByName: string | null;
-  /** NDI's service account holds, or has been offered, VERIFIER in the organisation. */
+  /** NDI's service account holds, or before activation has been offered, VERIFIER in the organisation. */
   ndiAccessGranted: boolean;
   /**
    * Only an OWNER decides, and for Kind E only the official it names, once they own the organisation (A2); anyone else
@@ -150,6 +150,15 @@ export class DesignationDecisionsService {
     return found;
   }
 
+  private async ndiAccess(item: Designation): Promise<boolean> {
+    if (DesignationStatus.WITHDRAWN === item.status) {
+      return false;
+    }
+    return DesignationStatus.ACTIVE === item.status
+      ? this.designations.ndiAccessInForce(item)
+      : this.designations.ndiAccessGranted(item);
+  }
+
   private async views(userId: string, items: Designation[]): Promise<AuthorityDesignationView[]> {
     if (!items.length) {
       return [];
@@ -167,8 +176,7 @@ export class DesignationDecisionsService {
         organisationName: (item.orgId && orgName.get(item.orgId)) || null,
         proposedByName: names.get(item.createdBy) ?? null,
         approvedByName: item.approvedBy ? (names.get(item.approvedBy) ?? null) : null,
-        ndiAccessGranted:
-          DesignationStatus.WITHDRAWN === item.status ? false : await this.designations.ndiAccessGranted(item),
+        ndiAccessGranted: await this.ndiAccess(item),
         viewerIsOwner: await this.designations.canDecide(userId, item),
         viewerIdentityConfirmed: confirmed
       }))

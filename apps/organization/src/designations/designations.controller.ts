@@ -118,6 +118,11 @@ export class DesignationsController {
     return this.runForOrganisation(() => this.ndiAccess.remove(payload.userId, payload.orgId, payload.designationId));
   }
 
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.restoreNdiAccess })
+  restoreNdiAccess(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
+    return this.runForOrganisation(() => this.ndiAccess.restore(payload.userId, payload.orgId, payload.designationId));
+  }
+
   private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();

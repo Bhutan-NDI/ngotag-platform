@@ -62,6 +62,16 @@ import { PlatformDesignations } from './designations/platform-designations';
 import { EmailHandoverNotifier } from './designations/handover-notifier';
 import { HandoverAnswers } from './designations/handover-answers';
 import { NdiAccessService } from './designations/ndi-access.service';
+import { PRINCIPAL_ACCEPTANCE } from './designations/activation-orchestrator';
+import { PRINCIPAL_GRANTS, PrincipalAcceptance, PrismaPrincipalGrants } from './designations/principal-acceptance';
+import {
+  HttpPrincipalGateway,
+  PRINCIPAL_GATEWAY,
+  PRINCIPAL_SETTINGS,
+  PrincipalGateway,
+  PrincipalSettings,
+  principalSettings
+} from './designations/principal-gateway';
 
 @Module({
   imports: [
@@ -122,6 +132,20 @@ import { NdiAccessService } from './designations/ndi-access.service';
     DesignationDecisionsService,
     NdiAccessService,
     AdoptionDraftsService,
+    // NDI's service account, which accepts through the gateway what an authority's owner grants it
+    { provide: PRINCIPAL_SETTINGS, useFactory: (): PrincipalSettings | null => principalSettings() },
+    {
+      provide: PRINCIPAL_GATEWAY,
+      useFactory: (settings: PrincipalSettings | null): PrincipalGateway | null =>
+        settings ? new HttpPrincipalGateway(settings) : null,
+      inject: [PRINCIPAL_SETTINGS]
+    },
+    {
+      provide: PRINCIPAL_GRANTS,
+      useFactory: (prisma: PrismaService): PrismaPrincipalGrants => new PrismaPrincipalGrants(prisma),
+      inject: [PrismaService]
+    },
+    { provide: PRINCIPAL_ACCEPTANCE, useClass: PrincipalAcceptance },
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),

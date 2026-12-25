@@ -84,4 +84,8 @@ export class DesignationsService {
   removeNdiAccess(userId: string, orgId: string, designationId: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.removeNdiAccess, { userId, orgId, designationId });
   }
+
+  restoreNdiAccess(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.restoreNdiAccess, { userId, orgId, designationId });
+  }
 }

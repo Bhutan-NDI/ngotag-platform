@@ -267,4 +267,22 @@ export class DesignationsController {
     const data = await this.designations.removeNdiAccess(reqUser.id, orgId, designationId);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: "NDI's access removed", data });
   }
+
+  @Post(':designationId/restore-ndi-access')
+  @ApiOperation({
+    summary: "Let NDI's service account back into the organisation",
+    description:
+      'OWNER, in their own session and with a confirmed identity, while the designation is ACTIVE. NDI can send the adopted proof requests again; nothing is adopted again. It covers every designation of the organisation. After NDI_ACCESS_NOT_ACCEPTED, call it again to finish.'
+  })
+  @Roles(OrgRoles.OWNER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard, UserAccessGuard)
+  async restoreNdiAccess(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.restoreNdiAccess(reqUser.id, orgId, designationId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: "NDI's access restored", data });
+  }
 }

@@ -232,6 +232,16 @@ export interface NdiServicePrincipal {
   email: string | null;
 }
 
+/** A proof request in force for an entity type, by the version adopted. */
+export interface LiveAdoption {
+  designationId: string;
+  entityType: string;
+  version: number;
+}
+
+export const NDI_ACCESS_REMOVED = 'DESIGNATION_NDI_ACCESS_REMOVED';
+export const NDI_ACCESS_RESTORED = 'DESIGNATION_NDI_ACCESS_RESTORED';
+
 /**
  * Where designations are kept. Every write is guarded by the status it expects and returns false when the
  * record has moved on, so two concurrent changes cannot both succeed. The database's triggers hold the same
@@ -289,6 +299,14 @@ export interface DesignationStore {
   lockOrganisation(orgId: string): Promise<void>;
   /** A pending VERIFIER invitation or a VERIFIER membership; an accepted invitation whose member was removed doesn't count. */
   ndiAccessGranted(orgId: string, principalEmail: string): Promise<boolean>;
+  /** Whether the principal can act now: it is a VERIFIER member, and everything adopted is authorised. */
+  ndiAccessInForce(orgId: string, principalEmail: string): Promise<boolean>;
+  /** The principal's account id once it is a VERIFIER member, else null. */
+  ndiVerifier(orgId: string, principalEmail: string): Promise<string | null>;
+  /** What the organisation's ACTIVE designations have adopted but no longer authorise NDI to send. */
+  unauthorisedAdoptions(orgId: string): Promise<LiveAdoption[]>;
+  /** Which of these designations have a removal of NDI's access on record and no restore since. */
+  withoutRestoreRecord(designationIds: string[]): Promise<string[]>;
   /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */
   grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string>;
   organisationName(orgId: string): Promise<string | null>;
@@ -327,7 +345,9 @@ export enum DesignationErrorCode {
   /** The environment has not named the NDI service principal, so its access cannot be granted or checked. */
   NDI_PRINCIPAL_NOT_CONFIGURED = 'NDI_PRINCIPAL_NOT_CONFIGURED',
   /** Keycloak did not confirm a role change, so the change was not recorded and can be tried again. */
-  IDENTITY_PROVIDER_UNAVAILABLE = 'IDENTITY_PROVIDER_UNAVAILABLE'
+  IDENTITY_PROVIDER_UNAVAILABLE = 'IDENTITY_PROVIDER_UNAVAILABLE',
+  /** The owner has given NDI its access again, but NDI's service account could not accept it yet; submitting again resumes. */
+  NDI_ACCESS_NOT_ACCEPTED = 'NDI_ACCESS_NOT_ACCEPTED'
 }
 
 const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
@@ -350,7 +370,8 @@ const STATUS_OF: Record<DesignationErrorCode, HttpStatus> = {
   [DesignationErrorCode.ALREADY_ACTIVE]: HttpStatus.CONFLICT,
   [DesignationErrorCode.PROTECTED_ORGANISATION]: HttpStatus.FORBIDDEN,
   [DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]: HttpStatus.SERVICE_UNAVAILABLE,
-  [DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE
+  [DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE]: HttpStatus.SERVICE_UNAVAILABLE,
+  [DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED]: HttpStatus.SERVICE_UNAVAILABLE
 };
 
 export class DesignationError extends HttpException {

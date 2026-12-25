@@ -17,5 +17,6 @@ export const DESIGNATION_COMMANDS = {
   accept: 'designation-accept',
   decline: 'designation-decline',
   removeNdiAccess: 'designation-ndi-access-remove',
+  restoreNdiAccess: 'designation-ndi-access-restore',
   offerDraft: 'designation-proof-request-draft-offer'
 };
