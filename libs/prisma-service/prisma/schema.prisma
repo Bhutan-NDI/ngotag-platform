@@ -55,6 +55,9 @@ model user {
   designationsAccepted                 foundational_designations[]       @relation("foundational_designations_acceptedBy")
   designationsWithdrawn                foundational_designations[]       @relation("foundational_designations_withdrawnBy")
   designationsInfoRequested            foundational_designations[]       @relation("foundational_designations_infoRequestedBy")
+  trustRegistryListingsCreated         trust_registry_listings[]         @relation("trust_registry_listings_createdBy")
+  trustRegistryEndingsClosed           trust_registry_listings[]         @relation("trust_registry_listings_endClosedBy")
+  trustRegistryClaimsCreated           trust_registry_listing_claims[]   @relation("trust_registry_listing_claims_createdBy")
   designationScopesCreated             foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
   proofRequestDraftsCreated            proof_request_drafts[]            @relation("proof_request_drafts_createdBy")
   templatesAdopted                     adopted_credential_templates[]    @relation("adopted_credential_templates_adoptedBy")
@@ -207,6 +210,7 @@ model organisation {
   billingUsageEvents        billing_usage_event[]
   registeredByInvitation    organisation_invitations[]
   designations              foundational_designations[]
+  trustRegistryListings     trust_registry_listings[]
 }
 
 model org_invitations {
@@ -335,16 +339,15 @@ model foundational_designations {
   didMethodAtActivation    String?   @db.VarChar
   /// The authority's NDI Trust Registry entry, set before activation.
   trustRegistryEntryId     Int?
-  /// CREATE · UPDATE: what the Trust Registry listing is doing, recorded while PENDING before its first write. Never overwritten.
-  trustRegistryAction      String?
-  /// For UPDATE: the entry's name and status before the listing changed them, so the undo can restore them.
-  trustRegistryPriorName   String?
-  trustRegistryPriorStatus String?
-  /// Failures of the listing or of its undo, and the registry's last answer. They drive the retries and the alert.
-  trustRegistryAttempts    Int       @default(0)
-  trustRegistryLastError   String?
-  /// When the undo of a listing that did not reach ACTIVE completed. Set once.
-  trustRegistryUndoneAt    DateTime? @db.Timestamptz(6)
+  /// Retired (EW-FLOW4-SD §7.3, D30): the listing state moved to trust_registry_listings. Nothing writes these six
+  /// columns; @ignore keeps them out of the client without dropping them, so services still built on the schema
+  /// that read them keep working. A later migration drops them, with their checks and guard rules.
+  trustRegistryAction      String?   @ignore
+  trustRegistryPriorName   String?   @ignore
+  trustRegistryPriorStatus String?   @ignore
+  trustRegistryAttempts    Int       @default(0) @ignore
+  trustRegistryLastError   String?   @ignore
+  trustRegistryUndoneAt    DateTime? @ignore @db.Timestamptz(6)
   activatedAt              DateTime? @db.Timestamptz(6)
   effectiveFrom            DateTime? @db.Timestamptz(6)
   effectiveTo              DateTime? @db.Timestamptz(6)
@@ -378,6 +381,69 @@ model foundational_designations {
   @@unique([id, holderType])
   @@index([status])
   @@index([orgId, status])
+}
+
+/// EW-FLOW4-SD §7.3 (D30): one row per NDI Trust Registry entry the sync component writes or adopts. The component
+/// is its only writer; the rules in the migration keep what was recorded before the first write, and freeze an ended
+/// listing.
+model trust_registry_listings {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  orgId               String    @db.Uuid
+  /// The DID listed. One open listing (endedAt null) per DID.
+  publishingDid       String    @db.VarChar
+  /// The registry entry's id: null until a create returns it or the lookup finds it. Set once.
+  entryId             Int?
+  /// CREATE · UPDATE, recorded before the first write. Never overwritten.
+  action              String
+  /// For UPDATE: the entry's name and status before the listing changed them. Never overwritten.
+  priorName           String?
+  priorStatus         String?
+  /// When validate confirmed the listing. Set once.
+  confirmedAt         DateTime? @db.Timestamptz(6)
+  /// Failures of the current write or of the ending, and the registry's last answer.
+  attempts            Int       @default(0)
+  lastError           String?
+  /// UNDO · TERMINATE: how the entry is ended. Set once, only when no claim on the listing is open.
+  endAction           String?
+  endedAt             DateTime? @db.Timestamptz(6)
+  /// When the registry refused the ending in a way a retry would not change. Cleared only by an NDI Platform Admin.
+  heldAt              DateTime? @db.Timestamptz(6)
+  /// The NDI administrator who closed a held ending, and why.
+  endClosedBy         String?   @db.Uuid
+  endClosedReason     String?
+
+  creator      user                            @relation("trust_registry_listings_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  endCloser    user?                           @relation("trust_registry_listings_endClosedBy", fields: [endClosedBy], references: [id], onDelete: Restrict)
+  organisation organisation                    @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  claims       trust_registry_listing_claims[]
+
+  @@index([orgId])
+}
+
+/// EW-FLOW4-SD §7.3: one row per caller relying on a listing. A claim changes once, when it is released.
+model trust_registry_listing_claims {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  listingId           String    @db.Uuid
+  /// DESIGNATION · ACCREDITATION
+  callerKind          String
+  /// The designation or accreditation. No foreign key: it names a row in one of two tables.
+  callerId            String    @db.Uuid
+  releasedAt          DateTime? @db.Timestamptz(6)
+  /// NOT_ACTIVATED · DELISTED. Set with releasedAt.
+  releaseReason       String?
+
+  listing trust_registry_listings @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  creator user                    @relation("trust_registry_listing_claims_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([listingId])
 }
 
 /// One (entity type, credential type) pair of a designation's scope (D6). Written with the proposal and never
