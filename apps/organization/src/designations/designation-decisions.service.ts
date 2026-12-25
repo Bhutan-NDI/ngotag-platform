@@ -85,6 +85,8 @@ export interface DesignationNotifier {
   ndiAccessGranted(designation: Designation, organisationName: string | null, principalEmail: string): Promise<void>;
   /** NDI is told through the administrators who proposed and approved it. */
   declined(designation: Designation, organisationName: string | null, declinedByName: string | null): Promise<void>;
+  /** Tells the administrators of every affected designation that the authority took NDI's access away. */
+  ndiAccessRemoved(designations: Designation[], organisationName: string | null): Promise<void>;
 }
 
 /** Scopes the register's accept and decline to the caller's organisation and sends the emails once they commit. */

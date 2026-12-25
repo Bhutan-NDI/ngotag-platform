@@ -46,14 +46,33 @@ export class EmailDesignationNotifier implements DesignationNotifier {
     organisationName: string | null,
     declinedByName: string | null
   ): Promise<void> {
+    const who = declinedByName ? `${declinedByName}, for ${organisationName ?? 'the organisation'},` : organisationName;
+    const line = `${who ?? 'The organisation'} declined the foundational-issuer designation: ${designation.reason}`;
+    await this.tellAdministrators(
+      [designation],
+      `${organisationName ?? 'An organisation'} declined the designation`,
+      line
+    );
+  }
+
+  async ndiAccessRemoved(designations: Designation[], organisationName: string | null): Promise<void> {
+    const line = `${organisationName ?? 'The organisation'} has withdrawn the platform's permission to request proofs in its name.`;
+    await this.tellAdministrators(designations, line.slice(0, -1), line);
+  }
+
+  /** One email to each administrator who proposed or approved any of these designations. */
+  private async tellAdministrators(designations: Designation[], subject: string, line: string): Promise<void> {
     const from = await this.emailFrom();
     if (!from) {
       return;
     }
-    const admins = [designation.createdBy, designation.approvedBy].filter((id): id is string => Boolean(id));
-    const users = await this.prisma.user.findMany({ where: { id: { in: admins } }, select: { email: true } });
-    const who = declinedByName ? `${declinedByName}, for ${organisationName ?? 'the organisation'},` : organisationName;
-    const line = `${who ?? 'The organisation'} declined the foundational-issuer designation: ${designation.reason}`;
+    const admins = designations
+      .flatMap((designation) => [designation.createdBy, designation.approvedBy])
+      .filter((id): id is string => Boolean(id));
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: [...new Set(admins)] } },
+      select: { email: true }
+    });
     for (const { email: to } of users) {
       if (!to) {
         continue;
@@ -61,7 +80,7 @@ export class EmailDesignationNotifier implements DesignationNotifier {
       const email = new EmailDto();
       email.emailFrom = from;
       email.emailTo = to;
-      email.emailSubject = `${organisationName ?? 'An organisation'} declined the designation`;
+      email.emailSubject = subject;
       email.emailText = line;
       email.emailHtml = `<p>${escapeHtml(line)}</p>`;
       await this.emailService.sendEmail(email);

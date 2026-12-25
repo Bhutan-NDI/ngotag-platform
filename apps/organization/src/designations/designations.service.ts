@@ -521,6 +521,7 @@ export class DesignationsService {
     join: Joined = {}
   ): Promise<Designation> {
     return this.run(join, async (store) => {
+      await store.lockForDecision(id);
       const found = await this.pending(store, id);
       if (!found.approvedBy) {
         throw new DesignationError(E.NOT_APPROVED, 'This designation has not been approved yet.');
@@ -528,6 +529,8 @@ export class DesignationsService {
       if (!found.acceptedBy || !found.orgId) {
         throw new DesignationError(E.NOT_ACCEPTED, 'This designation is waiting for the organisation to accept it.');
       }
+      // Held until the commit, so NDI's access can't be removed between this check and the activation.
+      await store.lockOrganisation(found.orgId);
       // Only the owner's invitation lets NDI's service account in; nothing here adds it as a member.
       if (!(await store.ndiAccessGranted(found.orgId, this.principalEmail()))) {
         throw new DesignationError(E.NOT_ACCEPTED, 'This designation is waiting for the organisation to accept it.');
