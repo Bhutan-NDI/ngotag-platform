@@ -2,6 +2,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import { EmailDesignationNotifier } from '../designation-notifier';
 import { DesignationError, DesignationErrorCode, DesignationStatus } from '../designations.types';
 import { NdiAccessService } from '../ndi-access.service';
+import { PrincipalAcceptanceCode, PrincipalAcceptanceError } from '../principal-acceptance';
 
 const PRINCIPAL = 'ndi-service@ndi.bt';
 const DESIGNATION = {
@@ -16,12 +17,12 @@ const MEMBERSHIP = [
   { id: 'r2', userId: 'p1', orgRole: { name: 'member' }, user: { keycloakUserId: 'kc-p1' } }
 ];
 
-describe('NdiAccessService.remove', () => {
+describe('NdiAccessService', () => {
   const tx = {
     // eslint-disable-next-line camelcase
     user_org_roles: { findMany: jest.fn(), deleteMany: jest.fn() },
     // eslint-disable-next-line camelcase
-    adoption_authorisations: { findMany: jest.fn(), updateMany: jest.fn() },
+    adoption_authorisations: { findMany: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn(), create: jest.fn() },
     // eslint-disable-next-line camelcase
     adopted_proof_requests: { findMany: jest.fn() },
     // eslint-disable-next-line camelcase
@@ -45,8 +46,15 @@ describe('NdiAccessService.remove', () => {
     lockOrganisation: jest.fn(),
     pendingInvitationsTo: jest.fn(),
     revokeInvitation: jest.fn(),
+    ndiAccessInForce: jest.fn(),
+    ndiAccessGranted: jest.fn(),
+    grantNdiAccess: jest.fn(),
+    ndiVerifier: jest.fn(),
+    unauthorisedAdoptions: jest.fn(),
     appendAudit: jest.fn()
   };
+  const identity = { isConfirmed: jest.fn() };
+  const acceptance = { accept: jest.fn() };
   const decisions = { read: jest.fn() };
   const keycloak = { getManagementToken: jest.fn(), getUserClientRoles: jest.fn(), removeUserClientRoles: jest.fn() };
   const notifier = { ndiAccessRemoved: jest.fn() };
@@ -60,7 +68,9 @@ describe('NdiAccessService.remove', () => {
       keycloak as never,
       notifier as never,
       { email },
-      logger as unknown as Logger
+      logger as unknown as Logger,
+      identity,
+      acceptance
     );
 
   const refused = async (work: Promise<unknown>, code: DesignationErrorCode): Promise<void> => {
@@ -306,6 +316,160 @@ describe('NdiAccessService.remove', () => {
     notifier.ndiAccessRemoved.mockRejectedValue(new Error('mail is down'));
     await expect(build().remove('owner', 'o1', 'd1')).resolves.toMatchObject({ id: 'd1' });
     expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  describe('restore', () => {
+    const restore = (): Promise<unknown> => build().restore('owner', 'o1', 'd1');
+    const notAccepted = (code: PrincipalAcceptanceCode): void => {
+      acceptance.accept.mockRejectedValue(new PrincipalAcceptanceError(code, 'the gateway said no'));
+    };
+
+    beforeEach(() => {
+      identity.isConfirmed.mockResolvedValue(true);
+      acceptance.accept.mockResolvedValue('ACCEPTED');
+      store.ndiAccessInForce.mockResolvedValue(false);
+      store.ndiAccessGranted.mockResolvedValue(false);
+      store.grantNdiAccess.mockResolvedValue('i1');
+      store.ndiVerifier.mockResolvedValue('p1');
+      store.unauthorisedAdoptions.mockResolvedValue([{ designationId: 'd1', entityType: 'company', version: 2 }]);
+      tx.adoption_authorisations.findFirst.mockResolvedValue({ permittedPurpose: 'Onboarding of companies' });
+      decisions.read.mockResolvedValue({ id: 'd1', ndiAccessGranted: true });
+    });
+
+    it("invites the service account from the owner, has it accept, and writes the owner's new authorisation", async () => {
+      expect(await restore()).toEqual({ id: 'd1', ndiAccessGranted: true });
+
+      expect(store.grantNdiAccess).toHaveBeenCalledWith('o1', PRINCIPAL, 'owner');
+      expect(acceptance.accept).toHaveBeenCalledWith('o1');
+      expect(tx.adoption_authorisations.create.mock.calls).toEqual([
+        [
+          {
+            data: {
+              designationId: 'd1',
+              entityType: 'company',
+              principalUserId: 'p1',
+              permittedPurpose: 'Onboarding of companies',
+              grantedBy: 'owner',
+              grantedAt: expect.any(Date),
+              createdBy: 'owner',
+              lastChangedBy: 'owner'
+            }
+          }
+        ]
+      ]);
+      expect(tx.adoption_authorisations.updateMany).not.toHaveBeenCalled();
+      expect(store.appendAudit.mock.calls).toEqual([
+        [
+          {
+            actorType: 'USER',
+            actorId: 'owner',
+            action: 'DESIGNATION_NDI_ACCESS_RESTORED',
+            subjectType: 'foundational_designation',
+            subjectId: 'd1',
+            detail: { orgId: 'o1', principalUserId: 'p1', authorised: [{ entityType: 'company', version: 2 }] }
+          }
+        ]
+      ]);
+      const [invited] = store.grantNdiAccess.mock.invocationCallOrder;
+      const [accepted] = acceptance.accept.mock.invocationCallOrder;
+      expect(invited).toBeLessThan(accepted);
+      expect(accepted).toBeLessThan(tx.adoption_authorisations.create.mock.invocationCallOrder[0]);
+    });
+
+    it('covers every designation of the organisation, as the removal did', async () => {
+      holdsDesignations(['d1', 'd2'], ['d0']);
+      store.unauthorisedAdoptions.mockResolvedValue([
+        { designationId: 'd1', entityType: 'company', version: 2 },
+        { designationId: 'd2', entityType: 'partnership', version: 1 }
+      ]);
+      await restore();
+      expect(store.appendAudit.mock.calls.map(([entry]) => [entry.subjectId, entry.detail.authorised])).toEqual([
+        ['d0', []],
+        ['d1', [{ entityType: 'company', version: 2 }]],
+        ['d2', [{ entityType: 'partnership', version: 1 }]]
+      ]);
+    });
+
+    it('lets the service account back in when nothing has been adopted yet', async () => {
+      store.unauthorisedAdoptions.mockResolvedValue([]);
+      await restore();
+      expect(tx.adoption_authorisations.create).not.toHaveBeenCalled();
+      expect(store.appendAudit).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes an attempt that stopped at the invitation, without inviting twice', async () => {
+      store.ndiAccessGranted.mockResolvedValue(true);
+      await restore();
+      expect(store.grantNdiAccess).not.toHaveBeenCalled();
+      expect(tx.adoption_authorisations.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes an attempt that stopped before the authorisations', async () => {
+      store.ndiAccessGranted.mockResolvedValue(true);
+      acceptance.accept.mockResolvedValue('ALREADY_ACCEPTED');
+      await restore();
+      expect(tx.adoption_authorisations.create).toHaveBeenCalledTimes(1);
+      expect(store.appendAudit).toHaveBeenCalledTimes(1);
+    });
+
+    it('records nothing twice when another restore finished first', async () => {
+      acceptance.accept.mockResolvedValue('ALREADY_ACCEPTED');
+      store.unauthorisedAdoptions.mockResolvedValue([]);
+      await expect(restore()).resolves.toMatchObject({ id: 'd1' });
+      expect(store.appendAudit).not.toHaveBeenCalled();
+    });
+
+    it('is refused while NDI has its access', async () => {
+      store.ndiAccessInForce.mockResolvedValue(true);
+      await refused(restore(), DesignationErrorCode.WRONG_STATE);
+      expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('is refused to anyone but an owner', async () => {
+      store.isOwner.mockResolvedValue(false);
+      await refused(restore(), DesignationErrorCode.NOT_AN_OWNER);
+    });
+
+    it('is refused to an owner who has not confirmed their identity', async () => {
+      identity.isConfirmed.mockResolvedValue(false);
+      await refused(restore(), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([DesignationStatus.PENDING, DesignationStatus.WITHDRAWN])(
+      'is refused while the designation is %s',
+      async (status) => {
+        store.findById.mockResolvedValue({ ...DESIGNATION, status });
+        await refused(restore(), DesignationErrorCode.WRONG_STATE);
+        expect(store.grantNdiAccess).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      [PrincipalAcceptanceCode.UNAVAILABLE, DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED],
+      [PrincipalAcceptanceCode.SIGN_IN_FAILED, DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED],
+      [PrincipalAcceptanceCode.REFUSED, DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED],
+      [PrincipalAcceptanceCode.NO_GRANT, DesignationErrorCode.WRONG_STATE],
+      [PrincipalAcceptanceCode.NOT_CONFIGURED, DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED]
+    ])('authorises nothing when the acceptance ends in %s, and answers %s', async (code, answer) => {
+      notAccepted(code);
+      await refused(restore(), answer);
+      expect(tx.adoption_authorisations.create).not.toHaveBeenCalled();
+      expect(store.appendAudit).not.toHaveBeenCalled();
+    });
+
+    it("keeps the gateway's reason for NDI's log, not for the authority", async () => {
+      notAccepted(PrincipalAcceptanceCode.REFUSED);
+      const error = await restore().catch((e: Error) => e);
+      expect((error as Error).message).not.toContain('the gateway said no');
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('REFUSED: the gateway said no'));
+    });
+
+    it('is refused when the access was removed again before the authorisations were written', async () => {
+      store.ndiVerifier.mockResolvedValue(null);
+      await refused(restore(), DesignationErrorCode.WRONG_STATE);
+      expect(tx.adoption_authorisations.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('through the members list', () => {

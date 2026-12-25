@@ -456,6 +456,14 @@ export class DesignationsService {
     return this.store.ndiAccessGranted(designation.orgId, this.principal.email);
   }
 
+  /** For an ACTIVE designation, where an invitation NDI has yet to accept doesn't let it act. */
+  async ndiAccessInForce(designation: Designation): Promise<boolean> {
+    if (!designation.orgId || !this.principal.email) {
+      return false;
+    }
+    return this.store.ndiAccessInForce(designation.orgId, this.principal.email);
+  }
+
   async isOwner(userId: string, orgId: string): Promise<boolean> {
     return this.store.isOwner(userId, orgId);
   }

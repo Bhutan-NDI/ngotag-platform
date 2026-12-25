@@ -5,6 +5,11 @@ import { AuditTransaction } from '@credebl/audit-chain';
 import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
 import { INVITATION_ANSWER_TX_TIMEOUT_MS } from '../../repositories/organization.repository';
 import {
+  IDENTITY_CONFIRMATION_CHECK,
+  IdentityConfirmationCheck
+} from '../organisation-invitations/organisation-invitations.types';
+import { PRINCIPAL_ACCEPTANCE, PrincipalAcceptancePort } from './activation-orchestrator';
+import {
   AuthorityDesignationView,
   DESIGNATION_NOTIFIER,
   DesignationDecisionsService,
@@ -17,13 +22,16 @@ import {
   DesignationErrorCode,
   DesignationStatus,
   DesignationStore,
+  LiveAdoption,
   NDI_SERVICE_PRINCIPAL,
   NdiServicePrincipal
 } from './designations.types';
+import { PrincipalAcceptanceCode, PrincipalAcceptanceError } from './principal-acceptance';
 
 const E = DesignationErrorCode;
 /** Short enough that the two Keycloak calls inside the transaction finish well before it times out. */
 const KEYCLOAK_CALL_TIMEOUT_MS = 4_000;
+const DEFAULT_PERMITTED_PURPOSE = 'Entity onboarding';
 
 interface PrincipalAccount {
   userId: string;
@@ -38,6 +46,8 @@ interface RemovalRequest {
   designationId?: string;
   principalEmail: string;
 }
+
+type RestoreRequest = Required<RemovalRequest>;
 
 interface IdentityProvider {
   idpId: string;
@@ -56,7 +66,7 @@ const isGoneFromKeycloak = (error: unknown): boolean => {
   return 'string' === typeof answer && /^(user|client) not found$/i.test(answer);
 };
 
-/** Lets an authority take NDI's service account out of its organisation without ending the designation. */
+/** Lets an authority take NDI's service account out of its organisation, and back in, without ending the designation. */
 @Injectable()
 export class NdiAccessService {
   constructor(
@@ -66,13 +76,29 @@ export class NdiAccessService {
     private readonly clientRegistration: ClientRegistrationService,
     @Inject(DESIGNATION_NOTIFIER) private readonly notifier: DesignationNotifier,
     @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck,
+    @Inject(PRINCIPAL_ACCEPTANCE) private readonly acceptance: PrincipalAcceptancePort
   ) {}
 
   async remove(userId: string, orgId: string, designationId: string): Promise<AuthorityDesignationView> {
     const principalEmail = this.principalEmail();
-    await this.requireRemovable(this.store, userId, orgId, designationId);
+    await this.requireOwnerOfActive(this.store, userId, orgId, designationId);
     await this.removeAccess({ userId, orgId, designationId, principalEmail });
+    return this.decisions.read(userId, orgId, designationId);
+  }
+
+  /** Not one transaction, because NDI accepts over the network; submitting again picks up where a failed attempt stopped. */
+  async restore(userId: string, orgId: string, designationId: string): Promise<AuthorityDesignationView> {
+    const request = { userId, orgId, designationId, principalEmail: this.principalEmail() };
+    await this.requireOwnerOfActive(this.store, userId, orgId, designationId);
+    // As when the access was first granted.
+    if (!(await this.identity.isConfirmed(userId))) {
+      throw new DesignationError(E.IDENTITY_NOT_CONFIRMED, "Confirm your identity before you restore NDI's access.");
+    }
+    await this.inviteAgain(request);
+    const accepted = await this.acceptAsPrincipal(orgId);
+    await this.authoriseAgain(request, accepted);
     return this.decisions.read(userId, orgId, designationId);
   }
 
@@ -96,6 +122,119 @@ export class NdiAccessService {
     }
     await this.removeAccess({ userId: changedBy, orgId, principalEmail });
     return true;
+  }
+
+  private async inviteAgain({ userId, orgId, designationId, principalEmail }: RestoreRequest): Promise<void> {
+    await this.prisma.$transaction(
+      async (tx) => {
+        const store = this.store.using(tx as unknown as AuditTransaction);
+        await store.lockForDecision(designationId);
+        await store.lockOrganisation(orgId);
+        await this.requireOwnerOfActive(store, userId, orgId, designationId);
+        if (await store.ndiAccessInForce(orgId, principalEmail)) {
+          throw new DesignationError(E.WRONG_STATE, 'NDI already has its access.');
+        }
+        if (!(await store.ndiAccessGranted(orgId, principalEmail))) {
+          await store.grantNdiAccess(orgId, principalEmail, userId);
+        }
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
+  }
+
+  /** Whether the service account joined now, rather than in an earlier attempt. */
+  private async acceptAsPrincipal(orgId: string): Promise<boolean> {
+    try {
+      return 'ACCEPTED' === (await this.acceptance.accept(orgId));
+    } catch (error) {
+      if (!(error instanceof PrincipalAcceptanceError)) {
+        throw error;
+      }
+      this.logger.error(
+        `NDI's service account did not accept its access to organisation ${orgId}: ${error.code}: ${error.message}`
+      );
+      if (PrincipalAcceptanceCode.NO_GRANT === error.code) {
+        throw new DesignationError(E.WRONG_STATE, "NDI's access has just changed; try again.");
+      }
+      if (PrincipalAcceptanceCode.NOT_CONFIGURED === error.code) {
+        throw this.notConfigured();
+      }
+      throw new DesignationError(
+        E.NDI_ACCESS_NOT_ACCEPTED,
+        "NDI's service account has not accepted its access yet. Try again, or contact NDI if this continues."
+      );
+    }
+  }
+
+  /** Authorises everything in force again, on new rows: a withdrawn authorisation is kept as the record of the pause. */
+  private async authoriseAgain(request: RestoreRequest, joinedNow: boolean): Promise<void> {
+    const { userId, orgId, designationId, principalEmail } = request;
+    await this.prisma.$transaction(
+      async (tx) => {
+        const store = this.store.using(tx as unknown as AuditTransaction);
+        await this.lockForChange(tx, store, orgId, designationId);
+        await this.requireOwnerOfActive(store, userId, orgId, designationId);
+        const principalUserId = await store.ndiVerifier(orgId, principalEmail);
+        if (!principalUserId) {
+          throw new DesignationError(E.WRONG_STATE, "NDI's access has just changed; try again.");
+        }
+        const adoptions = await store.unauthorisedAdoptions(orgId);
+        if (!adoptions.length && !joinedNow) {
+          // Another owner's restore, running at the same time, has finished and recorded it.
+          return;
+        }
+        await this.writeAuthorisations(tx, adoptions, principalUserId, userId);
+        const affectedIds = [
+          ...(await this.activeDesignationIds(tx, orgId)),
+          ...(await this.awaitingActivationIds(tx, orgId))
+        ].sort();
+        for (const id of affectedIds) {
+          await store.appendAudit({
+            actorType: 'USER',
+            actorId: userId,
+            action: 'DESIGNATION_NDI_ACCESS_RESTORED',
+            subjectType: 'foundational_designation',
+            subjectId: id,
+            detail: {
+              orgId,
+              principalUserId,
+              authorised: adoptions
+                .filter((item) => item.designationId === id)
+                .map(({ entityType, version }) => ({ entityType, version }))
+            }
+          });
+        }
+      },
+      { timeout: INVITATION_ANSWER_TX_TIMEOUT_MS }
+    );
+  }
+
+  private async writeAuthorisations(
+    tx: Prisma.TransactionClient,
+    adoptions: LiveAdoption[],
+    principalUserId: string,
+    grantedBy: string
+  ): Promise<void> {
+    const grantedAt = new Date();
+    for (const { designationId, entityType } of adoptions) {
+      const previous = await tx.adoption_authorisations.findFirst({
+        where: { designationId, entityType },
+        orderBy: { grantedAt: 'desc' },
+        select: { permittedPurpose: true }
+      });
+      await tx.adoption_authorisations.create({
+        data: {
+          designationId,
+          entityType,
+          principalUserId,
+          permittedPurpose: previous?.permittedPurpose ?? DEFAULT_PERMITTED_PURPOSE,
+          grantedBy,
+          grantedAt,
+          createdBy: grantedBy,
+          lastChangedBy: grantedBy
+        }
+      });
+    }
   }
 
   private async removeAccess(request: RemovalRequest): Promise<void> {
@@ -124,18 +263,9 @@ export class NdiAccessService {
   ): Promise<Designation[]> {
     const { userId, orgId, designationId, principalEmail } = request;
     const store = this.store.using(tx as unknown as AuditTransaction);
-    // Designations before the organisation, as an acceptance locks them, so the two can't deadlock.
-    const toLock = new Set([
-      ...(designationId ? [designationId] : []),
-      ...(await this.activeDesignationIds(tx, orgId)),
-      ...(await this.awaitingActivationIds(tx, orgId))
-    ]);
-    for (const id of [...toLock].sort()) {
-      await store.lockForDecision(id);
-    }
-    await store.lockOrganisation(orgId);
+    await this.lockForChange(tx, store, orgId, designationId);
     if (designationId) {
-      await this.requireRemovable(store, userId, orgId, designationId);
+      await this.requireOwnerOfActive(store, userId, orgId, designationId);
     }
     const activeIds = await this.activeDesignationIds(tx, orgId);
     if (!activeIds.length) {
@@ -182,6 +312,24 @@ export class NdiAccessService {
     return affected;
   }
 
+  /** Designations before the organisation, as an acceptance locks them, so the two can't deadlock. */
+  private async lockForChange(
+    tx: Prisma.TransactionClient,
+    store: DesignationStore,
+    orgId: string,
+    designationId?: string
+  ): Promise<void> {
+    const toLock = new Set([
+      ...(designationId ? [designationId] : []),
+      ...(await this.activeDesignationIds(tx, orgId)),
+      ...(await this.awaitingActivationIds(tx, orgId))
+    ]);
+    for (const id of [...toLock].sort()) {
+      await store.lockForDecision(id);
+    }
+    await store.lockOrganisation(orgId);
+  }
+
   private activeDesignationIds(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {
     return this.designationIds(db, { orgId, status: DesignationStatus.ACTIVE });
   }
@@ -202,7 +350,7 @@ export class NdiAccessService {
     return rows.map((row) => row.id);
   }
 
-  private async requireRemovable(
+  private async requireOwnerOfActive(
     store: DesignationStore,
     userId: string,
     orgId: string,
@@ -213,7 +361,7 @@ export class NdiAccessService {
       throw new DesignationError(E.NOT_FOUND, 'No such designation.');
     }
     if (!(await store.isOwner(userId, orgId))) {
-      throw new DesignationError(E.NOT_AN_OWNER, "Only an owner of the organisation can remove NDI's access.");
+      throw new DesignationError(E.NOT_AN_OWNER, "Only an owner of the organisation can change NDI's access.");
     }
     if (DesignationStatus.ACTIVE !== found.status) {
       throw new DesignationError(E.WRONG_STATE, `This designation is ${found.status}.`);
@@ -367,11 +515,15 @@ export class NdiAccessService {
 
   private principalEmail(): string {
     if (!this.principal.email) {
-      throw new DesignationError(
-        E.NDI_PRINCIPAL_NOT_CONFIGURED,
-        "NDI's service account is not set up in this environment, so its access can't be removed."
-      );
+      throw this.notConfigured();
     }
     return this.principal.email;
+  }
+
+  private notConfigured(): DesignationError {
+    return new DesignationError(
+      E.NDI_PRINCIPAL_NOT_CONFIGURED,
+      "NDI's service account is not set up in this environment, so its access can't be changed."
+    );
   }
 }
