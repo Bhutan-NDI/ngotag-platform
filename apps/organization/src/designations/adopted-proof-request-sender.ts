@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { partsTheGatewayWouldChange } from './adopted-definition-shape';
 import { AdoptedProofRequest } from './adoption-readings.repository';
 import { FoundationalIssuer, FoundationalIssuerLookup, UnmetCondition } from './foundational-issuer-lookup';
+import { IssuerStanding } from './issuer-standing';
 import { OutOfBandProofRequest, PRINCIPAL_GATEWAY, PrincipalGateway } from './principal-gateway';
 
 /** `E1`: the entity type is not supported now, so nothing is sent. */
@@ -75,11 +76,8 @@ export function composeProofRequest(
 /**
  * FLOW-ORG-01 step 4: the identity proof request, raised in the authority's name. The five conditions are read again
  * for every send, so a withdrawn designation, proof request or authorisation stops it; and it goes through the gateway
- * as the NDI service principal (EW-FLOW5-SD D13), never over the internal message pattern.
- *
- * Not to be wired into Flow 2 until the check of "Part 1 — Refuse requests when the authority's organisation or issuing
- * DID has changed" exists: this sender does not refuse a suspended or deleted organisation (FLOW-ORG-02 E9), or a
- * primary DID that no longer matches the designation's publishing DID (E10).
+ * as the NDI service principal (EW-FLOW5-SD D13), never over the internal message pattern. Nothing is sent while the
+ * authority's primary DID differs from the one it was designated with (FLOW-ORG-02 E10).
  */
 @Injectable()
 export class AdoptedProofRequestSender {
@@ -87,6 +85,7 @@ export class AdoptedProofRequestSender {
 
   constructor(
     private readonly lookup: FoundationalIssuerLookup,
+    private readonly standing: IssuerStanding,
     @Inject(PRINCIPAL_GATEWAY) private readonly gateway: PrincipalGateway | null
   ) {}
 
@@ -103,6 +102,7 @@ export class AdoptedProofRequestSender {
       throw new EntityTypeNotSupportedError(found.entityType, found.unmet);
     }
     const { issuer, proofRequest } = found;
+    await this.standing.assertUnchanged(issuer);
     const parts = partsTheGatewayWouldChange(proofRequest.requestDefinition);
     if (0 < parts.length) {
       this.logger.warn(

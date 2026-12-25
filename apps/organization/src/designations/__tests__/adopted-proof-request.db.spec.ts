@@ -26,6 +26,8 @@ import {
   NoAdoptedCredentialArtefacts
 } from '../foundational-issuer-lookup';
 import { OutOfBandProofRequest, PrincipalGateway } from '../principal-gateway';
+import { IssuerStanding, IssuingIdentityChangedError } from '../issuer-standing';
+import { PrismaDesignationStore } from '../designations.repository';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -95,6 +97,20 @@ const DEFINITION = {
       return { invitationUrl: 'https://agent.example/oob?x=1', deepLinkUrl: 'bhutanndi://oob', threadId: 'thread-1' };
     }
   };
+
+  const alerts = { issuingIdentityChanged: jest.fn() };
+  const standing = (): IssuerStanding => {
+    const db = prisma as unknown as PrismaService;
+    return new IssuerStanding(db, new PrismaDesignationStore(db), alerts);
+  };
+  const usePrimaryDid = (orgDid: string | null): Promise<unknown> =>
+    prisma.org_agents.update({ where: { orgId: ids.authority }, data: { orgDid } });
+  const refusalsAndResumptions = async (designationId: string): Promise<string[]> =>
+    (
+      await prisma.$queryRaw<{ action: string }[]>`
+        SELECT "action" FROM "audit_event"
+        WHERE "subjectId" = ${designationId} AND "action" LIKE 'DESIGNATION_REQUESTS_%' ORDER BY "seq"`
+    ).map((row) => row.action);
 
   const audit = (by = ids.officer): { createdBy: string; lastChangedBy: string } => ({
     createdBy: by,
@@ -216,6 +232,11 @@ const DEFINITION = {
       ]
     });
     await prisma.organisation.create({ data: { id: ids.authority, name: 'Royal Registry', ...audit() } });
+    await prisma.org_agents.create({ data: { orgId: ids.authority, orgDid: DID, ...audit() } });
+    // The platform's audit chain, which refusals are written to.
+    if (!(await prisma.organisation.findFirst({ where: { name: 'Platform-admin' } }))) {
+      await prisma.organisation.create({ data: { name: 'Platform-admin', ...audit() } });
+    }
     ({ id: verifierRoleId } = await prisma.org_roles.upsert({
       where: { name: 'verifier' },
       update: {},
@@ -232,6 +253,8 @@ const DEFINITION = {
     await prisma.user_org_roles.createMany({
       data: [ids.principal, ids.other].map((userId) => ({ userId, orgId: ids.authority, orgRoleId: verifierRoleId }))
     });
+    await usePrimaryDid(DID);
+    alerts.issuingIdentityChanged.mockReset();
     features = { verification: true, issuance: true, schemaCreate: true };
     templateAdopted = true;
     principalEmail = PRINCIPAL_EMAIL;
@@ -251,6 +274,7 @@ const DEFINITION = {
         '"foundational_designation_scopes", "foundational_designations" CASCADE'
     );
     await prisma?.user_org_roles.deleteMany({ where: { orgId: ids.authority } });
+    await prisma?.org_agents.deleteMany({ where: { orgId: ids.authority } });
     await prisma?.organisation.deleteMany({ where: { id: ids.authority } });
     await prisma?.user.deleteMany({ where: { id: { in: Object.values(ids) } } });
     await prisma?.$disconnect();
@@ -377,7 +401,7 @@ const DEFINITION = {
     const sender = (
       lookup = lookupWith(),
       principalGateway: PrincipalGateway | null = gateway
-    ): AdoptedProofRequestSender => new AdoptedProofRequestSender(lookup, principalGateway);
+    ): AdoptedProofRequestSender => new AdoptedProofRequestSender(lookup, standing(), principalGateway);
 
     it('AC-05: sends the ACTIVE row as it was adopted, in the authority name, and nothing else', async () => {
       const { designationId, adoptedId } = await ready();
@@ -497,6 +521,84 @@ const DEFINITION = {
       await ready();
 
       await expect(sender(lookupWith(), null).send(ENTITY_TYPE)).rejects.toBeInstanceOf(PrincipalNotConfiguredError);
+    });
+  });
+
+  describe('a changed issuing identity (E10)', () => {
+    const send = (): Promise<unknown> =>
+      new AdoptedProofRequestSender(lookupWith(), standing(), gateway).send(ENTITY_TYPE);
+
+    it.each([
+      ['another did:ethr', 'did:ethr:0x2222222222222222222222222222222222222222'],
+      ['a DID of another method', 'did:indy:bcovrin:abc'],
+      ['no primary DID', null]
+    ])('AC-08a: refuses before sending when the authority now has %s', async (_name, orgDid) => {
+      const { designationId } = await ready();
+      await usePrimaryDid(orgDid);
+
+      await expect(send()).rejects.toBeInstanceOf(IssuingIdentityChangedError);
+
+      expect(sent).toHaveLength(0);
+      expect(await refusalsAndResumptions(designationId)).toEqual(['DESIGNATION_REQUESTS_REFUSED']);
+      expect(alerts.issuingIdentityChanged).toHaveBeenCalledTimes(1);
+      const row = await prisma.foundational_designations.findUniqueOrThrow({ where: { id: designationId } });
+      expect(row).toMatchObject({ status: 'ACTIVE', publishingDid: DID });
+    });
+
+    it('records and alerts once however many requests are refused, and again after a restore', async () => {
+      const { designationId } = await ready();
+      await usePrimaryDid('did:ethr:0x2222222222222222222222222222222222222222');
+      await expect(send()).rejects.toBeInstanceOf(IssuingIdentityChangedError);
+      await expect(send()).rejects.toBeInstanceOf(IssuingIdentityChangedError);
+      expect(alerts.issuingIdentityChanged).toHaveBeenCalledTimes(1);
+
+      await usePrimaryDid(DID);
+      await send();
+      await send();
+      expect(sent).toHaveLength(2);
+      expect(await refusalsAndResumptions(designationId)).toEqual([
+        'DESIGNATION_REQUESTS_REFUSED',
+        'DESIGNATION_REQUESTS_RESUMED'
+      ]);
+
+      await usePrimaryDid(null);
+      await expect(send()).rejects.toBeInstanceOf(IssuingIdentityChangedError);
+      expect(alerts.issuingIdentityChanged).toHaveBeenCalledTimes(2);
+      expect(await refusalsAndResumptions(designationId)).toHaveLength(3);
+    });
+
+    it('records and alerts once when requests are refused at the same moment', async () => {
+      const { designationId } = await ready();
+      await usePrimaryDid(null);
+
+      const results = await Promise.allSettled([send(), send(), send(), send()]);
+
+      expect(results.every((result) => 'rejected' === result.status)).toBe(true);
+      expect(await refusalsAndResumptions(designationId)).toEqual(['DESIGNATION_REQUESTS_REFUSED']);
+      expect(alerts.issuingIdentityChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it('still refuses when the alert cannot be sent', async () => {
+      await ready();
+      await usePrimaryDid(null);
+      alerts.issuingIdentityChanged.mockRejectedValue(new Error('mail is down'));
+      const errors = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(send()).rejects.toBeInstanceOf(IssuingIdentityChangedError);
+
+      expect(sent).toHaveLength(0);
+      errors.mockRestore();
+    });
+
+    it('E9: the database refuses to delete a designated organisation', async () => {
+      await ready();
+      await prisma.org_agents.delete({ where: { orgId: ids.authority } });
+      await prisma.user_org_roles.deleteMany({ where: { orgId: ids.authority } });
+
+      await expect(prisma.organisation.delete({ where: { id: ids.authority } })).rejects.toMatchObject({
+        code: 'P2003'
+      });
+      await prisma.org_agents.create({ data: { orgId: ids.authority, orgDid: DID, ...audit() } });
     });
   });
 });
