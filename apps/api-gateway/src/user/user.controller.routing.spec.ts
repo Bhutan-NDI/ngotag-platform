@@ -32,6 +32,7 @@ describe('GET /users/organisation-invitations routing', () => {
   };
 
   beforeAll(async () => {
+    process.env.DESIGNATIONS_ENABLED = 'true';
     const moduleRef = await Test.createTestingModule({
       controllers: [UserController, OrganisationInvitationsController],
       providers: [
@@ -52,6 +53,7 @@ describe('GET /users/organisation-invitations routing', () => {
   });
 
   afterAll(async () => {
+    delete process.env.DESIGNATIONS_ENABLED;
     await app?.close();
   });
 
