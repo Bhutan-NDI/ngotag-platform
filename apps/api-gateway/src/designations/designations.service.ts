@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { DESIGNATION_COMMANDS as CMD } from 'apps/organization/src/designations/designations.commands';
-import { ListDesignationsQueryDto, ProposeDesignationDto } from './dtos/designation.dto';
+import { ListDesignationsQueryDto, OfferProofRequestDraftDto, ProposeDesignationDto } from './dtos/designation.dto';
 
 /** Forwards to the organisation service, which decides every rule against its own records. Only the user's id is sent (S2, S3). */
 @Injectable()
@@ -17,6 +17,15 @@ export class DesignationsService {
     return this.nats.sendNatsMessage(this.proxy, CMD.propose, {
       userId,
       proposal: { orgId, officialEmail, officialName, legalBasis, scope }
+    });
+  }
+
+  offerDraft(userId: string, designationId: string, body: OfferProofRequestDraftDto): Promise<unknown> {
+    const { entityType, requestDefinition, agreementReference, reviewedBy, reviewedAt } = body;
+    return this.nats.sendNatsMessage(this.proxy, CMD.offerDraft, {
+      userId,
+      designationId,
+      draft: { entityType, requestDefinition, agreementReference, reviewedBy, reviewedAt }
     });
   }
 
@@ -70,5 +79,13 @@ export class DesignationsService {
 
   decline(userId: string, orgId: string, designationId: string, reason: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.decline, { userId, orgId, designationId, reason });
+  }
+
+  removeNdiAccess(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.removeNdiAccess, { userId, orgId, designationId });
+  }
+
+  restoreNdiAccess(userId: string, orgId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.restoreNdiAccess, { userId, orgId, designationId });
   }
 }

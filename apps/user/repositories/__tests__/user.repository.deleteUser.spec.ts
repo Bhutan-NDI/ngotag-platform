@@ -18,10 +18,19 @@ const countOf =
 
 const USER = 'user-1';
 
+const ADOPTION_TABLES = [
+  'proof_request_drafts',
+  'adopted_credential_templates',
+  'adopted_proof_requests',
+  'adoption_authorisations'
+] as const;
+type AdoptionTable = (typeof ADOPTION_TABLES)[number];
+
 const repositoryWith = (
   invitations: Row[],
   designations: Row[],
-  transaction: jest.Mock = jest.fn().mockResolvedValue([{ id: USER }])
+  transaction: jest.Mock = jest.fn().mockResolvedValue([{ id: USER }]),
+  adoptions: Partial<Record<AdoptionTable, Row[]>> = {}
 ): { repository: UserRepository; transaction: jest.Mock; designationCount: jest.Mock } => {
   const designationCount = jest.fn(countOf(designations));
   const prisma = {
@@ -29,6 +38,7 @@ const repositoryWith = (
     organisation_invitations: { count: jest.fn(countOf(invitations)) },
     // eslint-disable-next-line camelcase -- the Prisma model names
     foundational_designations: { count: designationCount },
+    ...Object.fromEntries(ADOPTION_TABLES.map((table) => [table, { count: jest.fn(countOf(adoptions[table] ?? [])) }])),
     token: { deleteMany: jest.fn() },
     session: { deleteMany: jest.fn() },
     account: { deleteMany: jest.fn() },
@@ -78,6 +88,22 @@ describe('UserRepository.deleteUserAndRelatedData — permanent evidence', () =>
       expect(transaction).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    ['proof_request_drafts', 'createdBy'],
+    ['adopted_credential_templates', 'adoptedBy'],
+    ['adopted_credential_templates', 'withdrawnBy'],
+    ['adopted_proof_requests', 'adoptedBy'],
+    ['adopted_proof_requests', 'withdrawnBy'],
+    ['adoption_authorisations', 'grantedBy'],
+    ['adoption_authorisations', 'principalUserId'],
+    ['adoption_authorisations', 'withdrawnBy']
+  ] as const)('a user named in %s as %s is refused, nothing deleted', async (table, column) => {
+    const { repository, transaction } = repositoryWith([], [], undefined, { [table]: [{ [column]: USER }] });
+
+    await expect(repository.deleteUserAndRelatedData(USER)).rejects.toThrow(/foundational-issuer designation/);
+    expect(transaction).not.toHaveBeenCalled();
+  });
 
   it('a user named on an invitation is refused for the invitation, before designations are read', async () => {
     const { repository, transaction, designationCount } = repositoryWith(

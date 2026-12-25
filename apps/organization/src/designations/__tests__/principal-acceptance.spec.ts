@@ -54,6 +54,9 @@ function build(
       if (next) {
         throw next;
       }
+    },
+    sendProofRequest: async () => {
+      throw new Error('not used here');
     }
   };
   const service = new PrincipalAcceptance(settings, grants, gateway);
@@ -100,6 +103,7 @@ describe('PrincipalAcceptance', () => {
   it('refuses when the principal is not configured', async () => {
     const { service, reads } = build([PENDING], [], null);
 
+    expect(service.isConfigured()).toBe(false);
     await refused(service.accept(ORG), PrincipalAcceptanceCode.NOT_CONFIGURED);
     expect(reads()).toBe(0);
   });

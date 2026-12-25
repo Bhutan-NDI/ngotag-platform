@@ -14,7 +14,9 @@ describe('DesignationsController', () => {
 
   it.each([
     ['accept', prototype.accept],
-    ['decline', prototype.decline]
+    ['decline', prototype.decline],
+    ['removeNdiAccess', prototype.removeNdiAccess],
+    ['restoreNdiAccess', prototype.restoreNdiAccess]
   ])(
     "%s is an OWNER's act in their own session: an organisation's client token is refused (A2, S9)",
     (_name, handler) => {

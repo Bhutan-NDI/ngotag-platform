@@ -16,6 +16,7 @@ import {
   DesignationStore,
   DesignationWithdrawReason,
   Incumbent,
+  LiveAdoption,
   NewDesignation,
   PendingInvitation,
   PlatformAdminStatus,
@@ -233,6 +234,22 @@ class FakeStore implements DesignationStore {
       this.state.grants.some((g) => g.orgId === orgId && g.email === principalEmail && 'pending' === g.status) ||
       this.state.verifierMembers.has(`${principalEmail}:${orgId}`)
     );
+  }
+
+  async ndiAccessInForce(orgId: string, principalEmail: string): Promise<boolean> {
+    return this.state.verifierMembers.has(`${principalEmail}:${orgId}`);
+  }
+
+  async ndiVerifier(): Promise<string | null> {
+    throw new Error('not used here');
+  }
+
+  async unauthorisedAdoptions(): Promise<LiveAdoption[]> {
+    throw new Error('not used here');
+  }
+
+  async withoutRestoreRecord(): Promise<string[]> {
+    throw new Error('not used here');
   }
 
   async grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string> {
@@ -478,6 +495,27 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       store.state.grants[0].status = 'accepted';
       await refused(register.activate(id, ACTIVATION, dorji), DesignationErrorCode.NOT_ACCEPTED);
       expect(store.state.verifierMembers.size).toBe(0);
+    });
+
+    it('checks the access only once the organisation is locked, so a removal cannot slip in between', async () => {
+      const id = await approved();
+      await decisions.accept(officer, authority, id);
+      const designation = jest.spyOn(store, 'lockForDecision');
+      const organisation = jest.spyOn(store, 'lockOrganisation');
+      const granted = jest.spyOn(store, 'ndiAccessGranted');
+      await register.activate(id, ACTIVATION, dorji);
+      expect(designation.mock.invocationCallOrder[0]).toBeLessThan(organisation.mock.invocationCallOrder[0]);
+      expect(organisation.mock.invocationCallOrder[0]).toBeLessThan(granted.mock.invocationCallOrder[0]);
+    });
+
+    it('shows the access of an active designation only once the principal has joined', async () => {
+      const id = await approved();
+      await decisions.accept(officer, authority, id);
+      expect(await decisions.read(officer, authority, id)).toMatchObject({ status: 'PENDING', ndiAccessGranted: true });
+      await register.activate(id, ACTIVATION, dorji);
+      expect(await decisions.read(officer, authority, id)).toMatchObject({ status: 'ACTIVE', ndiAccessGranted: false });
+      store.state.verifierMembers.add(`${PRINCIPAL}:${authority}`);
+      expect(await decisions.read(officer, authority, id)).toMatchObject({ status: 'ACTIVE', ndiAccessGranted: true });
     });
 
     it('counts a principal who has joined as VERIFIER', async () => {
