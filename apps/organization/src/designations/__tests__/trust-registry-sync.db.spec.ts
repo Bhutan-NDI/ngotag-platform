@@ -651,6 +651,26 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       expect(registry.entryFor(did)).toMatchObject({ orgName: 'Royal Registry', status: 'TERMINATED' });
     });
 
+    it('a release and a Delist of the same listing at the same moment both finish, without a deadlock', async () => {
+      for (let round = 0; 20 > round; round++) {
+        did = `did:ethr:sepolia:0x${randomUUID().replace(/-/g, '')}`;
+        const caller = designation();
+        await sync.list(caller, subject(), ids.admin);
+        await sync.list(accreditation(), subject(), ids.admin);
+        const { id } = await listingOf();
+
+        const settled = await Promise.allSettled([
+          listings.release(caller, 'NOT_ACTIVATED', ids.admin),
+          listings.delist(id, ids.admin)
+        ]);
+
+        expect(settled.filter((outcome) => 'rejected' === outcome.status)).toEqual([]);
+        const listing = await listingOf();
+        expect(listing.endAction).toBe('TERMINATE');
+        expect(listing.claims.every((claim) => null !== claim.releasedAt)).toBe(true);
+      }
+    }, 60_000);
+
     it('a caller with no open claim has nothing to release', async () => {
       expect(await sync.release(designation(), ids.admin)).toEqual({ outcome: 'NOTHING_TO_END' });
     });

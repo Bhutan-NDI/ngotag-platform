@@ -252,9 +252,11 @@ export class TrustRegistryListings {
         if (!claim) {
           return null;
         }
+        // The listing's row is locked before the claim's, the order Delist takes them in, so the two never deadlock. The
+        // claim's rule locks it again, so two releases, or a release and a new claim, never pass each other.
+        await tx.$queryRaw`SELECT 1 FROM "trust_registry_listings" WHERE "id" = ${claim.listingId}::uuid FOR UPDATE`;
         const by = actorId ?? claim.createdBy;
         const at = new Date();
-        // The claim's rule locks the listing's row, so two releases, or a release and a new claim, never pass each other.
         const released = await tx.trust_registry_listing_claims.updateMany({
           where: { id: claim.id, releasedAt: null },
           data: { releasedAt: at, releaseReason: reason, lastChangedBy: by, lastChangedDateTime: at }
