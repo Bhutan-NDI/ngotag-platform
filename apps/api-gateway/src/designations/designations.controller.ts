@@ -42,6 +42,7 @@ import {
   OfferProofRequestDraftDto,
   ProposeDesignationDto
 } from './dtos/designation.dto';
+import { DesignationsEnabledGuard } from '../authz/guards/designations-enabled.guard';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -55,7 +56,7 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  * place that decides. Errors carry the register's code in `error` (e.g. SELF_APPROVAL).
  */
 @UseFilters(CustomExceptionFilter)
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(DesignationsEnabledGuard, AuthGuard('jwt'))
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
@@ -181,6 +182,7 @@ export class PlatformDesignationsController {
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
 @ApiTags('designations')
+@UseGuards(DesignationsEnabledGuard)
 @Controller('orgs/:orgId/designations')
 export class DesignationsController {
   constructor(private readonly designations: DesignationsService) {}
