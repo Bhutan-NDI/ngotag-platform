@@ -687,6 +687,7 @@ export class OrganizationController {
     @Body() updateUserDto: UpdateUserRolesDto,
     @Param('orgId') orgId: string,
     @Param('userId') userId: string,
+    @User() reqUser: user,
     @Res() res: Response
   ): Promise<Response> {
     updateUserDto.orgId = orgId;
@@ -699,7 +700,9 @@ export class OrganizationController {
       throw new BadRequestException(ResponseMessages.organisation.error.invalidUserId);
     }
 
-    await this.organizationService.updateUserRoles(updateUserDto, updateUserDto.userId);
+    // An organisation's client token carries its owner's id, so it must not be recorded as the owner's own change.
+    const changedBy = Object.prototype.hasOwnProperty.call(reqUser, 'client_id') ? undefined : reqUser.id;
+    await this.organizationService.updateUserRoles(updateUserDto, updateUserDto.userId, changedBy);
 
     const finalResponse: IResponse = {
       statusCode: HttpStatus.OK,

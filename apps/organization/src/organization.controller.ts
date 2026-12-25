@@ -226,8 +226,13 @@ export class OrganizationController {
    */
 
   @MessagePattern({ cmd: 'update-user-roles' })
-  async updateUserRoles(payload: { orgId: string; roleIds: string[]; userId: string }): Promise<boolean> {
-    return this.organizationService.updateUserRoles(payload.orgId, payload.roleIds, payload.userId);
+  async updateUserRoles(payload: {
+    orgId: string;
+    roleIds: string[];
+    userId: string;
+    changedBy: string;
+  }): Promise<boolean> {
+    return this.organizationService.updateUserRoles(payload.orgId, payload.roleIds, payload.userId, payload.changedBy);
   }
 
   @MessagePattern({ cmd: 'get-organization-dashboard' })

@@ -59,6 +59,8 @@ import { ClientCredentialTokenPayloadDto } from '@credebl/client-registration/dt
 import { IAccessTokenData } from '@credebl/common/interfaces/interface';
 import { IClientRoles } from '@credebl/client-registration/interfaces/client.interface';
 import { HandoverAnswers } from './designations/handover-answers';
+import { NdiAccessService } from './designations/ndi-access.service';
+import { toRpc } from './organisation-invitations/organisation-invitations.controller';
 import { toNumber } from '@credebl/common/cast.helper';
 import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { UserActivityRepository } from 'libs/user-activity/repositories';
@@ -95,7 +97,8 @@ export class OrganizationService {
     private readonly natsClient: NATSClient,
     private readonly userRepository: UserRepository,
     private readonly emailService: EmailService,
-    private readonly handovers: HandoverAnswers
+    private readonly handovers: HandoverAnswers,
+    private readonly ndiAccess: NdiAccessService
   ) {}
 
   async getPlatformConfigDetails(): Promise<object> {
@@ -1505,7 +1508,8 @@ export class OrganizationService {
     roleIds: string[],
     idpId: string,
     userId: string,
-    orgId: string
+    orgId: string,
+    changedBy: string
   ): Promise<boolean> {
     const userDetails = await this.organizationRepository.getUser(userId);
     const token = await this.clientRegistrationService.getManagementToken(
@@ -1546,6 +1550,11 @@ export class OrganizationService {
       throw new NotFoundException(ResponseMessages.organisation.error.orgRoleIdNotFound);
     }
 
+    const roleNames = rolesPayload.map((role) => role.name);
+    if (await this.endedNdiAccess(orgId, userId, roleNames, changedBy)) {
+      return true;
+    }
+
     const userData = await this.getUserUserId(userId);
 
     const [, deletedUserRoleRecords] = await Promise.all([
@@ -1570,6 +1579,24 @@ export class OrganizationService {
     return isUserRoleUpdated;
   }
 
+  /** Without VERIFIER, NDI's account can't send requests, so the change removes it as the authority's own control does. */
+  private async endedNdiAccess(
+    orgId: string,
+    userId: string,
+    roleNames: string[],
+    changedBy: string
+  ): Promise<boolean> {
+    if (roleNames.includes(OrgRoles.VERIFIER)) {
+      return false;
+    }
+    try {
+      return await this.ndiAccess.removeMember(changedBy, orgId, userId);
+    } catch (error) {
+      this.logger.error(`Could not end NDI's access to organisation ${orgId}: ${errorName(error)}`);
+      throw toRpc(error);
+    }
+  }
+
   /**
    *
    * @param orgId
@@ -1577,7 +1604,7 @@ export class OrganizationService {
    * @param userId
    * @returns
    */
-  async updateUserRoles(orgId: string, roleIds: string[], userId: string): Promise<boolean> {
+  async updateUserRoles(orgId: string, roleIds: string[], userId: string, changedBy: string): Promise<boolean> {
     try {
       const isUserExistForOrg = await this.userOrgRoleService.checkUserOrgExist(userId, orgId);
 
@@ -1598,6 +1625,11 @@ export class OrganizationService {
           throw new NotFoundException(ResponseMessages.organisation.error.rolesNotExist);
         }
 
+        const roleNames = (isRolesExist as { name: string }[] | undefined)?.map((role) => role.name);
+        if (roleNames && (await this.endedNdiAccess(orgId, userId, roleNames, changedBy))) {
+          return true;
+        }
+
         const deleteUserRecords = await this.userOrgRoleService.deleteOrgRoles(userId, orgId);
 
         if (0 === deleteUserRecords['count']) {
@@ -1610,9 +1642,18 @@ export class OrganizationService {
 
         return true;
       } else {
-        return this.updateUserClientRoles(roleIds, organizationDetails.idpId, userId, organizationDetails.id);
+        return this.updateUserClientRoles(
+          roleIds,
+          organizationDetails.idpId,
+          userId,
+          organizationDetails.id,
+          changedBy
+        );
       }
     } catch (error) {
+      if (error instanceof RpcException) {
+        throw error;
+      }
       this.logger.error(`Error in updateUserRoles: ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
     }

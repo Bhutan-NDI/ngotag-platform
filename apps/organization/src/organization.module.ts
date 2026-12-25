@@ -61,6 +61,7 @@ import { RegisterInvitationDesignations } from './designations/invitation-design
 import { PlatformDesignations } from './designations/platform-designations';
 import { EmailHandoverNotifier } from './designations/handover-notifier';
 import { HandoverAnswers } from './designations/handover-answers';
+import { NdiAccessService } from './designations/ndi-access.service';
 
 @Module({
   imports: [
@@ -119,6 +120,7 @@ import { HandoverAnswers } from './designations/handover-answers';
     // The designation register and the authority's decision on it
     DesignationsService,
     DesignationDecisionsService,
+    NdiAccessService,
     AdoptionDraftsService,
     {
       provide: DESIGNATION_STORE,
