@@ -54,6 +54,7 @@ import {
   NdiServicePrincipal
 } from './designations/designations.types';
 import { DesignationsController } from './designations/designations.controller';
+import { AdoptionDraftsService } from './designations/adoption-drafts.service';
 import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
 import { EmailDesignationNotifier } from './designations/designation-notifier';
 import { RegisterInvitationDesignations } from './designations/invitation-designations.adapter';
@@ -118,6 +119,7 @@ import { HandoverAnswers } from './designations/handover-answers';
     // The designation register and the authority's decision on it
     DesignationsService,
     DesignationDecisionsService,
+    AdoptionDraftsService,
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),
