@@ -198,7 +198,7 @@ export class OrganizationService extends BaseService {
    * @param changedBy The signed-in user making the change
    * @returns User roles update response
    */
-  async updateUserRoles(updateUserDto: UpdateUserRolesDto, userId: string, changedBy: string): Promise<boolean> {
+  async updateUserRoles(updateUserDto: UpdateUserRolesDto, userId: string, changedBy?: string): Promise<boolean> {
     const payload = { orgId: updateUserDto.orgId, roleIds: updateUserDto.orgRoleId, userId, changedBy };
     return this.natsClient.sendNatsMessage(this.serviceProxy, 'update-user-roles', payload);
   }

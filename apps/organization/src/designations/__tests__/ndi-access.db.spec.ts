@@ -2,14 +2,14 @@
  * Removing NDI's access against a real, migrated PostgreSQL database, with Keycloak and email replaced.
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set; it truncates tables, so use only a throwaway database.
  */
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomUUID } from 'crypto';
 import { DesignationDecisionsService } from '../designation-decisions.service';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
-import { DesignationErrorCode } from '../designations.types';
+import { DesignationErrorCode, DesignationStatus } from '../designations.types';
 import { NdiAccessService } from '../ndi-access.service';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
@@ -39,8 +39,10 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
   const TRUNCATE =
     'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts", "foundational_designation_scopes", "foundational_designations", "org_invitations", "user_org_roles" CASCADE';
 
-  /** An ACTIVE designation of the authority, taken through the states the database's trigger allows. */
-  const activeDesignation = async (entityType: string): Promise<string> => {
+  const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'ethr', trustRegistryEntryId: 7 };
+
+  /** Accepted by the authority and waiting to be activated, one step at a time as the database's trigger requires. */
+  const acceptedDesignation = async (entityType: string): Promise<string> => {
     const now = new Date();
     const { id } = await prisma.foundational_designations.create({
       data: {
@@ -54,19 +56,21 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
     const steps = [
       { approvedBy: ids.pema, approvedAt: now },
       { acceptedBy: ids.officer, acceptedAt: now },
-      { orgId: ids.authority },
-      {
-        status: 'ACTIVE',
-        publishingDid: 'did:ethr:0x1234',
-        didMethodAtActivation: 'ethr',
-        trustRegistryEntryId: 7,
-        activatedAt: now,
-        effectiveFrom: now
-      }
+      { orgId: ids.authority }
     ];
     for (const data of steps) {
       await prisma.foundational_designations.update({ where: { id }, data });
     }
+    return id;
+  };
+
+  const activeDesignation = async (entityType: string): Promise<string> => {
+    const id = await acceptedDesignation(entityType);
+    const now = new Date();
+    await prisma.foundational_designations.update({
+      where: { id },
+      data: { ...ACTIVATION, status: 'ACTIVE', activatedAt: now, effectiveFrom: now }
+    });
     return id;
   };
 
@@ -217,6 +221,32 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
     expect(await actionsOn(second)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
   });
 
+  it('records the removal on an accepted designation that is not active yet, and leaves it pending', async () => {
+    const waiting = await acceptedDesignation('partnership');
+
+    await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(await actionsOn(waiting)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED']);
+    expect((await register.get(waiting)).status).toBe(DesignationStatus.PENDING);
+    const [[told]] = notifier.ndiAccessRemoved.mock.calls;
+    expect(told.map(({ id }: { id: string }) => id).sort()).toEqual([designationId, waiting].sort());
+  });
+
+  it('refuses an activation that was submitted while the removal was running', async () => {
+    const waiting = await acceptedDesignation('partnership');
+    let activation: Promise<unknown>;
+    keycloak.removeUserClientRoles.mockImplementationOnce(async () => {
+      activation = register.activate(waiting, ACTIVATION, ids.dorji).catch((error: unknown) => error);
+      // Long enough for the activation to reach the lock this removal holds.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+
+    await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(await activation).toMatchObject({ code: DesignationErrorCode.NOT_ACCEPTED });
+    expect((await register.get(waiting)).status).toBe(DesignationStatus.PENDING);
+  });
+
   it('revokes an invitation the service account has not answered', async () => {
     const invitation = await prisma.org_invitations.create({
       data: {
@@ -248,6 +278,17 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
 
     await access.remove(ids.officer, ids.authority, designationId);
     expect(await principalRoles(ids.authority)).toBe(0);
+  });
+
+  it('succeeds when the account is no longer in Keycloak', async () => {
+    keycloak.getUserClientRoles.mockRejectedValue(
+      new HttpException({ statusCode: 404, error: { error: 'User not found' } }, 404)
+    );
+
+    await access.remove(ids.officer, ids.authority, designationId);
+
+    expect(await principalRoles(ids.authority)).toBe(0);
+    expect(await prisma.adoption_authorisations.count({ where: { status: 'ACTIVE' } })).toBe(0);
   });
 
   it('lets only one of two removals at once through', async () => {

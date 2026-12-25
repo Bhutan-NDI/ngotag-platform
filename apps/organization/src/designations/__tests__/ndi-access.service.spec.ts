@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { EmailDesignationNotifier } from '../designation-notifier';
 import { DesignationError, DesignationErrorCode, DesignationStatus } from '../designations.types';
 import { NdiAccessService } from '../ndi-access.service';
@@ -31,6 +31,8 @@ describe('NdiAccessService.remove', () => {
     $transaction: jest.fn(),
     // eslint-disable-next-line camelcase
     foundational_designations: { findMany: jest.fn() },
+    // eslint-disable-next-line camelcase
+    user_org_roles: { count: jest.fn() },
     organisation: { findUnique: jest.fn() },
     user: { findUnique: jest.fn(), count: jest.fn() }
   };
@@ -71,13 +73,21 @@ describe('NdiAccessService.remove', () => {
     expect(notifier.ndiAccessRemoved).not.toHaveBeenCalled();
   };
 
+  /** Answers the designation query by status, as the database would. */
+  const holdsDesignations = (active: string[], awaiting: string[]): void => {
+    tx.foundational_designations.findMany.mockImplementation(async ({ where }: { where: { status: string } }) =>
+      (DesignationStatus.ACTIVE === where.status ? active : awaiting).map((id) => ({ id }))
+    );
+  };
+
   beforeEach(() => {
     jest.resetAllMocks();
     prisma.$transaction.mockImplementation((work: (client: typeof tx) => Promise<unknown>) => work(tx));
     prisma.organisation.findUnique.mockResolvedValue({ idpId: 'idp-1', name: 'Royal Registry' });
     prisma.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }]);
     prisma.user.count.mockResolvedValue(1);
-    tx.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }]);
+    prisma.user_org_roles.count.mockResolvedValue(2);
+    holdsDesignations(['d1'], []);
     tx.adopted_proof_requests.findMany.mockResolvedValue([{ designationId: 'd1', entityType: 'company', version: 2 }]);
     prisma.user.findUnique.mockResolvedValue({ clientId: 'c', clientSecret: 's' });
     store.using.mockReturnValue(store);
@@ -133,7 +143,7 @@ describe('NdiAccessService.remove', () => {
       { id: 'a2', designationId: 'd2', entityType: 'partnership' }
     ]);
     tx.adoption_authorisations.updateMany.mockResolvedValue({ count: 2 });
-    tx.foundational_designations.findMany.mockResolvedValue([{ id: 'd1' }, { id: 'd2' }]);
+    holdsDesignations(['d1', 'd2'], []);
     tx.adopted_proof_requests.findMany.mockResolvedValue([
       { designationId: 'd1', entityType: 'company', version: 2 },
       { designationId: 'd2', entityType: 'partnership', version: 1 }
@@ -210,11 +220,74 @@ describe('NdiAccessService.remove', () => {
     expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
   });
 
-  it('records nothing and can be tried again when Keycloak fails', async () => {
+  it('is refused when Keycloak fails, without logging what it answered', async () => {
     keycloak.removeUserClientRoles.mockRejectedValue(new Error('secret detail'));
     await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE);
-    expect(store.appendAudit).not.toHaveBeenCalled();
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('secret detail');
+  });
+
+  it('changes Keycloak only after every database write', async () => {
+    store.pendingInvitationsTo.mockResolvedValue([{ id: 'i1', handsOver: false }]);
+    await build().remove('owner', 'o1', 'd1');
+    const [removedAt] = keycloak.removeUserClientRoles.mock.invocationCallOrder;
+    expect(store.revokeInvitation.mock.invocationCallOrder[0]).toBeLessThan(removedAt);
+    expect(store.appendAudit.mock.invocationCallOrder[0]).toBeLessThan(removedAt);
+  });
+
+  it('leaves Keycloak as it was when the audit record cannot be written', async () => {
+    store.appendAudit.mockRejectedValue(new Error('database went away'));
+    await expect(build().remove('owner', 'o1', 'd1')).rejects.toThrow('database went away');
+    expect(keycloak.removeUserClientRoles).not.toHaveBeenCalled();
+  });
+
+  it.each(['User not found', 'Client not found'])(
+    'counts the roles as removed when Keycloak answers "%s"',
+    async (answer) => {
+      keycloak.getUserClientRoles.mockRejectedValue(
+        new HttpException({ statusCode: 404, error: { error: answer } }, 404)
+      );
+      await expect(build().remove('owner', 'o1', 'd1')).resolves.toMatchObject({ id: 'd1' });
+      expect(store.appendAudit).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['a refused connection', 'connect ECONNREFUSED 127.0.0.1:8080'],
+    ['a page from something else', '<html>404 Not Found</html>'],
+    ['an unknown path', { error: 'Unable to find matching target resource method' }]
+  ])('does not count %s, reported as a 404, as removed', async (_name, error) => {
+    keycloak.getUserClientRoles.mockRejectedValue(new HttpException({ statusCode: 404, error }, 404));
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.IDENTITY_PROVIDER_UNAVAILABLE);
+  });
+
+  it('revokes an unanswered invitation even while Keycloak is down', async () => {
+    prisma.user_org_roles.count.mockResolvedValue(0);
+    tx.user_org_roles.findMany.mockResolvedValue([]);
+    tx.adoption_authorisations.findMany.mockResolvedValue([]);
+    store.pendingInvitationsTo.mockResolvedValue([{ id: 'i1', handsOver: false }]);
+    keycloak.getManagementToken.mockRejectedValue(new Error('down'));
+
+    await build().remove('owner', 'o1', 'd1');
+
+    expect(store.revokeInvitation).toHaveBeenCalledTimes(1);
+    expect(keycloak.getManagementToken).not.toHaveBeenCalled();
+  });
+
+  it('asks for a retry when the service account joined after Keycloak was found to be unneeded', async () => {
+    prisma.user_org_roles.count.mockResolvedValue(0);
+    await refused(build().remove('owner', 'o1', 'd1'), DesignationErrorCode.WRONG_STATE);
+  });
+
+  it('locks, records and reports an accepted designation that is still waiting to be activated', async () => {
+    holdsDesignations(['d1'], ['d0']);
+    await build().remove('owner', 'o1', 'd1');
+
+    expect(store.lockForDecision.mock.calls).toEqual([['d0'], ['d1']]);
+    expect(store.appendAudit.mock.calls.map(([entry]) => [entry.subjectId, entry.detail.withdrawn])).toEqual([
+      ['d0', []],
+      ['d1', [{ entityType: 'company', version: 2 }]]
+    ]);
+    expect(store.findByIds).toHaveBeenCalledWith(['d0', 'd1']);
   });
 
   it('leaves Keycloak alone for an organisation without a client there', async () => {
@@ -275,7 +348,7 @@ describe('NdiAccessService.remove', () => {
     });
 
     it('is refused when the designation ended in the meantime', async () => {
-      tx.foundational_designations.findMany.mockResolvedValue([]);
+      holdsDesignations([], []);
       await refused(build().removeMember('admin', 'o1', 'p1'), DesignationErrorCode.WRONG_STATE);
       expect(tx.user_org_roles.deleteMany).not.toHaveBeenCalled();
     });

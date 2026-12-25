@@ -480,6 +480,17 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
       expect(store.state.verifierMembers.size).toBe(0);
     });
 
+    it('checks the access only once the organisation is locked, so a removal cannot slip in between', async () => {
+      const id = await approved();
+      await decisions.accept(officer, authority, id);
+      const designation = jest.spyOn(store, 'lockForDecision');
+      const organisation = jest.spyOn(store, 'lockOrganisation');
+      const granted = jest.spyOn(store, 'ndiAccessGranted');
+      await register.activate(id, ACTIVATION, dorji);
+      expect(designation.mock.invocationCallOrder[0]).toBeLessThan(organisation.mock.invocationCallOrder[0]);
+      expect(organisation.mock.invocationCallOrder[0]).toBeLessThan(granted.mock.invocationCallOrder[0]);
+    });
+
     it('counts a principal who has joined as VERIFIER', async () => {
       const id = await approved();
       await decisions.accept(officer, authority, id);

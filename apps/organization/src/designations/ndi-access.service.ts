@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { AuditTransaction } from '@credebl/audit-chain';
@@ -41,12 +41,20 @@ interface RemovalRequest {
 
 interface IdentityProvider {
   idpId: string;
-  token: string;
+  /** Null when the service account had no Keycloak roles to remove. */
+  token: string | null;
 }
 
 type AdoptedVersion = { entityType: string; version: number | null };
 
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
+
+/** Reads Keycloak's own answer, because the shared HTTP client also reports a refused connection as a 404. */
+const isGoneFromKeycloak = (error: unknown): boolean => {
+  const body = error instanceof HttpException ? (error.getResponse() as { error?: { error?: unknown } }) : null;
+  const answer = body?.error?.error;
+  return 'string' === typeof answer && /^(user|client) not found$/i.test(answer);
+};
 
 /** Lets an authority take NDI's service account out of its organisation without ending the designation. */
 @Injectable()
@@ -92,7 +100,7 @@ export class NdiAccessService {
 
   private async removeAccess(request: RemovalRequest): Promise<void> {
     // Fetched first, so the transaction holds its locks for as few Keycloak calls as possible.
-    const idp = await this.identityProvider(request.userId, request.orgId);
+    const idp = await this.identityProvider(request);
     const affected = await this.prisma.$transaction((tx) => this.removeInTransaction(tx, request, idp), {
       timeout: INVITATION_ANSWER_TX_TIMEOUT_MS
     });
@@ -119,7 +127,8 @@ export class NdiAccessService {
     // Designations before the organisation, as an acceptance locks them, so the two can't deadlock.
     const toLock = new Set([
       ...(designationId ? [designationId] : []),
-      ...(await this.activeDesignationIds(tx, orgId))
+      ...(await this.activeDesignationIds(tx, orgId)),
+      ...(await this.awaitingActivationIds(tx, orgId))
     ]);
     for (const id of [...toLock].sort()) {
       await store.lockForDecision(id);
@@ -141,18 +150,15 @@ export class NdiAccessService {
       throw new DesignationError(E.WRONG_STATE, "NDI's access has already been removed.");
     }
 
-    // Before the commit, so the change is never recorded while Keycloak still lets the account in.
-    if (idp) {
-      await this.dropKeycloakRoles(idp, accounts);
-    }
-
     // Organisation audit records before the designation's, as every other designation change writes them.
     for (const invitation of invitations) {
       if (!(await store.revokeInvitation(invitation.id, orgId, userId, designationId ?? activeIds[0]))) {
         throw new DesignationError(E.WRONG_STATE, "NDI's access has just changed; try again.");
       }
     }
-    const affectedIds = [...new Set([...activeIds, ...withdrawn.keys()])].sort();
+    // An accepted designation relies on the same access, so it can't be activated until the access is restored.
+    const awaitingIds = await this.awaitingActivationIds(tx, orgId);
+    const affectedIds = [...new Set([...activeIds, ...awaitingIds, ...withdrawn.keys()])].sort();
     for (const id of affectedIds) {
       await store.appendAudit({
         actorType: 'USER',
@@ -168,12 +174,28 @@ export class NdiAccessService {
         }
       });
     }
-    return store.findByIds(affectedIds);
+    const affected = await store.findByIds(affectedIds);
+    // Last, because a rollback can't undo it; before the commit, so a removal is never recorded while Keycloak lets the account in.
+    if (idp) {
+      await this.dropKeycloakRoles(idp, accounts);
+    }
+    return affected;
   }
 
-  private async activeDesignationIds(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {
+  private activeDesignationIds(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {
+    return this.designationIds(db, { orgId, status: DesignationStatus.ACTIVE });
+  }
+
+  private awaitingActivationIds(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {
+    return this.designationIds(db, { orgId, status: DesignationStatus.PENDING, acceptedBy: { not: null } });
+  }
+
+  private async designationIds(
+    db: Prisma.TransactionClient,
+    where: Prisma.foundational_designationsWhereInput
+  ): Promise<string[]> {
     const rows = await db.foundational_designations.findMany({
-      where: { orgId, status: DesignationStatus.ACTIVE },
+      where,
       select: { id: true },
       orderBy: { id: 'asc' }
     });
@@ -271,33 +293,58 @@ export class NdiAccessService {
   }
 
   private async dropKeycloakRoles(idp: IdentityProvider, accounts: PrincipalAccount[]): Promise<void> {
+    const { idpId, token } = idp;
     for (const { keycloakUserId } of accounts) {
       if (!keycloakUserId) {
         continue;
       }
+      if (!token) {
+        throw new DesignationError(E.WRONG_STATE, "NDI's access has just changed; try again.");
+      }
       await this.keycloak(async () => {
-        const held = await this.clientRegistration.getUserClientRoles(
-          idp.idpId,
-          idp.token,
-          keycloakUserId,
-          KEYCLOAK_CALL_TIMEOUT_MS
-        );
-        await this.clientRegistration.removeUserClientRoles(
-          idp.idpId,
-          idp.token,
-          keycloakUserId,
-          held.map((role) => ({ id: role.id, name: role.name })),
-          KEYCLOAK_CALL_TIMEOUT_MS
-        );
+        try {
+          await this.dropClientRoles(idpId, token, keycloakUserId);
+        } catch (error) {
+          if (!isGoneFromKeycloak(error)) {
+            throw error;
+          }
+          this.logger.warn("NDI's account or the organisation's client is no longer in Keycloak: no roles to remove");
+        }
       });
     }
   }
 
+  private async dropClientRoles(idpId: string, token: string, keycloakUserId: string): Promise<void> {
+    const held = await this.clientRegistration.getUserClientRoles(
+      idpId,
+      token,
+      keycloakUserId,
+      KEYCLOAK_CALL_TIMEOUT_MS
+    );
+    await this.clientRegistration.removeUserClientRoles(
+      idpId,
+      token,
+      keycloakUserId,
+      held.map((role) => ({ id: role.id, name: role.name })),
+      KEYCLOAK_CALL_TIMEOUT_MS
+    );
+  }
+
   /** Null for an organisation that has no Keycloak client. */
-  private async identityProvider(userId: string, orgId: string): Promise<IdentityProvider | null> {
+  private async identityProvider({ userId, orgId, principalEmail }: RemovalRequest): Promise<IdentityProvider | null> {
     const organisation = await this.prisma.organisation.findUnique({ where: { id: orgId }, select: { idpId: true } });
     if (!organisation?.idpId) {
       return null;
+    }
+    // Without this, Keycloak being down would also stop an owner from revoking an unanswered invitation.
+    const inKeycloak = await this.prisma.user_org_roles.count({
+      where: {
+        orgId,
+        user: { email: { equals: principalEmail, mode: 'insensitive' }, keycloakUserId: { not: null } }
+      }
+    });
+    if (!inKeycloak) {
+      return { idpId: organisation.idpId, token: null };
     }
     const owner = await this.prisma.user.findUnique({
       where: { id: userId },
