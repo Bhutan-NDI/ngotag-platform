@@ -38,6 +38,8 @@ export const DEFAULT_RESULT_TTL_SECONDS = 60;
 export const MAX_TTL_SECONDS = 3600;
 /** Covers delivering a result that lands right at the request deadline. */
 export const REQUEST_DEADLINE_GRACE_SECONDS = 30;
+/** How long startup waits for Redis before it fails. */
+export const REDIS_READY_TIMEOUT_MS = 10_000;
 
 // Compare-and-set: writes only if the session still holds the exact value that was read, so a
 // consumed (deleted) or already-terminal session is never recreated or re-extended.
@@ -74,7 +76,13 @@ export class ProofResponseCodeService implements OnModuleInit, OnModuleDestroy {
     DEFAULT_RESULT_TTL_SECONDS
   );
 
-  onModuleInit(): void {
+  private readonly redisReadyTimeoutMs: number = REDIS_READY_TIMEOUT_MS;
+
+  /**
+   * Resolves once Redis is ready. Nest awaits this before app.listen() subscribes to NATS, so a starting task takes
+   * no request it would have to fail. Throws if Redis isn't ready in time, so the task exits instead of serving.
+   */
+  async onModuleInit(): Promise<void> {
     const retryStrategy = (times: number): number => Math.min(times * 200, 2000);
     // Fail commands immediately while disconnected instead of queueing them. In cluster mode the cluster client's own
     // offline queue and retry strategy apply (ioredis overrides them on each node), so they are set there too.
@@ -84,6 +92,28 @@ export class ProofResponseCodeService implements OnModuleInit, OnModuleDestroy {
     });
     this.client.on('ready', () => this.logger.log('Redis connection ready for response_code sessions'));
     this.client.on('error', (err: Error) => this.logger.warn(`Redis connection error: ${err?.message}`));
+    await this.waitUntilReady(this.client);
+  }
+
+  private async waitUntilReady(client: RedisClient): Promise<void> {
+    let onReady: () => void;
+    let timer: NodeJS.Timeout;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        onReady = resolve;
+        client.once('ready', onReady);
+        timer = setTimeout(
+          () => reject(new Error(`Redis was not ready within ${this.redisReadyTimeoutMs} ms`)),
+          this.redisReadyTimeoutMs
+        );
+      });
+    } catch (error) {
+      client.off('ready', onReady);
+      client.disconnect();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
