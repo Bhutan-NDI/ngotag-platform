@@ -163,6 +163,16 @@ export class TrustRegistryListings {
     return row ? asListing(row) : null;
   }
 
+  /** The listing of the caller's most recently released claim, when the caller holds no open one. */
+  async lastReleasedBy(caller: ListingCaller): Promise<Listing | null> {
+    const claim = await this.prisma.trust_registry_listing_claims.findFirst({
+      where: { callerKind: caller.kind, callerId: caller.id, releasedAt: { not: null } },
+      orderBy: { releasedAt: 'desc' },
+      select: { listing: { select: LISTING_SELECT } }
+    });
+    return claim ? asListing(claim.listing) : null;
+  }
+
   /** §7.3: a new listing, with what the component is doing, and the caller's claim, in one transaction. */
   async recordWithClaim(listing: NewListing, caller: ListingCaller, actorId: string): Promise<Listing> {
     try {

@@ -49,7 +49,7 @@ export type EndOutcome =
   | { outcome: 'ENDED' }
   /** Another claim on the listing is open, so the entry is left as it is (§5.2, FLOW-ORG-02 AC-25). */
   | { outcome: 'KEPT' }
-  /** The caller held no open claim, or the listing has no ending outstanding. */
+  /** The caller has never claimed, or the listing has no ending outstanding: it has ended, or none has started. */
   | { outcome: 'NOTHING_TO_END' }
   | { outcome: 'RETRY'; reason: string }
   /** Not retried until an NDI Platform Admin retries it, or closes it once resolved with NDI core. */
@@ -131,11 +131,19 @@ export class TrustRegistrySync {
    * §7.3 Releasing, for a caller that did not reach ACTIVE (FLOW-ORG-02 `E20`): the claim is released, and if no other
    * claim on the listing is open, the entry is ended from what was recorded, one attempt. A *Stop*, or withdrawing a
    * record that reached ACTIVE, releases nothing (§5.2): the caller does not call this.
+   *
+   * A repeat, once the claim is released, answers for the listing it was on (Tashi's review of #217): another attempt
+   * at an ending still outstanding, HELD while it is held, KEPT while another claim is open, and NOTHING_TO_END only
+   * once it has ended.
    */
   async release(caller: ListingCaller, actorId: string | null): Promise<EndOutcome> {
     const released = await this.listings.release(caller, 'NOT_ACTIVATED', actorId);
     if (!released) {
-      return { outcome: 'NOTHING_TO_END' };
+      const last = await this.listings.lastReleasedBy(caller);
+      if (!last || last.endedAt) {
+        return { outcome: 'NOTHING_TO_END' };
+      }
+      return last.endAction ? this.end(last.id, actorId) : { outcome: 'KEPT' };
     }
     if (!released.endingStarted) {
       return { outcome: 'KEPT' };
@@ -359,11 +367,11 @@ export class TrustRegistrySync {
           status: listing.priorStatus as TrustRegistryEntryStatus
         });
       } else {
-        // TERMINATE, or the undo of a CREATE: the entry is set to TERMINATED.
-        let { entryId } = listing;
-        if (null === entryId) {
-          const landed = await this.registry.findEntry(listing.publishingDid);
-          if (!landed) {
+        // TERMINATE, or the undo of a CREATE: the entry is set to TERMINATED. §7.3 (docs #33): it is looked up first,
+        // and one already TERMINATED, or gone, counts as ended with no write.
+        const found = await this.registry.findEntry(listing.publishingDid);
+        if (null === listing.entryId) {
+          if (!found) {
             // Dev's review of #217: a create that timed out can land a little later. A write in progress holds the
             // ending back, so the listing is closed only once a lookup this long after the ending started is empty.
             const startedAt = await locked.endingStartedAt();
@@ -377,10 +385,16 @@ export class TrustRegistrySync {
             await locked.markEnded();
             return { outcome: 'ENDED' };
           }
-          entryId = landed.id;
-          await locked.setEntryId(entryId);
+          await locked.setEntryId(found.id);
+        } else if (found?.id !== listing.entryId) {
+          // The entry is gone. The registry holds a DID once, so another entry found for it was made since by NDI core,
+          // and is not ours to end.
+          await locked.markEnded();
+          return { outcome: 'ENDED' };
         }
-        await this.registry.updateEntry(entryId, { status: 'TERMINATED' });
+        if ('TERMINATED' !== found.status) {
+          await this.registry.updateEntry(found.id, { status: 'TERMINATED' });
+        }
       }
       await locked.markEnded();
       return { outcome: 'ENDED' };

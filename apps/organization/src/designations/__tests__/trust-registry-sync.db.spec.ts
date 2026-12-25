@@ -674,6 +674,90 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
     it('a caller with no open claim has nothing to release', async () => {
       expect(await sync.release(designation(), ids.admin)).toEqual({ outcome: 'NOTHING_TO_END' });
     });
+
+    it('a repeated release makes another attempt at an ending still outstanding, rather than answering done', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      registry.failures.update = [unreachable()];
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.entryFor(did)?.status).toBe('TERMINATED');
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'NOTHING_TO_END' });
+    });
+
+    it('a repeated release answers for the listing of the latest claim, after the primary DID changed', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      const newDid = `did:ethr:sepolia:0x${randomUUID().replace(/-/g, '')}`;
+      await sync.list(caller, subject({ publishingDid: newDid }), ids.admin);
+      registry.failures.update = [unreachable()];
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.entryFor(newDid)?.status).toBe('TERMINATED');
+      expect(await listingOf(newDid)).toMatchObject({ endedAt: expect.any(Date) });
+    });
+
+    it('a repeated release answers HELD while the ending is held, and KEPT while another claim is open', async () => {
+      const held = designation();
+      await sync.list(held, subject(), ids.admin);
+      registry.failures.update = [new TrustRegistryRefusedError(403, 'organization refused the service token')];
+      expect(await sync.release(held, ids.admin)).toMatchObject({ outcome: 'HELD' });
+      registry.calls = [];
+      expect(await sync.release(held, ids.admin)).toMatchObject({ outcome: 'HELD' });
+      expect(registry.calls).toEqual([]);
+
+      did = `did:ethr:sepolia:0x${randomUUID().replace(/-/g, '')}`;
+      const kept = designation();
+      await sync.list(kept, subject(), ids.admin);
+      await sync.list(accreditation(), subject(), ids.admin);
+      expect(await sync.release(kept, ids.admin)).toEqual({ outcome: 'KEPT' });
+      expect(await sync.release(kept, ids.admin)).toEqual({ outcome: 'KEPT' });
+    });
+
+    it('ends without writing an entry NDI core has already set to TERMINATED', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      (registry.entryFor(did) as TrustRegistryEntry).status = 'TERMINATED';
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find']);
+      expect(await listingOf()).toMatchObject({ endAction: 'UNDO', endedAt: expect.any(Date), heldAt: null });
+    });
+
+    it('ends without writing an entry NDI core has removed, rather than holding it for an administrator', async () => {
+      registry.add('Royal Registry (old)', did, 'CURRENT');
+      await sync.list(designation(), subject(), ids.admin);
+      const { id, entryId } = await listingOf();
+      registry.entries.delete(entryId as number);
+      registry.calls = [];
+
+      expect(await sync.delist(id, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find']);
+      expect(await listingOf()).toMatchObject({ endAction: 'TERMINATE', endedAt: expect.any(Date), heldAt: null });
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(0);
+    });
+
+    it('leaves alone an entry NDI core has since made for the DID, and ends the listing', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      const { entryId } = await listingOf();
+      registry.entries.delete(entryId as number);
+      const theirs = registry.add('Royal Registry', did, 'CURRENT');
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find']);
+      expect(registry.entryFor(did)).toEqual(theirs);
+      expect(await listingOf()).toMatchObject({ entryId, endedAt: expect.any(Date) });
+    });
   });
 
   describe('the rules the tables enforce (EW-FLOW4-SD §7.3)', () => {
