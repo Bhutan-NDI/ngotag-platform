@@ -16,7 +16,6 @@ export const TRUST_REGISTRY_LISTING = 'TRUST_REGISTRY_LISTING';
 
 /** Step 4. `PrincipalAcceptance` satisfies it; its errors carry a `code`. */
 export interface PrincipalAcceptancePort {
-  isConfigured(): boolean;
   accept(orgId: string): Promise<'ACCEPTED' | 'ALREADY_ACCEPTED'>;
 }
 

@@ -57,6 +57,8 @@ interface IdentityProvider {
   token: string | null;
 }
 
+type RestoreAcceptance = PrincipalAcceptancePort & { isConfigured(): boolean };
+
 type AdoptedVersion = { entityType: string; version: number | null };
 
 const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'UnknownError');
@@ -80,7 +82,7 @@ export class NdiAccessService {
     @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal,
     private readonly logger: Logger,
     @Inject(IDENTITY_CONFIRMATION_CHECK) private readonly identity: IdentityConfirmationCheck,
-    @Inject(PRINCIPAL_ACCEPTANCE) private readonly acceptance: PrincipalAcceptancePort
+    @Inject(PRINCIPAL_ACCEPTANCE) private readonly acceptance: RestoreAcceptance
   ) {}
 
   async remove(userId: string, orgId: string, designationId: string): Promise<AuthorityDesignationView> {
