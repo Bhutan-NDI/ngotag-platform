@@ -9,52 +9,61 @@ datasource db {
 }
 
 model user {
-  id                     String                   @id(map: "PK_cace4a159ff9f2512dd42373760") @default(uuid()) @db.Uuid
-  createDateTime         DateTime                 @default(now()) @db.Timestamptz(6)
-  lastChangedDateTime    DateTime                 @default(now()) @db.Timestamptz(6)
-  firstName              String?                  @db.VarChar(500)
-  lastName               String?                  @db.VarChar(500)
-  email                  String?                  @unique(map: "UQ_e12875dfb3b1d92d7d7c5377e22") @db.VarChar(500)
-  username               String?                  @unique(map: "UQ_username") @db.VarChar(255)
-  verificationCode       String?                  @db.VarChar(500)
-  isEmailVerified        Boolean                  @default(false)
+  id                                   String                            @id(map: "PK_cace4a159ff9f2512dd42373760") @default(uuid()) @db.Uuid
+  createDateTime                       DateTime                          @default(now()) @db.Timestamptz(6)
+  lastChangedDateTime                  DateTime                          @default(now()) @db.Timestamptz(6)
+  firstName                            String?                           @db.VarChar(500)
+  lastName                             String?                           @db.VarChar(500)
+  email                                String?                           @unique(map: "UQ_e12875dfb3b1d92d7d7c5377e22") @db.VarChar(500)
+  username                             String?                           @unique(map: "UQ_username") @db.VarChar(255)
+  verificationCode                     String?                           @db.VarChar(500)
+  isEmailVerified                      Boolean                           @default(false)
   // Marked once per environment by an operator; a partial unique index (raw SQL migration) allows only one.
-  isRootAccount          Boolean                  @default(false)
-  supabaseUserId         String?                  @db.VarChar(500)
-  keycloakUserId         String?                  @db.VarChar(500)
-  clientId               String?                  @db.VarChar(500)
-  clientSecret           String?                  @db.VarChar(500)
-  profileImg             String?
-  fidoUserId             String?                  @db.VarChar(1000)
-  isFidoVerified         Boolean                  @default(false)
-  publicProfile          Boolean                  @default(false)
-  password               String?                  @db.VarChar
-  identityAnchor         user_identity_anchor?
-  identityConfirmations  identity_confirmation_requests[]
-  orgInvitations         org_invitations[]
-  user_activities        user_activity[]
-  userDevices            user_devices[]
-  userOrgRoles           user_org_roles[]
-  token                  token[]
-  setPasswordToken       user_set_password_token?
-  user_role_mapping      user_role_mapping[]
-  cloud_wallet_user_info cloud_wallet_user_info[]
-  accounts               account[]
-  sessions               session[]
-  ecosystemInvitations   ecosystem_invitations[]
-  ecosystemOrgs          ecosystem_orgs[]
-  marketplaceSubscriptions marketplace_subscription[]
-  organisationInvitationsCreated  organisation_invitations[] @relation("organisation_invitations_createdBy")
-  organisationInvitationsApproved organisation_invitations[] @relation("organisation_invitations_approvedBy")
-  organisationInvitationsRejected organisation_invitations[] @relation("organisation_invitations_rejectedBy")
-  organisationInvitationsInfoRequested organisation_invitations[] @relation("organisation_invitations_infoRequestedBy")
-  organisationInvitationsAccepted organisation_invitations[] @relation("organisation_invitations_acceptedBy")
-  organisationInvitationsRevoked  organisation_invitations[] @relation("organisation_invitations_revokedBy")
-  designationsProposed            foundational_designations[] @relation("foundational_designations_createdBy")
-  designationsApproved            foundational_designations[] @relation("foundational_designations_approvedBy")
-  designationsAccepted            foundational_designations[] @relation("foundational_designations_acceptedBy")
-  designationsWithdrawn           foundational_designations[] @relation("foundational_designations_withdrawnBy")
-  designationScopesCreated        foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
+  isRootAccount                        Boolean                           @default(false)
+  supabaseUserId                       String?                           @db.VarChar(500)
+  keycloakUserId                       String?                           @db.VarChar(500)
+  clientId                             String?                           @db.VarChar(500)
+  clientSecret                         String?                           @db.VarChar(500)
+  profileImg                           String?
+  fidoUserId                           String?                           @db.VarChar(1000)
+  isFidoVerified                       Boolean                           @default(false)
+  publicProfile                        Boolean                           @default(false)
+  password                             String?                           @db.VarChar
+  identityAnchor                       user_identity_anchor?
+  identityConfirmations                identity_confirmation_requests[]
+  orgInvitations                       org_invitations[]
+  user_activities                      user_activity[]
+  userDevices                          user_devices[]
+  userOrgRoles                         user_org_roles[]
+  token                                token[]
+  setPasswordToken                     user_set_password_token?
+  user_role_mapping                    user_role_mapping[]
+  cloud_wallet_user_info               cloud_wallet_user_info[]
+  accounts                             account[]
+  sessions                             session[]
+  ecosystemInvitations                 ecosystem_invitations[]
+  ecosystemOrgs                        ecosystem_orgs[]
+  marketplaceSubscriptions             marketplace_subscription[]
+  organisationInvitationsCreated       organisation_invitations[]        @relation("organisation_invitations_createdBy")
+  organisationInvitationsApproved      organisation_invitations[]        @relation("organisation_invitations_approvedBy")
+  organisationInvitationsRejected      organisation_invitations[]        @relation("organisation_invitations_rejectedBy")
+  organisationInvitationsInfoRequested organisation_invitations[]        @relation("organisation_invitations_infoRequestedBy")
+  organisationInvitationsAccepted      organisation_invitations[]        @relation("organisation_invitations_acceptedBy")
+  organisationInvitationsRevoked       organisation_invitations[]        @relation("organisation_invitations_revokedBy")
+  designationsProposed                 foundational_designations[]       @relation("foundational_designations_createdBy")
+  designationsApproved                 foundational_designations[]       @relation("foundational_designations_approvedBy")
+  designationsAccepted                 foundational_designations[]       @relation("foundational_designations_acceptedBy")
+  designationsWithdrawn                foundational_designations[]       @relation("foundational_designations_withdrawnBy")
+  designationsInfoRequested            foundational_designations[]       @relation("foundational_designations_infoRequestedBy")
+  designationScopesCreated             foundational_designation_scopes[] @relation("foundational_designation_scopes_createdBy")
+  proofRequestDraftsCreated            proof_request_drafts[]            @relation("proof_request_drafts_createdBy")
+  templatesAdopted                     adopted_credential_templates[]    @relation("adopted_credential_templates_adoptedBy")
+  templatesWithdrawn                   adopted_credential_templates[]    @relation("adopted_credential_templates_withdrawnBy")
+  proofRequestsAdopted                 adopted_proof_requests[]          @relation("adopted_proof_requests_adoptedBy")
+  proofRequestsWithdrawn               adopted_proof_requests[]          @relation("adopted_proof_requests_withdrawnBy")
+  authorisationsGranted                adoption_authorisations[]         @relation("adoption_authorisations_grantedBy")
+  authorisationsHeld                   adoption_authorisations[]         @relation("adoption_authorisations_principalUserId")
+  authorisationsWithdrawn              adoption_authorisations[]         @relation("adoption_authorisations_withdrawnBy")
 }
 
 model account {
@@ -148,51 +157,51 @@ model user_org_roles {
 }
 
 model organisation {
-  id                    String                  @id @default(uuid()) @db.Uuid
-  createDateTime        DateTime                @default(now()) @db.Timestamptz(6)
-  createdBy             String                  @db.Uuid
-  lastChangedDateTime   DateTime                @default(now()) @db.Timestamptz(6)
-  lastChangedBy         String                  @db.Uuid
-  name                  String?                 @db.VarChar(500)
-  description           String?                 @db.VarChar(500)
-  orgSlug               String?                 @unique
-  logoUrl               String?
-  website               String?                 @db.VarChar
-  publicProfile         Boolean                 @default(false)
-  idpId                 String?                 @db.VarChar(500)
-  clientId              String?                 @db.VarChar(500)
-  clientSecret          String?                 @db.VarChar(500)
-  registrationNumber    String?                 @db.VarChar(100)
-  appLaunchDetails      Json?
+  id                        String                      @id @default(uuid()) @db.Uuid
+  createDateTime            DateTime                    @default(now()) @db.Timestamptz(6)
+  createdBy                 String                      @db.Uuid
+  lastChangedDateTime       DateTime                    @default(now()) @db.Timestamptz(6)
+  lastChangedBy             String                      @db.Uuid
+  name                      String?                     @db.VarChar(500)
+  description               String?                     @db.VarChar(500)
+  orgSlug                   String?                     @unique
+  logoUrl                   String?
+  website                   String?                     @db.VarChar
+  publicProfile             Boolean                     @default(false)
+  idpId                     String?                     @db.VarChar(500)
+  clientId                  String?                     @db.VarChar(500)
+  clientSecret              String?                     @db.VarChar(500)
+  registrationNumber        String?                     @db.VarChar(100)
+  appLaunchDetails          Json?
   // Set by migration or bootstrap only; database triggers refuse renaming, deleting or unprotecting, and reserve the name.
-  isProtected           Boolean                 @default(false)
-  countryId             Int?
-  countries             countries?              @relation(fields: [countryId], references: [id])
-  stateId               Int?
-  states                states?                 @relation(fields: [stateId], references: [id])
-  cityId                Int?
-  cities                cities?                 @relation(fields: [cityId], references: [id])
-  connections            connections[]
-  credentials            credentials[]
-  org_agents             org_agents[]
-  orgInvitations         org_invitations[]
-  presentations          presentations[]
-  schema                 schema[]
-  user_activities        user_activity[]
-  userOrgRoles           user_org_roles[]
-  agent_invitations      agent_invitations[]
-  credential_definition  credential_definition[]
-  file_upload            file_upload[]
-  oid4vc_credentials     oid4vc_credentials[]
-  oid4vp_presentations   oid4vp_presentations[]
-  verification_templates verification_templates[]
-  intent_templates       intent_templates[]
-  intent_notices         intent_notices[]
-  ecosystemOrgs          ecosystem_orgs[]
-  ecosystem_invitations  ecosystem_invitations[]
-  status_list_allocations status_list_allocation[]
+  isProtected               Boolean                     @default(false)
+  countryId                 Int?
+  countries                 countries?                  @relation(fields: [countryId], references: [id])
+  stateId                   Int?
+  states                    states?                     @relation(fields: [stateId], references: [id])
+  cityId                    Int?
+  cities                    cities?                     @relation(fields: [cityId], references: [id])
+  connections               connections[]
+  credentials               credentials[]
+  org_agents                org_agents[]
+  orgInvitations            org_invitations[]
+  presentations             presentations[]
+  schema                    schema[]
+  user_activities           user_activity[]
+  userOrgRoles              user_org_roles[]
+  agent_invitations         agent_invitations[]
+  credential_definition     credential_definition[]
+  file_upload               file_upload[]
+  oid4vc_credentials        oid4vc_credentials[]
+  oid4vp_presentations      oid4vp_presentations[]
+  verification_templates    verification_templates[]
+  intent_templates          intent_templates[]
+  intent_notices            intent_notices[]
+  ecosystemOrgs             ecosystem_orgs[]
+  ecosystem_invitations     ecosystem_invitations[]
+  status_list_allocations   status_list_allocation[]
   issued_oid4vc_credentials issued_oid4vc_credentials[]
-  oidc_issuer oidc_issuer[] 
+  oidc_issuer               oidc_issuer[]
   marketplaceSubscriptions  marketplace_subscription[]
   marketplaceUsageEvents    marketplace_usage_event[]
   billingUsageEvents        billing_usage_event[]
@@ -201,19 +210,21 @@ model organisation {
 }
 
 model org_invitations {
-  id                  String       @id @default(uuid()) @db.Uuid
-  createDateTime      DateTime     @default(now()) @db.Timestamptz(6)
-  createdBy           String       @db.Uuid
-  lastChangedDateTime DateTime     @default(now()) @db.Timestamptz(6)
-  lastChangedBy       String       @db.Uuid
-  deletedAt           DateTime?    @db.Timestamp(6)
-  userId              String       @db.Uuid
-  orgId               String       @db.Uuid
+  id                  String                      @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime                    @default(now()) @db.Timestamptz(6)
+  createdBy           String                      @db.Uuid
+  lastChangedDateTime DateTime                    @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String                      @db.Uuid
+  deletedAt           DateTime?                   @db.Timestamp(6)
+  userId              String                      @db.Uuid
+  orgId               String                      @db.Uuid
   status              String
   orgRoles            String[]
   email               String?
-  organisation        organisation @relation(fields: [orgId], references: [id])
-  user                user         @relation(fields: [userId], references: [id])
+  organisation        organisation                @relation(fields: [orgId], references: [id])
+  user                user                        @relation(fields: [userId], references: [id])
+  /// Kind E designations this invitation hands over (FLOW-ORG-02 A1a).
+  handoverOf          foundational_designations[]
 }
 
 /// Kind O (agency official) and Kind A (platform administrator) invitations — FLOW-ONB-02 Annex C.
@@ -270,13 +281,13 @@ model organisation_invitations {
   voidedAt            DateTime? @db.Timestamptz(6)
   voidReason          String?
 
-  creator       user          @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
-  approver      user?         @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
-  rejecter      user?         @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
-  infoRequester user?         @relation("organisation_invitations_infoRequestedBy", fields: [infoRequestedBy], references: [id], onDelete: Restrict)
-  acceptor      user?         @relation("organisation_invitations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
-  revoker       user?         @relation("organisation_invitations_revokedBy", fields: [revokedBy], references: [id], onDelete: Restrict)
-  registeredOrg organisation? @relation(fields: [registeredOrgId], references: [id], onDelete: Restrict)
+  creator       user                       @relation("organisation_invitations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  approver      user?                      @relation("organisation_invitations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  rejecter      user?                      @relation("organisation_invitations_rejectedBy", fields: [rejectedBy], references: [id], onDelete: Restrict)
+  infoRequester user?                      @relation("organisation_invitations_infoRequestedBy", fields: [infoRequestedBy], references: [id], onDelete: Restrict)
+  acceptor      user?                      @relation("organisation_invitations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
+  revoker       user?                      @relation("organisation_invitations_revokedBy", fields: [revokedBy], references: [id], onDelete: Restrict)
+  registeredOrg organisation?              @relation(fields: [registeredOrgId], references: [id], onDelete: Restrict)
   designation   foundational_designations? @relation(fields: [designationId], references: [id], onDelete: Restrict)
 
   @@index([status, expiresAt])
@@ -289,29 +300,41 @@ model organisation_invitations {
 /// control evidence, so every foreign key is ON DELETE RESTRICT. The status rules, the one-ACTIVE-per-entity-type
 /// rule and the CHECK constraints are added by hand in the migration.
 model foundational_designations {
-  id                    String    @id @default(uuid()) @db.Uuid
-  createDateTime        DateTime  @default(now()) @db.Timestamptz(6)
+  id                       String    @id @default(uuid()) @db.Uuid
+  createDateTime           DateTime  @default(now()) @db.Timestamptz(6)
   /// The proposer.
-  createdBy             String    @db.Uuid
-  lastChangedDateTime   DateTime  @default(now()) @db.Timestamptz(6)
-  lastChangedBy         String    @db.Uuid
+  createdBy                String    @db.Uuid
+  lastChangedDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy            String    @db.Uuid
   /// NEW_ORGANISATION (Kind N) · EXISTING_ORGANISATION (Kind E)
-  kind                  String
+  kind                     String
   /// PENDING · ACTIVE · WITHDRAWN
-  status                String    @default("PENDING")
+  status                   String    @default("PENDING")
   /// Kind N: null until the organisation is registered, then set once. Kind E: set at the proposal.
-  orgId                 String?   @db.Uuid
+  orgId                    String?   @db.Uuid
   /// The statutory or executive basis relied on: free text with a reference.
-  legalBasis            String
-  approvedBy            String?   @db.Uuid
-  approvedAt            DateTime? @db.Timestamptz(6)
-  acceptedBy            String?   @db.Uuid
-  acceptedAt            DateTime? @db.Timestamptz(6)
+  legalBasis               String
+  approvedBy               String?   @db.Uuid
+  approvedAt               DateTime? @db.Timestamptz(6)
+  acceptedBy               String?   @db.Uuid
+  acceptedAt               DateTime? @db.Timestamptz(6)
+  /// Kind E: the approver's latest question to the proposer, and the reply. Fixed once approved.
+  infoRequestedBy          String?   @db.Uuid
+  infoRequestedAt          DateTime? @db.Timestamptz(6)
+  infoRequest              String?
+  infoRespondedAt          DateTime? @db.Timestamptz(6)
+  infoResponse             String?
+  /// Kind E: the authority's official, lower-cased and trimmed. Fixed at the proposal.
+  officialEmail            String?   @db.VarChar(500)
+  /// Kind E: the official's name, as agreed with the authority, trimmed. Fixed at the proposal.
+  officialName             String?   @db.VarChar(500)
+  /// Kind E: the OWNER invitation sent to the official on approval. Set once; null again if the platform deletes it.
+  handoverInvitationId     String?   @db.Uuid
   /// The authority's primary DID when activated, and its method.
-  publishingDid         String?   @db.VarChar
-  didMethodAtActivation String?   @db.VarChar
+  publishingDid            String?   @db.VarChar
+  didMethodAtActivation    String?   @db.VarChar
   /// The authority's NDI Trust Registry entry, set before activation.
-  trustRegistryEntryId  Int?
+  trustRegistryEntryId     Int?
   /// CREATE · UPDATE: what the Trust Registry listing is doing, recorded while PENDING before its first write. Never overwritten.
   trustRegistryAction      String?
   /// For UPDATE: the entry's name and status before the listing changed them, so the undo can restore them.
@@ -322,28 +345,34 @@ model foundational_designations {
   trustRegistryLastError   String?
   /// When the undo of a listing that did not reach ACTIVE completed. Set once.
   trustRegistryUndoneAt    DateTime? @db.Timestamptz(6)
-  activatedAt           DateTime? @db.Timestamptz(6)
-  effectiveFrom         DateTime? @db.Timestamptz(6)
-  effectiveTo           DateTime? @db.Timestamptz(6)
+  activatedAt              DateTime? @db.Timestamptz(6)
+  effectiveFrom            DateTime? @db.Timestamptz(6)
+  effectiveTo              DateTime? @db.Timestamptz(6)
   /// Null only when the system ends it with its invitation (INVITATION_EXPIRED).
-  withdrawnBy           String?   @db.Uuid
-  withdrawnAt           DateTime? @db.Timestamptz(6)
+  withdrawnBy              String?   @db.Uuid
+  withdrawnAt              DateTime? @db.Timestamptz(6)
   /// REFUSED · DECLINED · HANDOVER_DECLINED · INVITATION_EXPIRED · WITHDRAWN_BY_NDI
-  withdrawReason        String?
+  withdrawReason           String?
   /// The person's own words.
-  reason                String?
+  reason                   String?
   /// ORGANISATION (the entity wallet) or PERSON (the citizen wallet). Fixed at the proposal.
-  holderType            String    @default("ORGANISATION")
+  holderType               String    @default("ORGANISATION")
 
-  proposer     user          @relation("foundational_designations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
-  approver     user?         @relation("foundational_designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
-  acceptor     user?         @relation("foundational_designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
-  withdrawer   user?         @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
-  organisation organisation? @relation(fields: [orgId], references: [id], onDelete: Restrict)
-  scope        foundational_designation_scopes[] @relation("foundational_designation_scopes_status")
-  holderScope  foundational_designation_scopes[] @relation("foundational_designation_scopes_holderType")
+  proposer             user                              @relation("foundational_designations_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  approver             user?                             @relation("foundational_designations_approvedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  acceptor             user?                             @relation("foundational_designations_acceptedBy", fields: [acceptedBy], references: [id], onDelete: Restrict)
+  withdrawer           user?                             @relation("foundational_designations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+  infoRequester        user?                             @relation("foundational_designations_infoRequestedBy", fields: [infoRequestedBy], references: [id], onDelete: Restrict)
+  handoverInvitation   org_invitations?                  @relation(fields: [handoverInvitationId], references: [id], onDelete: SetNull)
+  organisation         organisation?                     @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  scope                foundational_designation_scopes[] @relation("foundational_designation_scopes_status")
+  holderScope          foundational_designation_scopes[] @relation("foundational_designation_scopes_holderType")
   /// Kind N: the Kind O invitation that created it.
-  invitation   organisation_invitations?
+  invitation           organisation_invitations?
+  proofRequestDrafts   proof_request_drafts[]
+  adoptedTemplates     adopted_credential_templates[]
+  adoptedProofRequests adopted_proof_requests[]
+  authorisations       adoption_authorisations[]
 
   @@unique([id, status])
   @@unique([id, holderType])
@@ -370,6 +399,115 @@ model foundational_designation_scopes {
 
   @@unique([designationId, entityType, credentialType])
   @@index([entityType])
+}
+
+/// A proof request NDI has drafted and reviewed, offered to the authority's officer (EW-FLOW5-SD A.3).
+/// Never changed but for its status; a revision is a new row.
+model proof_request_drafts {
+  id                 String   @id @default(uuid()) @db.Uuid
+  createDateTime     DateTime @default(now()) @db.Timestamptz(6)
+  createdBy          String   @db.Uuid
+  designationId      String   @db.Uuid
+  entityType         String   @db.VarChar
+  requestDefinition  Json
+  /// What is asked and why, as the officer reads it.
+  purpose            String
+  /// The artefact agreement the draft came from (EW-FLOW5-SD D22).
+  agreementReference String
+  reviewedBy         String
+  reviewedAt         DateTime @db.Date
+  /// OFFERED · ADOPTED · SUPERSEDED
+  status             String   @default("OFFERED")
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  drafter     user                      @relation("proof_request_drafts_createdBy", fields: [createdBy], references: [id], onDelete: Restrict)
+  adoptions   adopted_proof_requests[]
+
+  @@index([designationId, entityType, status])
+}
+
+/// The SD-JWT credential template an authority adopted for an entity type, with what it held then (ADR-003).
+model adopted_credential_templates {
+  id                   String    @id @default(uuid()) @db.Uuid
+  createDateTime       DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy            String    @db.Uuid
+  lastChangedDateTime  DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy        String    @db.Uuid
+  designationId        String    @db.Uuid
+  entityType           String    @db.VarChar
+  credentialTemplateId String
+  vct                  String    @db.VarChar
+  templateDefinition   Json
+  adoptedBy            String    @db.Uuid
+  adoptedAt            DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status               String    @default("ACTIVE")
+  withdrawnBy          String?   @db.Uuid
+  withdrawnAt          DateTime? @db.Timestamptz(6)
+
+  designation        foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  credentialTemplate credential_templates      @relation(fields: [credentialTemplateId], references: [id], onDelete: Restrict)
+  adopter            user                      @relation("adopted_credential_templates_adoptedBy", fields: [adoptedBy], references: [id], onDelete: Restrict)
+  withdrawer         user?                     @relation("adopted_credential_templates_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@index([designationId, entityType, status])
+  @@index([credentialTemplateId])
+}
+
+/// The proof request an authority adopted, one immutable row per version (EW-FLOW5-SD §4.3).
+model adopted_proof_requests {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  version             Int
+  requestDefinition   Json
+  purpose             String
+  draftId             String    @db.Uuid
+  adoptedBy           String    @db.Uuid
+  adoptedAt           DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status              String    @default("ACTIVE")
+  withdrawnBy         String?   @db.Uuid
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  draft       proof_request_drafts      @relation(fields: [draftId], references: [id], onDelete: Restrict)
+  adopter     user                      @relation("adopted_proof_requests_adoptedBy", fields: [adoptedBy], references: [id], onDelete: Restrict)
+  withdrawer  user?                     @relation("adopted_proof_requests_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@unique([designationId, entityType, version])
+  @@index([designationId, entityType, status])
+}
+
+/// The authority's permission for the service principal, per entity type (EW-FLOW5-SD §4.4).
+/// A withdrawn row is never reactivated; restoring writes a new one.
+model adoption_authorisations {
+  id                  String    @id @default(uuid()) @db.Uuid
+  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
+  createdBy           String    @db.Uuid
+  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String    @db.Uuid
+  designationId       String    @db.Uuid
+  entityType          String    @db.VarChar
+  principalUserId     String    @db.Uuid
+  permittedPurpose    String
+  grantedBy           String    @db.Uuid
+  grantedAt           DateTime  @db.Timestamptz(6)
+  /// ACTIVE · WITHDRAWN
+  status              String    @default("ACTIVE")
+  withdrawnBy         String?   @db.Uuid
+  withdrawnAt         DateTime? @db.Timestamptz(6)
+
+  designation foundational_designations @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  principal   user                      @relation("adoption_authorisations_principalUserId", fields: [principalUserId], references: [id], onDelete: Restrict)
+  grantor     user                      @relation("adoption_authorisations_grantedBy", fields: [grantedBy], references: [id], onDelete: Restrict)
+  withdrawer  user?                     @relation("adoption_authorisations_withdrawnBy", fields: [withdrawnBy], references: [id], onDelete: Restrict)
+
+  @@index([designationId, entityType, status])
 }
 
 model user_devices {
@@ -405,39 +543,39 @@ model platform_config {
 }
 
 model org_agents {
-  id                  String              @id @default(uuid()) @db.Uuid
-  createDateTime      DateTime            @default(now()) @db.Timestamptz(6)
-  createdBy           String              @db.Uuid
-  lastChangedDateTime DateTime            @default(now()) @db.Timestamptz(6)
-  lastChangedBy       String              @db.Uuid
-  orgDid              String?             @db.VarChar
-  verkey              String?             @db.VarChar
-  agentEndPoint       String?             @db.VarChar
-  agentId             String?             @db.Uuid
-  isDidPublic         Boolean?
-  agentSpinUpStatus   Int?
-  agentOptions        Bytes?
-  walletName          String?             @db.VarChar
-  tenantId            String?
-  apiKey              String?
-  agentsTypeId        String?             @db.Uuid
-  orgId               String?             @unique @db.Uuid
-  orgAgentTypeId      String?             @db.Uuid
-  ledgerId            String?             @db.Uuid
-  didDocument         Json?
-  webhookSecret       String?             @db.VarChar
-  agent_invitations   agent_invitations[]
-  agents              agents?             @relation(fields: [agentId], references: [id])
-  agents_type         agents_type?        @relation(fields: [agentsTypeId], references: [id])
-  ledgers             ledgers?            @relation(fields: [ledgerId], references: [id])
-  org_agent_type      org_agents_type?    @relation(fields: [orgAgentTypeId], references: [id])
-  organisation        organisation?       @relation(fields: [orgId], references: [id])
-  webhookUrl          String?             @db.VarChar
-  redirectUriAllowlist String?            @db.VarChar
-  org_dids            org_dids[]
-  oidc_issuer         oidc_issuer[]
-  x509_certificates   x509_certificates[]
-  oid4vp_verifiers    oid4vp_verifier[]
+  id                   String              @id @default(uuid()) @db.Uuid
+  createDateTime       DateTime            @default(now()) @db.Timestamptz(6)
+  createdBy            String              @db.Uuid
+  lastChangedDateTime  DateTime            @default(now()) @db.Timestamptz(6)
+  lastChangedBy        String              @db.Uuid
+  orgDid               String?             @db.VarChar
+  verkey               String?             @db.VarChar
+  agentEndPoint        String?             @db.VarChar
+  agentId              String?             @db.Uuid
+  isDidPublic          Boolean?
+  agentSpinUpStatus    Int?
+  agentOptions         Bytes?
+  walletName           String?             @db.VarChar
+  tenantId             String?
+  apiKey               String?
+  agentsTypeId         String?             @db.Uuid
+  orgId                String?             @unique @db.Uuid
+  orgAgentTypeId       String?             @db.Uuid
+  ledgerId             String?             @db.Uuid
+  didDocument          Json?
+  webhookSecret        String?             @db.VarChar
+  agent_invitations    agent_invitations[]
+  agents               agents?             @relation(fields: [agentId], references: [id])
+  agents_type          agents_type?        @relation(fields: [agentsTypeId], references: [id])
+  ledgers              ledgers?            @relation(fields: [ledgerId], references: [id])
+  org_agent_type       org_agents_type?    @relation(fields: [orgAgentTypeId], references: [id])
+  organisation         organisation?       @relation(fields: [orgId], references: [id])
+  webhookUrl           String?             @db.VarChar
+  redirectUriAllowlist String?             @db.VarChar
+  org_dids             org_dids[]
+  oidc_issuer          oidc_issuer[]
+  x509_certificates    x509_certificates[]
+  oid4vp_verifiers     oid4vp_verifier[]
 }
 
 model org_agent_migrations {
@@ -890,11 +1028,10 @@ model oidc_issuer {
   templates                   credential_templates[]
   batchCredentialIssuanceSize Int                    @default(0)
 
-  orgId     String?  @db.Uuid
-  isPrimary Boolean  @default(false)
+  orgId     String? @db.Uuid
+  isPrimary Boolean @default(false)
 
   organisation organisation? @relation(fields: [orgId], references: [id])
-
 
   @@index([orgAgentId])
 }
@@ -912,7 +1049,7 @@ model oid4vc_credentials {
   lastChangedBy              String   @db.Uuid
   credentialConfigurationIds String[]
   issuedCredentials          String[]
-  publicIssuerId              String
+  publicIssuerId             String
 
   organisation organisation @relation(fields: [orgId], references: [id], onDelete: Restrict)
 
@@ -920,32 +1057,32 @@ model oid4vc_credentials {
 }
 
 model oid4vp_presentations {
-  id                    String   @id @default(uuid()) @db.Uuid
-  orgId                 String   @db.Uuid
-  verificationSessionId String   @unique
+  id                    String       @id @default(uuid()) @db.Uuid
+  orgId                 String       @db.Uuid
+  verificationSessionId String       @unique
   presentationId        String
   state                 String
   contextCorrelationId  String
-  createdBy             String   @db.Uuid
-  createDateTime        DateTime @default(now()) @db.Timestamptz(6)
-  lastChangedDateTime   DateTime @default(now()) @db.Timestamptz(6)
-  lastChangedBy         String   @db.Uuid
-  publicVerifierId    String
-  organisation organisation @relation(fields: [orgId], references: [id])
+  createdBy             String       @db.Uuid
+  createDateTime        DateTime     @default(now()) @db.Timestamptz(6)
+  lastChangedDateTime   DateTime     @default(now()) @db.Timestamptz(6)
+  lastChangedBy         String       @db.Uuid
+  publicVerifierId      String
+  organisation          organisation @relation(fields: [orgId], references: [id])
 }
 
 model status_list_allocation {
-  id              String   @id @default(uuid()) @db.Uuid
-  orgId           String   @db.Uuid
-  issuerDid       String
-  listId          String   @unique @db.Uuid
-  listSize        Int      @default(131072)
-  allocatedCount  Int      @default(0)
-  bitmap          Bytes
-  isActive        Boolean  @default(true)
-  createDateTime  DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt       DateTime @updatedAt
-  organisation    organisation @relation(fields: [orgId], references: [id])
+  id             String       @id @default(uuid()) @db.Uuid
+  orgId          String       @db.Uuid
+  issuerDid      String
+  listId         String       @unique @db.Uuid
+  listSize       Int          @default(131072)
+  allocatedCount Int          @default(0)
+  bitmap         Bytes
+  isActive       Boolean      @default(true)
+  createDateTime DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt
+  organisation   organisation @relation(fields: [orgId], references: [id])
 
   @@index([orgId, isActive])
 }
@@ -985,11 +1122,12 @@ model credential_templates {
   issuerId String      @db.Uuid
   issuer   oidc_issuer @relation(fields: [issuerId], references: [id])
 
-  noticeUrl    String?
+  noticeUrl String?
 
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  createdAt    DateTime                       @default(now())
+  updatedAt    DateTime                       @updatedAt
   signerOption SignerOption
+  adoptions    adopted_credential_templates[]
 }
 
 model x509_certificates {
@@ -1005,7 +1143,7 @@ model x509_certificates {
   expiry            DateTime
   certificateBase64 String
   isImported        Boolean  @default(false)
-  keyId     String?
+  keyId             String?
 
   createdAt           DateTime @default(now())
   createdBy           String   @db.Uuid
@@ -1029,15 +1167,15 @@ model oid4vp_verifier {
 }
 
 model verification_templates {
-  id                  String              @id @default(uuid()) @db.Uuid
-  name                String              @db.VarChar(500)
+  id                  String             @id @default(uuid()) @db.Uuid
+  name                String             @db.VarChar(500)
   templateJson        Json
-  orgId               String              @db.Uuid
-  createDateTime      DateTime            @default(now()) @db.Timestamptz(6)
-  createdBy           String              @db.Uuid
-  lastChangedDateTime DateTime            @default(now()) @db.Timestamptz(6)
-  lastChangedBy       String              @db.Uuid
-  organisation        organisation        @relation(fields: [orgId], references: [id])
+  orgId               String             @db.Uuid
+  createDateTime      DateTime           @default(now()) @db.Timestamptz(6)
+  createdBy           String             @db.Uuid
+  lastChangedDateTime DateTime           @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String             @db.Uuid
+  organisation        organisation       @relation(fields: [orgId], references: [id])
   signerOption        SignerOption
   intentTemplates     intent_templates[]
 
@@ -1046,28 +1184,28 @@ model verification_templates {
 
 model intents {
   id                  String             @id @default(uuid()) @db.Uuid
-  ecosystemId String @db.Uuid
+  ecosystemId         String             @db.Uuid
   name                String             @db.VarChar(500)
   description         String?
   createDateTime      DateTime           @default(now()) @db.Timestamptz(6)
   createdBy           String             @db.Uuid
   lastChangedDateTime DateTime           @default(now()) @db.Timestamptz(6)
   lastChangedBy       String             @db.Uuid
-  ecosystem ecosystem @relation(fields: [ecosystemId], references: [id])
+  ecosystem           ecosystem          @relation(fields: [ecosystemId], references: [id])
   intentTemplates     intent_templates[]
   intentNotices       intent_notices[]
 }
 
 model intent_templates {
   id                  String                 @id @default(uuid()) @db.Uuid
-  orgId               String?                 @db.Uuid
+  orgId               String?                @db.Uuid
   intentId            String                 @db.Uuid
   templateId          String                 @db.Uuid
   createDateTime      DateTime               @default(now()) @db.Timestamptz(6)
   createdBy           String                 @db.Uuid
   lastChangedDateTime DateTime               @default(now()) @db.Timestamptz(6)
   lastChangedBy       String                 @db.Uuid
-  organisation        organisation?           @relation(fields: [orgId], references: [id])
+  organisation        organisation?          @relation(fields: [orgId], references: [id])
   intent              intents                @relation(fields: [intentId], references: [id])
   template            verification_templates @relation(fields: [templateId], references: [id])
 
@@ -1107,7 +1245,7 @@ model ecosystem {
 
   ecosystemOrgs        ecosystem_orgs[]
   ecosystemInvitations ecosystem_invitations[]
-  intent              intents[]
+  intent               intents[]
   ledgers              Json?
 }
 
@@ -1123,33 +1261,33 @@ model ecosystem_roles {
 }
 
 model ecosystem_orgs {
-  id                  String    @id @default(uuid()) @db.Uuid
-  orgId               String    @db.Uuid
+  id                  String          @id @default(uuid()) @db.Uuid
+  orgId               String          @db.Uuid
   status              String
   deploymentMode      String?
-  ecosystemId         String    @db.Uuid
-  ecosystemRoleId     String    @db.Uuid
-  createDateTime      DateTime  @default(now()) @db.Timestamptz(6)
-  createdBy           String    @db.Uuid
-  lastChangedDateTime DateTime  @default(now()) @db.Timestamptz(6)
-  lastChangedBy       String    @db.Uuid
-  deletedAt           DateTime? @db.Timestamp(6)
+  ecosystemId         String          @db.Uuid
+  ecosystemRoleId     String          @db.Uuid
+  createDateTime      DateTime        @default(now()) @db.Timestamptz(6)
+  createdBy           String          @db.Uuid
+  lastChangedDateTime DateTime        @default(now()) @db.Timestamptz(6)
+  lastChangedBy       String          @db.Uuid
+  deletedAt           DateTime?       @db.Timestamp(6)
   // Nullable, not required: this row is the *organisation's* membership in an ecosystem
   // (@@unique([orgId, ecosystemId]) below) -- userId only records who added it. Deleting a user
   // must not delete their orgs' ecosystem memberships (see deleteUserAndRelatedData's docblock);
   // nulling this field instead is how that stays possible without an orphaned FK reference.
-  userId              String?   @db.Uuid
-  ecosystem     ecosystem       @relation(fields: [ecosystemId], references: [id])
-  ecosystemRole ecosystem_roles @relation(fields: [ecosystemRoleId], references: [id])
-  organisation  organisation    @relation(fields: [orgId], references: [id])
-  user          user?           @relation(fields:[userId], references: [id])
+  userId              String?         @db.Uuid
+  ecosystem           ecosystem       @relation(fields: [ecosystemId], references: [id])
+  ecosystemRole       ecosystem_roles @relation(fields: [ecosystemRoleId], references: [id])
+  organisation        organisation    @relation(fields: [orgId], references: [id])
+  user                user?           @relation(fields: [userId], references: [id])
 
   @@unique([orgId, ecosystemId])
 }
 
 model ecosystem_invitations {
   id                  String    @id @default(uuid()) @db.Uuid
-  email               String    
+  email               String
   status              String
   userId              String?   @db.Uuid
   type                String
@@ -1161,13 +1299,12 @@ model ecosystem_invitations {
   lastChangedBy       String    @db.Uuid
   deletedAt           DateTime? @db.Timestamp(6)
 
-  organisation        organisation? @relation(fields: [invitedOrg], references: [id])
-  ecosystem           ecosystem? @relation(fields: [ecosystemId], references: [id])
-  user                user?      @relation(fields: [userId], references: [id])
+  organisation organisation? @relation(fields: [invitedOrg], references: [id])
+  ecosystem    ecosystem?    @relation(fields: [ecosystemId], references: [id])
+  user         user?         @relation(fields: [userId], references: [id])
 
   @@unique([email, ecosystemId, invitedOrg])
 }
-
 
 model holder_notification {
   id                  String    @id @default(uuid()) @db.Uuid
@@ -1466,23 +1603,23 @@ model mobile_verifier_webhook_config {
 /// the result is written to user_identity_anchor, and this row only remembers which proof request belongs to
 /// which account and sign-in session, and how it ended.
 model identity_confirmation_requests {
-  id             String    @id @default(uuid()) @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
   /// Milliseconds, as a JavaScript Date holds them, so "created earlier" compares exactly in both.
-  createDateTime DateTime  @default(now()) @db.Timestamptz(3)
-  userId         String    @db.Uuid
+  createDateTime   DateTime  @default(now()) @db.Timestamptz(3)
+  userId           String    @db.Uuid
   /// The sign-in session (token `sid`) that started the scan; only that session can complete it.
-  sessionId      String    @db.VarChar(255)
+  sessionId        String    @db.VarChar(255)
   /// The proof request's thread in the verification organisation's wallet.
-  threadId       String    @unique @db.VarChar(255)
+  threadId         String    @unique @db.VarChar(255)
   /// SHA-256 (hex) of the single-use response_code from the NDI Hosted Verification page; never the code.
-  responseCodeHash String  @unique @db.Char(64)
+  responseCodeHash String    @unique @db.Char(64)
   /// The agent's proof record, once the response_code has been exchanged.
-  proofRecordId  String?   @db.VarChar(255)
+  proofRecordId    String?   @db.VarChar(255)
   /// WAITING, CHECKING, CONFIRMED, DECLINED, TIMED_OUT, ALREADY_USED, NOT_CITIZENSHIP_ID, FAILED or CANCELLED.
-  status         String    @default("WAITING") @db.VarChar(30)
-  expiresAt      DateTime  @db.Timestamptz(6)
-  completedAt    DateTime? @db.Timestamptz(6)
-  user           user      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status           String    @default("WAITING") @db.VarChar(30)
+  expiresAt        DateTime  @db.Timestamptz(6)
+  completedAt      DateTime? @db.Timestamptz(6)
+  user             user      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createDateTime])
 }

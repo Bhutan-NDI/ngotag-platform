@@ -6,12 +6,20 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Res,
   UseFilters,
   UseGuards
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiForbiddenResponse,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+  ApiUnauthorizedResponse
+} from '@nestjs/swagger';
 import { Response } from 'express';
 import { user } from '@prisma/client';
 import { OrgRoles } from 'libs/org-roles/enums';
@@ -22,10 +30,150 @@ import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
 import { UserAccessGuard } from '../authz/guards/user-access-guard';
 import { ForbiddenErrorDto } from '../dtos/forbidden-error.dto';
 import { UnauthorizedErrorDto } from '../dtos/unauthorized-error.dto';
+import {
+  InformationRequestDto,
+  InformationResponseDto
+} from '../organisation-invitations/dtos/organisation-invitation.dto';
 import { DesignationsService } from './designations.service';
-import { DeclineDesignationDto } from './dtos/designation.dto';
+import {
+  DeclineDesignationDto,
+  DesignationReasonDto,
+  ListDesignationsQueryDto,
+  OfferProofRequestDraftDto,
+  ProposeDesignationDto
+} from './dtos/designation.dto';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
+
+/**
+ * Foundational-issuer designations, as Platform Admins propose and decide them — FLOW-ORG-02 A1, A3 and E12, for an
+ * authority whose organisation is already on the platform (Kind E). A Kind N designation is proposed and decided on
+ * its Kind O invitation (`/platform/organisation-invitations`), and these endpoints refuse to decide one.
+ *
+ * Only the session is checked here. Every authority rule (Platform Admin, root account, second approver, identity
+ * confirmed, proposer) is enforced by the organisation service, against the platform's own records, so there is one
+ * place that decides. Errors carry the register's code in `error` (e.g. SELF_APPROVAL).
+ */
+@UseFilters(CustomExceptionFilter)
+@UseGuards(AuthGuard('jwt'))
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
+@ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
+@ApiTags('designations')
+@Controller()
+export class PlatformDesignationsController {
+  constructor(private readonly designations: DesignationsService) {}
+
+  @Post('/platform/designations')
+  @ApiOperation({
+    summary: 'Propose a foundational-issuer designation for an existing organisation (Kind E)',
+    description: 'Platform Admin, identity confirmed. Names the authority official, who becomes its owner on approval.'
+  })
+  @ApiResponse({ status: HttpStatus.CREATED })
+  async propose(@User() reqUser: user, @Body() body: ProposeDesignationDto, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.propose(reqUser.id, body);
+    return res
+      .status(HttpStatus.CREATED)
+      .json({ statusCode: HttpStatus.CREATED, message: 'Designation proposed', data });
+  }
+
+  @Get('/platform/designations')
+  @ApiOperation({ summary: 'List designations, newest first (Platform Admins)' })
+  async list(@User() reqUser: user, @Query() query: ListDesignationsQueryDto, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.listForPlatform(reqUser.id, query);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designations fetched', data });
+  }
+
+  @Get('/platform/designations/:id')
+  @ApiOperation({ summary: 'Read one designation (Platform Admins)' })
+  async read(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.readForPlatform(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation fetched', data });
+  }
+
+  @Post('/platform/designations/:id/proof-request-drafts')
+  @ApiOperation({
+    summary: 'Offer the authority a proof request to adopt for one entity type (FLOW-ORG-03 step 3)',
+    description: 'Platform Admin, identity confirmed. Supersedes the draft already offered for that entity type.'
+  })
+  @ApiResponse({ status: HttpStatus.CREATED })
+  async offerDraft(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: OfferProofRequestDraftDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.offerDraft(reqUser.id, id, body);
+    return res
+      .status(HttpStatus.CREATED)
+      .json({ statusCode: HttpStatus.CREATED, message: 'Proof request draft offered', data });
+  }
+
+  @Post('/platform/designations/:id/approve')
+  @ApiOperation({
+    summary:
+      'Approve a Kind E proposal as the second Platform Admin (S2), sending the official the OWNER invitation (A1a)'
+  })
+  async approve(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.approve(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation approved', data });
+  }
+
+  @Post('/platform/designations/:id/handover-invitation/resend')
+  @ApiOperation({ summary: 'Send the handover email to the official again, while its invitation is pending (A1a)' })
+  async resendHandover(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.resendHandover(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Handover email sent again', data });
+  }
+
+  @Post('/platform/designations/:id/refuse')
+  @ApiOperation({ summary: 'Refuse a Kind E proposal as the second Platform Admin, with a reason (E12)' })
+  async refuse(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: DesignationReasonDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.refuse(reqUser.id, id, body.reason);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation refused', data });
+  }
+
+  @Post('/platform/designations/:id/information-request')
+  @ApiOperation({ summary: 'Ask the proposer for more information before deciding (A1)' })
+  async requestInformation(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: InformationRequestDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.requestInformation(reqUser.id, id, body.question);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Question sent', data });
+  }
+
+  @Post('/platform/designations/:id/information-response')
+  @ApiOperation({ summary: 'Reply to the question about a proposal (the proposer only)' })
+  async respondToInformationRequest(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: InformationResponseDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.respondToInformationRequest(reqUser.id, id, body.answer);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Reply sent', data });
+  }
+
+  @Post('/platform/designations/:id/withdraw')
+  @ApiOperation({ summary: 'Withdraw a designation that has not activated, with a reason (A3)' })
+  async withdraw(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: DesignationReasonDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.withdraw(reqUser.id, id, body.reason);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation withdrawn', data });
+  }
+}
 
 /** The authority's side of a designation; errors carry the register's code in `error`, e.g. IDENTITY_NOT_CONFIRMED. */
 @UseFilters(CustomExceptionFilter)

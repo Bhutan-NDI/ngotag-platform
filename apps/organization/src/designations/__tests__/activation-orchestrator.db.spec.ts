@@ -5,6 +5,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
+import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
 import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { ActivationChecks } from '../activation-checks';
@@ -13,6 +14,7 @@ import { PrismaActivationReadings } from '../activation-readings.repository';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { DesignationKind, DesignationWithdrawReason } from '../designations.types';
+import { OrganisationRoleHoldings } from '../organisation-role-holdings';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -49,12 +51,16 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   const accepted = async (orgId: string): Promise<string> => {
     const { id } = await service.propose({
       kind: DesignationKind.EXISTING_ORGANISATION,
+      officialEmail: 'officer@agency.bt',
+      officialName: 'Karma Wangmo',
       proposedBy: ids.dorji,
       legalBasis: 'Companies Act of Bhutan 2016, section 4',
       scope: SCOPE,
       orgId
     });
     await service.approve(id, ids.pema);
+    // A1a: the officer, as the named official, accepted the handover first.
+    await prisma.org_invitations.updateMany({ where: { handoverOf: { some: { id } } }, data: { status: 'accepted' } });
     await service.accept(id, ids.officer);
     return id;
   };
@@ -133,7 +139,9 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       service,
       readings,
       { features: async (): Promise<Record<string, boolean>> => features },
-      { email: PRINCIPAL_EMAIL }
+      { email: PRINCIPAL_EMAIL },
+      // Its organisations have no Keycloak client, so P8 reads the database alone.
+      new OrganisationRoleHoldings(db, {} as ClientRegistrationService)
     );
     orchestrator = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing);
   });

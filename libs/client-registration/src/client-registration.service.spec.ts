@@ -249,6 +249,140 @@ describe('ClientRegistrationService — Keycloak lookup response is not trusted 
   });
 });
 
+describe('ClientRegistrationService — the handover’s Keycloak calls pass their timeout on', () => {
+  const URL = 'https://keycloak.example.com/role-mappings/clients/idp-1';
+  const build = (): {
+    service: ClientRegistrationService;
+    commonService: { httpGet: jest.Mock; httpDelete: jest.Mock };
+  } => {
+    const commonService = { httpGet: jest.fn(async () => [{ id: 'r1', name: 'owner' }]), httpDelete: jest.fn() };
+    const keycloakUrlService = { GetClientUserRoleURL: jest.fn(async () => URL) };
+    return {
+      service: new ClientRegistrationService(commonService as never, keycloakUrlService as never),
+      commonService
+    };
+  };
+
+  it('getUserClientRoles sends the timeout with the request, and none when not given', async () => {
+    const { service, commonService } = build();
+
+    await expect(service.getUserClientRoles('idp-1', TOKEN, 'kc-1', 5_000)).resolves.toEqual([
+      { id: 'r1', name: 'owner' }
+    ]);
+    await service.getUserClientRoles('idp-1', TOKEN, 'kc-1');
+
+    expect(commonService.httpGet.mock.calls[0][1]).toMatchObject({ timeout: 5_000 });
+    expect(commonService.httpGet.mock.calls[1][1]).not.toHaveProperty('timeout');
+  });
+
+  it('removeUserClientRoles sends the roles and the timeout, and nothing for no roles', async () => {
+    const { service, commonService } = build();
+
+    await service.removeUserClientRoles('idp-1', TOKEN, 'kc-1', [{ id: 'r2', name: 'admin' }], 5_000);
+    await service.removeUserClientRoles('idp-1', TOKEN, 'kc-1', [], 5_000);
+
+    expect(commonService.httpDelete).toHaveBeenCalledTimes(1);
+    expect(commonService.httpDelete.mock.calls[0]).toEqual([
+      URL,
+      expect.objectContaining({ data: [{ id: 'r2', name: 'admin' }], timeout: 5_000 })
+    ]);
+  });
+});
+
+describe('ClientRegistrationService — P8 reads who holds each client role', () => {
+  const ROLE_URL = 'https://keycloak.example.com/clients/idp-1/roles';
+  const users = (from: number, count: number): { id: string }[] =>
+    Array.from({ length: count }, (_, i) => ({ id: `kc-${from + i}` }));
+  const build = (
+    pages: unknown[]
+  ): { service: ClientRegistrationService; httpGet: jest.Mock; GetClientRoleURL: jest.Mock } => {
+    const httpGet = jest.fn();
+    pages.forEach((page) => httpGet.mockResolvedValueOnce(page));
+    const GetClientRoleURL = jest.fn(async (_realm: string, idpId: string, role = '') =>
+      role ? `${ROLE_URL}/${role}` : ROLE_URL
+    );
+    return {
+      service: new ClientRegistrationService({ httpGet } as never, { GetClientRoleURL } as never),
+      httpGet,
+      GetClientRoleURL
+    };
+  };
+
+  it('getClientRoleUsers reads page after page until a short one, with the timeout', async () => {
+    const { service, httpGet } = build([users(0, 100), users(100, 100), users(200, 3)]);
+
+    const found = await service.getClientRoleUsers('idp-1', TOKEN, 'admin', 5_000);
+
+    expect(found).toHaveLength(203);
+    expect(httpGet.mock.calls.map(([url]) => url)).toEqual([
+      `${ROLE_URL}/admin/users?first=0&max=100&briefRepresentation=true`,
+      `${ROLE_URL}/admin/users?first=100&max=100&briefRepresentation=true`,
+      `${ROLE_URL}/admin/users?first=200&max=100&briefRepresentation=true`
+    ]);
+    expect(httpGet.mock.calls.every(([, config]) => 5_000 === config.timeout)).toBe(true);
+  });
+
+  it('getClientRoleUsers encodes the role name, and answers a role nobody holds with none', async () => {
+    const { service, GetClientRoleURL } = build([[]]);
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'Ecosystem Lead')).resolves.toEqual([]);
+    expect(GetClientRoleURL.mock.calls[0][2]).toBe('Ecosystem%20Lead');
+  });
+
+  it('getClientRoleUsers refuses a role held by more than 10,000 users rather than answer with part of them', async () => {
+    const { service, httpGet } = build([]);
+    httpGet.mockImplementation(async (url: string) => users(Number(/first=(\d+)/.exec(url)?.[1]), 100));
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(/More than 10000 users/);
+    expect(httpGet).toHaveBeenCalledTimes(100);
+  });
+
+  it('getClientRoleUsers lets a failed call through', async () => {
+    const { service, httpGet } = build([]);
+    httpGet.mockRejectedValue(new Error('Request failed with status code 404'));
+
+    await expect(service.getClientRoleUsers('idp-1', TOKEN, 'ghost')).rejects.toThrow(/404/);
+  });
+
+  it('getClientRoleUsers refuses a page that is not a list rather than read it as nobody', async () => {
+    const maintenance = '<html><body>Down for maintenance</body></html>';
+    const first = build([maintenance]);
+    const later = build([users(0, 100), { error: 'unknown' }]);
+
+    await expect(first.service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(
+      /did not answer with a list/
+    );
+    await expect(later.service.getClientRoleUsers('idp-1', TOKEN, 'admin')).rejects.toThrow(
+      /did not answer with a list/
+    );
+  });
+
+  it('getManagementToken sends the timeout with the token request, and none when not given', async () => {
+    // Keycloak's own field name.
+    const httpPost: jest.Mock = jest.fn(async () => ({ ['access_token']: 'management-token' }));
+    const service = new ClientRegistrationService(
+      { httpPost, decryptPassword: jest.fn(async (value: string) => `plain-${value}`) } as never,
+      { GetSATURL: jest.fn(async () => 'https://keycloak.example.com/token') } as never
+    );
+
+    await expect(service.getManagementToken('id', 'secret', 5_000)).resolves.toBe('management-token');
+    await service.getManagementToken('id', 'secret');
+
+    expect(httpPost.mock.calls[0][2]).toMatchObject({ timeout: 5_000 });
+    expect(httpPost.mock.calls[1][2]).not.toHaveProperty('timeout');
+  });
+
+  it('getAllClientRoles sends the timeout when given, and none when not', async () => {
+    const { service, httpGet } = build([[{ id: 'r1', name: 'owner' }], []]);
+
+    await service.getAllClientRoles('idp-1', TOKEN, 5_000);
+    await service.getAllClientRoles('idp-1', TOKEN);
+
+    expect(httpGet.mock.calls[0]).toEqual([ROLE_URL, expect.objectContaining({ timeout: 5_000 })]);
+    expect(httpGet.mock.calls[1][1]).not.toHaveProperty('timeout');
+  });
+});
+
 describe('ClientRegistrationService — deleteClient', () => {
   it('succeeds once the client is deleted, although a real HTTP response cannot be turned into JSON', async () => {
     const server = createServer((_request, response) => response.writeHead(204).end());

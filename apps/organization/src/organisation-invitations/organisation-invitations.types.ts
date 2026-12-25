@@ -37,6 +37,10 @@ export const INVITATION_LIFETIME_MS: Record<InvitationKind, number> = {
 /** E10: an invitation nobody approves lapses 30 days after creation. */
 export const APPROVAL_WINDOW_MS = 30 * DAY_MS;
 
+/** An email the platform will send to: the invitee's, or a Kind E designation's official (FLOW-ORG-02 A1). */
+export const MAX_EMAIL = 500;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /** The record, as Annex C.1 defines it. */
 export interface OrganisationInvitation {
   id: string;
