@@ -1,4 +1,5 @@
 /* eslint-disable camelcase */
+import { Logger } from '@nestjs/common';
 import { EmailIssuerAlerts } from '../issuer-alerts';
 
 const issuer = {
@@ -42,6 +43,20 @@ describe('the alert for a changed issuing identity', () => {
     );
     expect(email.emailText).toContain(issuer.publishingDid);
     expect(email.emailHtml).toContain('Royal &lt;Registry&gt;');
+  });
+
+  it.each([
+    ['throws', (): Promise<boolean> => Promise.reject(new Error('rejected address'))],
+    ['is not accepted', (): Promise<boolean> => Promise.resolve(false)]
+  ])('still tells everyone else when the first email %s', async (_name, fail) => {
+    sendEmail.mockImplementationOnce(fail);
+    const errors = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    await alerts.issuingIdentityChanged(issuer);
+
+    expect(sendEmail.mock.calls.map(([email]) => email.emailTo)).toEqual(['p@ndi.bt', 'a@ndi.bt', 'o@agency.bt']);
+    expect(errors).toHaveBeenCalledTimes(1);
+    errors.mockRestore();
   });
 
   it('sends nothing when no sender address is configured', async () => {

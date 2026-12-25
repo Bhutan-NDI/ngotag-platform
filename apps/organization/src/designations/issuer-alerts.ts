@@ -57,8 +57,9 @@ export class EmailIssuerAlerts implements IssuerAlerts {
       email.emailSubject = `${name}'s issuing identity has changed`;
       email.emailText = paragraphs.join('\n\n');
       email.emailHtml = paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('');
-      if (!(await this.emailService.sendEmail(email))) {
-        this.logger.error(`Designation alert for ${issuer.designationId} was not accepted for sending`);
+      // Caught per recipient: the alert isn't sent again, so one bad address must not stop the others.
+      if (!(await this.emailService.sendEmail(email).catch(() => false))) {
+        this.logger.error(`Designation alert for ${issuer.designationId} was not sent to one of its recipients`);
       }
     }
   }
