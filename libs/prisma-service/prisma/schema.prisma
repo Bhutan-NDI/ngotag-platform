@@ -1656,4 +1656,5 @@ model audit_event {
 
   @@unique([principalType, principalId, seq])
   @@index([principalType, principalId, occurredAt])
+  @@index([subjectType, subjectId, seq])
 }
