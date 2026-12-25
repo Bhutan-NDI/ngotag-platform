@@ -51,10 +51,11 @@ describe('NdiAccessService', () => {
     grantNdiAccess: jest.fn(),
     ndiVerifier: jest.fn(),
     unauthorisedAdoptions: jest.fn(),
+    withoutRestoreRecord: jest.fn(),
     appendAudit: jest.fn()
   };
   const identity = { isConfirmed: jest.fn() };
-  const acceptance = { accept: jest.fn() };
+  const acceptance = { accept: jest.fn(), isConfigured: jest.fn() };
   const decisions = { read: jest.fn() };
   const keycloak = { getManagementToken: jest.fn(), getUserClientRoles: jest.fn(), removeUserClientRoles: jest.fn() };
   const notifier = { ndiAccessRemoved: jest.fn() };
@@ -326,7 +327,9 @@ describe('NdiAccessService', () => {
 
     beforeEach(() => {
       identity.isConfirmed.mockResolvedValue(true);
+      acceptance.isConfigured.mockReturnValue(true);
       acceptance.accept.mockResolvedValue('ACCEPTED');
+      store.withoutRestoreRecord.mockImplementation(async (designationIds: string[]) => designationIds);
       store.ndiAccessInForce.mockResolvedValue(false);
       store.ndiAccessGranted.mockResolvedValue(false);
       store.grantNdiAccess.mockResolvedValue('i1');
@@ -412,17 +415,47 @@ describe('NdiAccessService', () => {
       expect(store.appendAudit).toHaveBeenCalledTimes(1);
     });
 
-    it('records nothing twice when another restore finished first', async () => {
+    it.each(['ACCEPTED', 'ALREADY_ACCEPTED'])(
+      'records nothing twice when another restore finished first and the acceptance answers %s',
+      async (outcome) => {
+        acceptance.accept.mockResolvedValue(outcome);
+        store.unauthorisedAdoptions.mockResolvedValue([]);
+        store.withoutRestoreRecord.mockResolvedValueOnce(['d1']).mockResolvedValueOnce([]);
+        await expect(restore()).resolves.toMatchObject({ id: 'd1' });
+        expect(store.appendAudit).not.toHaveBeenCalled();
+      }
+    );
+
+    it('records a restore whose earlier attempt let the service account in but failed before the record', async () => {
+      store.ndiAccessInForce.mockResolvedValue(true);
+      store.ndiAccessGranted.mockResolvedValue(true);
       acceptance.accept.mockResolvedValue('ALREADY_ACCEPTED');
       store.unauthorisedAdoptions.mockResolvedValue([]);
-      await expect(restore()).resolves.toMatchObject({ id: 'd1' });
-      expect(store.appendAudit).not.toHaveBeenCalled();
+      await restore();
+      expect(store.grantNdiAccess).not.toHaveBeenCalled();
+      expect(store.appendAudit.mock.calls.map(([entry]) => [entry.action, entry.subjectId])).toEqual([
+        ['DESIGNATION_NDI_ACCESS_RESTORED', 'd1']
+      ]);
+    });
+
+    it('records new authorisations even with no removal on record', async () => {
+      store.withoutRestoreRecord.mockResolvedValue([]);
+      await restore();
+      expect(store.appendAudit).toHaveBeenCalledTimes(1);
     });
 
     it('is refused while NDI has its access', async () => {
       store.ndiAccessInForce.mockResolvedValue(true);
+      store.withoutRestoreRecord.mockResolvedValue([]);
       await refused(restore(), DesignationErrorCode.WRONG_STATE);
       expect(acceptance.accept).not.toHaveBeenCalled();
+    });
+
+    it('invites nobody when the service account can not sign in from this environment', async () => {
+      acceptance.isConfigured.mockReturnValue(false);
+      await refused(restore(), DesignationErrorCode.NDI_PRINCIPAL_NOT_CONFIGURED);
+      expect(store.grantNdiAccess).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('is refused to anyone but an owner', async () => {

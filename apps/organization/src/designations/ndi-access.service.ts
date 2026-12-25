@@ -23,6 +23,8 @@ import {
   DesignationStatus,
   DesignationStore,
   LiveAdoption,
+  NDI_ACCESS_REMOVED,
+  NDI_ACCESS_RESTORED,
   NDI_SERVICE_PRINCIPAL,
   NdiServicePrincipal
 } from './designations.types';
@@ -91,14 +93,18 @@ export class NdiAccessService {
   /** Not one transaction, because NDI accepts over the network; submitting again picks up where a failed attempt stopped. */
   async restore(userId: string, orgId: string, designationId: string): Promise<AuthorityDesignationView> {
     const request = { userId, orgId, designationId, principalEmail: this.principalEmail() };
+    // Before the invitation, which could not be accepted without them.
+    if (!this.acceptance.isConfigured()) {
+      throw this.notConfigured();
+    }
     await this.requireOwnerOfActive(this.store, userId, orgId, designationId);
     // As when the access was first granted.
     if (!(await this.identity.isConfirmed(userId))) {
       throw new DesignationError(E.IDENTITY_NOT_CONFIRMED, "Confirm your identity before you restore NDI's access.");
     }
     await this.inviteAgain(request);
-    const accepted = await this.acceptAsPrincipal(orgId);
-    await this.authoriseAgain(request, accepted);
+    await this.acceptAsPrincipal(orgId);
+    await this.authoriseAgain(request);
     return this.decisions.read(userId, orgId, designationId);
   }
 
@@ -131,7 +137,9 @@ export class NdiAccessService {
         await store.lockForDecision(designationId);
         await store.lockOrganisation(orgId);
         await this.requireOwnerOfActive(store, userId, orgId, designationId);
-        if (await store.ndiAccessInForce(orgId, principalEmail)) {
+        // An attempt that failed after NDI joined can leave the access in force with no record of the restore.
+        const unrecorded = await store.withoutRestoreRecord(await this.relyingOnAccess(tx, orgId));
+        if (!unrecorded.length && (await store.ndiAccessInForce(orgId, principalEmail))) {
           throw new DesignationError(E.WRONG_STATE, 'NDI already has its access.');
         }
         if (!(await store.ndiAccessGranted(orgId, principalEmail))) {
@@ -142,10 +150,9 @@ export class NdiAccessService {
     );
   }
 
-  /** Whether the service account joined now, rather than in an earlier attempt. */
-  private async acceptAsPrincipal(orgId: string): Promise<boolean> {
+  private async acceptAsPrincipal(orgId: string): Promise<void> {
     try {
-      return 'ACCEPTED' === (await this.acceptance.accept(orgId));
+      await this.acceptance.accept(orgId);
     } catch (error) {
       if (!(error instanceof PrincipalAcceptanceError)) {
         throw error;
@@ -167,7 +174,7 @@ export class NdiAccessService {
   }
 
   /** Authorises everything in force again, on new rows: a withdrawn authorisation is kept as the record of the pause. */
-  private async authoriseAgain(request: RestoreRequest, joinedNow: boolean): Promise<void> {
+  private async authoriseAgain(request: RestoreRequest): Promise<void> {
     const { userId, orgId, designationId, principalEmail } = request;
     await this.prisma.$transaction(
       async (tx) => {
@@ -179,20 +186,15 @@ export class NdiAccessService {
           throw new DesignationError(E.WRONG_STATE, "NDI's access has just changed; try again.");
         }
         const adoptions = await store.unauthorisedAdoptions(orgId);
-        if (!adoptions.length && !joinedNow) {
-          // Another owner's restore, running at the same time, has finished and recorded it.
-          return;
-        }
         await this.writeAuthorisations(tx, adoptions, principalUserId, userId);
-        const affectedIds = [
-          ...(await this.activeDesignationIds(tx, orgId)),
-          ...(await this.awaitingActivationIds(tx, orgId))
-        ].sort();
-        for (const id of affectedIds) {
+        // Empty when another owner's restore, running at the same time, has already recorded it.
+        const unrecorded = await store.withoutRestoreRecord(await this.relyingOnAccess(tx, orgId));
+        const restoredIds = [...new Set([...unrecorded, ...adoptions.map((item) => item.designationId)])].sort();
+        for (const id of restoredIds) {
           await store.appendAudit({
             actorType: 'USER',
             actorId: userId,
-            action: 'DESIGNATION_NDI_ACCESS_RESTORED',
+            action: NDI_ACCESS_RESTORED,
             subjectType: 'foundational_designation',
             subjectId: id,
             detail: {
@@ -293,7 +295,7 @@ export class NdiAccessService {
       await store.appendAudit({
         actorType: 'USER',
         actorId: userId,
-        action: 'DESIGNATION_NDI_ACCESS_REMOVED',
+        action: NDI_ACCESS_REMOVED,
         subjectType: 'foundational_designation',
         subjectId: id,
         detail: {
@@ -319,15 +321,16 @@ export class NdiAccessService {
     orgId: string,
     designationId?: string
   ): Promise<void> {
-    const toLock = new Set([
-      ...(designationId ? [designationId] : []),
-      ...(await this.activeDesignationIds(tx, orgId)),
-      ...(await this.awaitingActivationIds(tx, orgId))
-    ]);
+    const toLock = new Set([...(designationId ? [designationId] : []), ...(await this.relyingOnAccess(tx, orgId))]);
     for (const id of [...toLock].sort()) {
       await store.lockForDecision(id);
     }
     await store.lockOrganisation(orgId);
+  }
+
+  /** The organisation's designations that need NDI's access: the active ones, and those accepted but not yet active. */
+  private async relyingOnAccess(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {
+    return [...(await this.activeDesignationIds(db, orgId)), ...(await this.awaitingActivationIds(db, orgId))];
   }
 
   private activeDesignationIds(db: Prisma.TransactionClient, orgId: string): Promise<string[]> {

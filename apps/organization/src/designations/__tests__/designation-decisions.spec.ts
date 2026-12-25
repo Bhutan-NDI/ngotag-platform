@@ -248,6 +248,10 @@ class FakeStore implements DesignationStore {
     throw new Error('not used here');
   }
 
+  async withoutRestoreRecord(): Promise<string[]> {
+    throw new Error('not used here');
+  }
+
   async grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string> {
     const id = randomUUID();
     this.state.grants.push({

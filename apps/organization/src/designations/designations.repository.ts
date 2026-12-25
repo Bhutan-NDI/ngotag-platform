@@ -17,6 +17,8 @@ import {
   Handover,
   Incumbent,
   LiveAdoption,
+  NDI_ACCESS_REMOVED,
+  NDI_ACCESS_RESTORED,
   NewDesignation,
   PendingInvitation,
   PlatformAdminStatus,
@@ -443,6 +445,21 @@ export class PrismaDesignationStore implements DesignationStore {
       (item) =>
         !authorised.some((row) => row.designationId === item.designationId && row.entityType === item.entityType)
     );
+  }
+
+  async withoutRestoreRecord(designationIds: string[]): Promise<string[]> {
+    const latest = await this.db.audit_event.findMany({
+      where: {
+        subjectType: 'foundational_designation',
+        subjectId: { in: designationIds },
+        action: { in: [NDI_ACCESS_REMOVED, NDI_ACCESS_RESTORED] }
+      },
+      orderBy: { seq: 'desc' },
+      distinct: ['subjectId'],
+      select: { subjectId: true, action: true }
+    });
+    const removed = new Set(latest.filter((row) => NDI_ACCESS_REMOVED === row.action).map((row) => row.subjectId));
+    return designationIds.filter((id) => removed.has(id));
   }
 
   async grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string> {

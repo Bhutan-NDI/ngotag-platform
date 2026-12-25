@@ -232,11 +232,6 @@ export interface NdiServicePrincipal {
   email: string | null;
 }
 
-/**
- * Where designations are kept. Every write is guarded by the status it expects and returns false when the
- * record has moved on, so two concurrent changes cannot both succeed. The database's triggers hold the same
- * rules underneath (migration 20261210010000_designations).
- */
 /** A proof request in force for an entity type, by the version adopted. */
 export interface LiveAdoption {
   designationId: string;
@@ -244,6 +239,14 @@ export interface LiveAdoption {
   version: number;
 }
 
+export const NDI_ACCESS_REMOVED = 'DESIGNATION_NDI_ACCESS_REMOVED';
+export const NDI_ACCESS_RESTORED = 'DESIGNATION_NDI_ACCESS_RESTORED';
+
+/**
+ * Where designations are kept. Every write is guarded by the status it expects and returns false when the
+ * record has moved on, so two concurrent changes cannot both succeed. The database's triggers hold the same
+ * rules underneath (migration 20261210010000_designations).
+ */
 export interface DesignationStore {
   /** Runs `work` in one transaction, or in the caller's if the store is already bound to one. */
   transaction<T>(work: (store: DesignationStore) => Promise<T>): Promise<T>;
@@ -302,6 +305,8 @@ export interface DesignationStore {
   ndiVerifier(orgId: string, principalEmail: string): Promise<string | null>;
   /** What the organisation's ACTIVE designations have adopted but no longer authorise NDI to send. */
   unauthorisedAdoptions(orgId: string): Promise<LiveAdoption[]>;
+  /** Which of these designations have a removal of NDI's access on record and no restore since. */
+  withoutRestoreRecord(designationIds: string[]): Promise<string[]>;
   /** A VERIFIER invitation to the principal from the owner, audited on the organisation's chain. Returns its id. */
   grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string>;
   organisationName(orgId: string): Promise<string | null>;

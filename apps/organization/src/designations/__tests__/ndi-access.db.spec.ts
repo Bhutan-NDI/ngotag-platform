@@ -12,7 +12,7 @@ import { DesignationsService } from '../designations.service';
 import { DesignationErrorCode, DesignationStatus } from '../designations.types';
 import { NdiAccessService } from '../ndi-access.service';
 import { PrincipalAcceptance, PrismaPrincipalGrants } from '../principal-acceptance';
-import { PrincipalGatewayUnavailableError } from '../principal-gateway';
+import { PrincipalGatewayRefusedError, PrincipalGatewayUnavailableError } from '../principal-gateway';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 const PRINCIPAL = 'ndi-service@ndi.bt';
@@ -115,6 +115,19 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
     });
   };
 
+  /** What the platform does when a member invitation is accepted, without the gateway and Keycloak. */
+  const acceptInvitation = (orgId: string, id: string): Promise<void> =>
+    prisma.$transaction(async (tx) => {
+      const { count } = await tx.org_invitations.updateMany({
+        where: { id, status: 'pending' },
+        data: { status: 'accepted' }
+      });
+      if (!count) {
+        throw new PrincipalGatewayRefusedError(409, 'already accepted');
+      }
+      await tx.user_org_roles.create({ data: { userId: ids.principal, orgRoleId: ids.verifierRole, orgId } });
+    });
+
   const principalRoles = (orgId: string): Promise<number> =>
     prisma.user_org_roles.count({ where: { orgId, userId: ids.principal } });
 
@@ -179,11 +192,7 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
     jest.resetAllMocks();
     keycloak.getManagementToken.mockResolvedValue('token');
     keycloak.getUserClientRoles.mockResolvedValue([{ id: 'kc-verifier', name: 'verifier' }]);
-    // What the platform does when a member invitation is accepted, without the gateway and Keycloak.
-    gateway.acceptInvitation.mockImplementation(async (orgId: string, id: string) => {
-      await prisma.org_invitations.update({ where: { id }, data: { status: 'accepted' } });
-      await prisma.user_org_roles.create({ data: { userId: ids.principal, orgRoleId: ids.verifierRole, orgId } });
-    });
+    gateway.acceptInvitation.mockImplementation(acceptInvitation);
     await prisma.$executeRawUnsafe(TRUNCATE);
     await prisma.user_org_roles.createMany({
       data: [
@@ -378,6 +387,53 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
       await access.restore(ids.officer, ids.authority, designationId);
       expect(await prisma.org_invitations.count()).toBe(1);
       expect(await prisma.adoption_authorisations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+    });
+
+    it('records the restore on the next submit when NDI joined too late for the first, with nothing adopted', async () => {
+      await access.remove(ids.officer, ids.authority, designationId);
+      await prisma.adopted_proof_requests.updateMany({
+        where: { designationId },
+        data: { status: 'WITHDRAWN', withdrawnBy: ids.officer, withdrawnAt: new Date() }
+      });
+      gateway.acceptInvitation.mockRejectedValue(new PrincipalGatewayUnavailableError('timeout'));
+      await expect(access.restore(ids.officer, ids.authority, designationId)).rejects.toMatchObject({
+        code: DesignationErrorCode.NDI_ACCESS_NOT_ACCEPTED
+      });
+      const invitation = await prisma.org_invitations.findFirstOrThrow({ where: { orgId: ids.authority } });
+      await acceptInvitation(ids.authority, invitation.id);
+
+      await access.restore(ids.officer, ids.authority, designationId);
+
+      const recorded = ['DESIGNATION_NDI_ACCESS_REMOVED', 'DESIGNATION_NDI_ACCESS_RESTORED'];
+      expect(await actionsOn(designationId)).toEqual(recorded);
+      await expect(access.restore(ids.officer, ids.authority, designationId)).rejects.toMatchObject({
+        code: DesignationErrorCode.WRONG_STATE
+      });
+      expect(await actionsOn(designationId)).toEqual(recorded);
+    });
+
+    it('records two restores at once only once', async () => {
+      await access.remove(ids.officer, ids.authority, designationId);
+
+      const results = await Promise.allSettled([
+        access.restore(ids.officer, ids.authority, designationId),
+        access.restore(ids.officer, ids.authority, designationId)
+      ]);
+
+      expect(results.map((result) => result.status)).toContain('fulfilled');
+      expect(await actionsOn(designationId)).toEqual([
+        'DESIGNATION_NDI_ACCESS_REMOVED',
+        'DESIGNATION_NDI_ACCESS_RESTORED'
+      ]);
+      expect(await prisma.adoption_authorisations.count({ where: { status: 'ACTIVE' } })).toBe(1);
+      expect(await principalRoles(ids.authority)).toBe(1);
+    });
+
+    it('records the restore on a designation that is accepted but not yet active too', async () => {
+      const waiting = await acceptedDesignation('partnership');
+      await access.remove(ids.officer, ids.authority, designationId);
+      await access.restore(ids.officer, ids.authority, designationId);
+      expect(await actionsOn(waiting)).toEqual(['DESIGNATION_NDI_ACCESS_REMOVED', 'DESIGNATION_NDI_ACCESS_RESTORED']);
     });
 
     it('is refused while NDI has its access', async () => {
