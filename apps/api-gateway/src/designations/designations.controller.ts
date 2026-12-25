@@ -39,6 +39,7 @@ import {
   DeclineDesignationDto,
   DesignationReasonDto,
   ListDesignationsQueryDto,
+  OfferProofRequestDraftDto,
   ProposeDesignationDto
 } from './dtos/designation.dto';
 
@@ -88,6 +89,24 @@ export class PlatformDesignationsController {
   async read(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
     const data = await this.designations.readForPlatform(reqUser.id, id);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation fetched', data });
+  }
+
+  @Post('/platform/designations/:id/proof-request-drafts')
+  @ApiOperation({
+    summary: 'Offer the authority a proof request to adopt for one entity type (FLOW-ORG-03 step 3)',
+    description: 'Platform Admin, identity confirmed. Supersedes the draft already offered for that entity type.'
+  })
+  @ApiResponse({ status: HttpStatus.CREATED })
+  async offerDraft(
+    @User() reqUser: user,
+    @Param('id', uuid) id: string,
+    @Body() body: OfferProofRequestDraftDto,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.offerDraft(reqUser.id, id, body);
+    return res
+      .status(HttpStatus.CREATED)
+      .json({ statusCode: HttpStatus.CREATED, message: 'Proof request draft offered', data });
   }
 
   @Post('/platform/designations/:id/approve')

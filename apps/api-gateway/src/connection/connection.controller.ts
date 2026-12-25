@@ -507,8 +507,6 @@ export class ConnectionController {
     OrgRoles.ADMIN,
     OrgRoles.ISSUER,
     OrgRoles.VERIFIER,
-    OrgRoles.MEMBER,
-    OrgRoles.HOLDER,
     OrgRoles.SUPER_ADMIN,
     OrgRoles.PLATFORM_ADMIN
   )

@@ -3,6 +3,8 @@ import axios from 'axios';
 import { Invitation } from '@credebl/enum/enum';
 
 export const PRINCIPAL_TIMEOUT_MS = 10_000;
+/** FLOW-ORG-01 §7.2: `POST /orgs/:orgId/proofs/oob` is given 15 s. */
+export const PROOF_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface PrincipalSettings {
   email: string;
@@ -63,9 +65,36 @@ export class PrincipalGatewayRefusedError extends Error {
   }
 }
 
+/**
+ * FLOW-ORG-01 step 4: an out-of-band proof request, as the gateway's `SendProofRequestPayload` takes it. Composed only
+ * from an ACTIVE adopted proof request (EW-FLOW5-SD §4.3).
+ */
+export interface OutOfBandProofRequest {
+  presentationDefinition: unknown;
+  /** What the citizen is told the request is for. */
+  comment: string;
+  /** The NDI app reads goal_code as the verifier's public DID, and checks it in the Trust Registry. */
+  goalCode: string;
+  /** How long the citizen has to answer before the agent lets the request lapse. */
+  expiresInSeconds: number;
+}
+
+/** What the gateway gives back for an out-of-band proof request. */
+export interface OutOfBandInvitation {
+  invitationUrl: string;
+  deepLinkUrl: string | null;
+  /** The proof record's thread, which the webhook and the poll name. */
+  threadId: string | null;
+}
+
 export interface PrincipalGateway {
   /** Accepts a member invitation as the principal. Not idempotent: a second accept is refused. */
   acceptInvitation(orgId: string, invitationId: string): Promise<void>;
+  /**
+   * Sends an out-of-band proof request in the organisation's name, as the principal (D13), over presentation exchange.
+   * Not idempotent: each call raises a request.
+   */
+  sendProofRequest(orgId: string, request: OutOfBandProofRequest): Promise<OutOfBandInvitation>;
 }
 
 export const PRINCIPAL_GATEWAY = 'PRINCIPAL_GATEWAY';
@@ -120,15 +149,35 @@ export class HttpPrincipalGateway implements PrincipalGateway {
 
   async acceptInvitation(orgId: string, invitationId: string): Promise<void> {
     const url = `${this.settings.gatewayUrl}/users/org-invitations/${encodeURIComponent(invitationId)}`;
-    const body = { orgId, status: Invitation.ACCEPTED };
-    let reply = await this.send(url, body, await this.bearer());
+    this.require(await this.signedIn(url, { orgId, status: Invitation.ACCEPTED }, this.settings.timeoutMs));
+  }
+
+  async sendProofRequest(orgId: string, request: OutOfBandProofRequest): Promise<OutOfBandInvitation> {
+    const url = `${this.settings.gatewayUrl}/orgs/${encodeURIComponent(orgId)}/proofs/oob?requestType=presentationExchange`;
+    const timeoutMs = Math.max(this.settings.timeoutMs, PROOF_REQUEST_TIMEOUT_MS);
+    const reply = await this.signedIn(url, request, timeoutMs);
+    this.require(reply);
+    const data = isRecord(reply.data) && isRecord(reply.data.data) ? reply.data.data : null;
+    if (!data || 'string' !== typeof data.invitationUrl || !data.invitationUrl) {
+      throw new PrincipalGatewayRefusedError(reply.status, 'the gateway answered without an invitation');
+    }
+    return {
+      invitationUrl: data.invitationUrl,
+      deepLinkUrl: 'string' === typeof data.deepLinkURL ? data.deepLinkURL : null,
+      threadId: 'string' === typeof data.proofRecordThId ? data.proofRecordThId : null
+    };
+  }
+
+  /** The call with the principal's session, renewed once if the gateway refuses it. */
+  private async signedIn(url: string, body: unknown, timeoutMs: number): Promise<Reply> {
+    let reply = await this.send(url, body, await this.bearer(), timeoutMs);
     if (401 === reply.status) {
-      reply = await this.send(url, body, await this.renew());
+      reply = await this.send(url, body, await this.renew(), timeoutMs);
     }
     if (401 === reply.status) {
       throw new PrincipalSignInError('the gateway refused its session after it was renewed');
     }
-    this.require(reply);
+    return reply;
   }
 
   private require({ status, data }: Reply): void {
@@ -141,11 +190,11 @@ export class HttpPrincipalGateway implements PrincipalGateway {
     throw new PrincipalGatewayRefusedError(status, reasonOf(data));
   }
 
-  private async send(url: string, body: unknown, token: string): Promise<Reply> {
+  private async send(url: string, body: unknown, token: string, timeoutMs: number): Promise<Reply> {
     try {
       return await this.http.post(url, body, {
         headers: { Authorization: `Bearer ${token}` },
-        timeout: this.settings.timeoutMs,
+        timeout: timeoutMs,
         validateStatus: () => true
       });
     } catch (error) {

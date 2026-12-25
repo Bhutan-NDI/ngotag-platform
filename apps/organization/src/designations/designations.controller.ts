@@ -1,6 +1,7 @@
 import { Controller, HttpException, Logger } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { toRpc } from '../organisation-invitations/organisation-invitations.controller';
+import { AdoptionDraftsService, ProofRequestDraftInput } from './adoption-drafts.service';
 import { DesignationDecisionsService } from './designation-decisions.service';
 import { DESIGNATION_COMMANDS } from './designations.commands';
 import { DesignationError, DesignationErrorCode, DesignationFilter } from './designations.types';
@@ -32,7 +33,8 @@ export class DesignationsController {
     private readonly designations: PlatformDesignations,
     private readonly decisions: DesignationDecisionsService,
     private readonly ndiAccess: NdiAccessService,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly drafts: AdoptionDraftsService
   ) {}
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.propose })
@@ -82,6 +84,11 @@ export class DesignationsController {
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.read })
   read(@Payload() payload: DesignationPayload): Promise<unknown> {
     return this.run(payload, (userId) => this.designations.read(userId, payload.designationId));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.offerDraft })
+  offerDraft(@Payload() payload: DesignationPayload & { draft: ProofRequestDraftInput }): Promise<unknown> {
+    return this.run(payload, (userId) => this.drafts.offer(userId, payload.designationId, payload.draft));
   }
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.listForOrganisation })

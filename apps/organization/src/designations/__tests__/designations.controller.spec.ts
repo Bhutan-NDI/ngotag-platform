@@ -21,7 +21,8 @@ describe('DesignationsController (NATS)', () => {
     platform as unknown as PlatformDesignations,
     {} as never,
     ndiAccess as never,
-    logger
+    logger,
+    {} as never
   );
 
   const rpcError = async (work: Promise<unknown>): Promise<Record<string, unknown>> => {
