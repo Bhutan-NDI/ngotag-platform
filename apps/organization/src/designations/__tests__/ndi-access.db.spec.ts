@@ -6,6 +6,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { randomUUID } from 'crypto';
+import { ActivationOrchestrator } from '../activation-orchestrator';
 import { DesignationDecisionsService } from '../designation-decisions.service';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
@@ -171,7 +172,15 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
     const logger = new Logger('test');
     const identity = { isConfirmed: async (): Promise<boolean> => true };
     register = new DesignationsService(store, identity, principal);
-    decisions = new DesignationDecisionsService(register, notifier, principal, logger);
+    // These tests activate by hand, so acceptance submits to nothing.
+    const activation = { submit: async (): Promise<unknown> => ({ outcome: 'RETRY', step: 'LISTING' }) };
+    decisions = new DesignationDecisionsService(
+      register,
+      notifier,
+      principal,
+      logger,
+      activation as unknown as ActivationOrchestrator
+    );
     const settings = { email: PRINCIPAL, password: 'unused', gatewayUrl: 'http://gateway', timeoutMs: 1000 };
     const acceptance = new PrincipalAcceptance(settings, new PrismaPrincipalGrants(db), gateway);
     acceptance.wait = async (): Promise<void> => undefined;
