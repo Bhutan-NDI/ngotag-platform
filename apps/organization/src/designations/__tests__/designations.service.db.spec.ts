@@ -16,6 +16,7 @@ import { AnchoredIdentityCheck } from '../../organisation-invitations/organisati
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { RegisterInvitationDesignations } from '../invitation-designations.adapter';
+import { ActivationOrchestrator } from '../activation-orchestrator';
 import { PlatformDesignations } from '../platform-designations';
 import { DesignationWithdrawalReason } from '../../organisation-invitations/organisation-invitations.types';
 import {
@@ -41,6 +42,7 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
   let prisma: PrismaClient;
   let service: DesignationsService;
   let platform: PlatformDesignations;
+  const activation = { submit: jest.fn() };
   // A1a: the handover email, recorded instead of sent; emailWorks decides what it answers.
   let emailWorks = true;
   const handoverEmails: string[] = [];
@@ -199,7 +201,12 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
     service = new DesignationsService(new PrismaDesignationStore(db), new AnchoredIdentityCheck(db), {
       email: PRINCIPAL
     });
-    platform = new PlatformDesignations(service, new PrismaDesignationStore(db), notifier);
+    platform = new PlatformDesignations(
+      service,
+      new PrismaDesignationStore(db),
+      notifier,
+      activation as unknown as ActivationOrchestrator
+    );
   });
 
   beforeEach(async () => {
@@ -210,6 +217,20 @@ const ACTIVATION = { publishingDid: 'did:ethr:0x1234', didMethodAtActivation: 'e
 
   afterAll(async () => {
     await prisma?.$disconnect();
+  });
+
+  describe('activate', () => {
+    it('submits for a Platform Admin with a confirmed identity, and for no one else', async () => {
+      const { id } = await propose();
+      activation.submit.mockReset().mockResolvedValue({ outcome: 'RETRY' });
+
+      await refused(platform.activate(ids.outsider, id), DesignationErrorCode.NOT_A_PLATFORM_ADMIN);
+      await refused(platform.activate(ids.bare, id), DesignationErrorCode.IDENTITY_NOT_CONFIRMED);
+      expect(activation.submit).not.toHaveBeenCalled();
+
+      await platform.activate(ids.dorji, id);
+      expect(activation.submit).toHaveBeenCalledWith(id, ids.dorji);
+    });
   });
 
   describe('propose', () => {

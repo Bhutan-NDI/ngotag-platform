@@ -62,7 +62,21 @@ import { PlatformDesignations } from './designations/platform-designations';
 import { EmailHandoverNotifier } from './designations/handover-notifier';
 import { HandoverAnswers } from './designations/handover-answers';
 import { NdiAccessService } from './designations/ndi-access.service';
-import { PRINCIPAL_ACCEPTANCE } from './designations/activation-orchestrator';
+import {
+  ACTIVATION_READINGS,
+  ActivationChecks,
+  ENTITLEMENT_READER,
+  ROLE_HOLDINGS
+} from './designations/activation-checks';
+import {
+  ActivationOrchestrator,
+  PRINCIPAL_ACCEPTANCE,
+  TRUST_REGISTRY_LISTING
+} from './designations/activation-orchestrator';
+import { PrismaActivationReadings } from './designations/activation-readings.repository';
+import { MarketplaceEntitlementReader } from './designations/marketplace-entitlements';
+import { OrganisationRoleHoldings } from './designations/organisation-role-holdings';
+import { TrustRegistryListingNotConnected } from './designations/trust-registry-listing-not-connected';
 import { PRINCIPAL_GRANTS, PrincipalAcceptance, PrismaPrincipalGrants } from './designations/principal-acceptance';
 import {
   HttpPrincipalGateway,
@@ -146,6 +160,13 @@ import {
       inject: [PrismaService]
     },
     { provide: PRINCIPAL_ACCEPTANCE, useClass: PrincipalAcceptance },
+    // Activation (FLOW-ORG-02 steps 3 to 5)
+    ActivationOrchestrator,
+    ActivationChecks,
+    { provide: ACTIVATION_READINGS, useClass: PrismaActivationReadings },
+    { provide: ENTITLEMENT_READER, useClass: MarketplaceEntitlementReader },
+    { provide: ROLE_HOLDINGS, useClass: OrganisationRoleHoldings },
+    { provide: TRUST_REGISTRY_LISTING, useClass: TrustRegistryListingNotConnected },
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),

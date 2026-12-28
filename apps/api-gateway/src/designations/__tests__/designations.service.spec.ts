@@ -30,6 +30,16 @@ describe('DesignationsService (gateway)', () => {
     });
   });
 
+  it('forwards an activation with who asks and which designation', async () => {
+    const sendNatsMessage = jest.fn().mockResolvedValue({ outcome: 'RETRY' });
+    const proxy = {};
+    const service = new DesignationsService(proxy as never, { sendNatsMessage } as never);
+
+    await service.activate('user-1', 'dsg-1');
+
+    expect(sendNatsMessage).toHaveBeenCalledWith(proxy, CMD.activate, { userId: 'user-1', designationId: 'dsg-1' });
+  });
+
   it.each(['removeNdiAccess', 'restoreNdiAccess'] as const)(
     '%s forwards who asks, and for which organisation',
     async (act) => {
