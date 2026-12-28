@@ -14,8 +14,10 @@ export interface IssuerDesignation {
 }
 
 /**
- * EW-FLOW5-SD §4.2 as ADR-003 reshapes it: the ACTIVE adopted SD-JWT credential template. The template itself is fixed
- * while adopted (ADR-003 rule 8, and a RESTRICT foreign key), so the row is the version pin.
+ * EW-FLOW5-SD §4.2 as ADR-003 reshapes it: the ACTIVE adopted SD-JWT credential template. The row keeps its own copy of
+ * what was adopted (`templateDefinition`, `vct`), and the RESTRICT foreign key stops the template being deleted. Nothing
+ * yet stops the template itself being updated: ADR-003 rule 8's refusal is still to be built, and must be before an
+ * authority adopts one.
  */
 export interface AdoptedCredentialTemplate {
   id: string;
