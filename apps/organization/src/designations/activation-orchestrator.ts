@@ -9,6 +9,7 @@ import {
   ActivationReadings,
   ActivationReport
 } from './activation-checks';
+import { ActivationLock } from './activation-lock';
 import { DesignationsService } from './designations.service';
 import { ActivationFailure, Designation, DesignationError, DesignationStatus } from './designations.types';
 
@@ -47,6 +48,7 @@ export type ActivationOutcome =
   /** The designation did not activate and the registry listing could not be put back yet. */
   | { outcome: 'UNDO_PENDING'; step: ActivationStep; reason: string };
 
+const ALREADY_RUNNING = 'This designation is already being activated. Try again in a moment.';
 const REFUSED_BY_PRINCIPAL = ['NOT_CONFIGURED', 'NO_GRANT', 'REFUSED'];
 const RETRIED_PRINCIPAL = ['SIGN_IN_FAILED', 'UNAVAILABLE'];
 
@@ -71,16 +73,23 @@ export class ActivationOrchestrator {
     private readonly checks: ActivationChecks,
     @Inject(ACTIVATION_READINGS) private readonly readings: ActivationReadings,
     @Inject(PRINCIPAL_ACCEPTANCE) private readonly principal: PrincipalAcceptancePort,
-    @Inject(TRUST_REGISTRY_LISTING) private readonly listing: TrustRegistryListing
+    @Inject(TRUST_REGISTRY_LISTING) private readonly listing: TrustRegistryListing,
+    private readonly lock: ActivationLock
   ) {}
 
-  /** A second submit of the same designation while one is running waits for that one. */
+  /** A second submit while one runs waits for it here, and on another instance is told to try again. */
   submit(designationId: string, submittedBy: string): Promise<ActivationOutcome> {
     const running = this.inFlight.get(designationId);
     if (running) {
       return running;
     }
-    const work = this.run(designationId, submittedBy).finally(() => this.inFlight.delete(designationId));
+    const work = this.lock
+      .run<ActivationOutcome>(
+        designationId,
+        () => this.run(designationId, submittedBy),
+        () => ({ outcome: 'RETRY', step: 'ACTIVATION', reason: ALREADY_RUNNING })
+      )
+      .finally(() => this.inFlight.delete(designationId));
     this.inFlight.set(designationId, work);
     return work;
   }

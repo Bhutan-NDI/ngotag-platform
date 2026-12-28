@@ -1,6 +1,7 @@
 /** FLOW-ORG-02 steps 3 to 5 with fakes for the checks, the principal and the registry listing. */
 import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { ActivationReport } from '../activation-checks';
+import { ActivationLock } from '../activation-lock';
 import {
   ActivationOrchestrator,
   ListingResult,
@@ -36,6 +37,7 @@ interface Setup {
   principal?: () => Promise<'ACCEPTED' | 'ALREADY_ACCEPTED'>;
   listed?: ListingResult[];
   undone?: UndoResult | Error;
+  locked?: boolean;
   agent?: { orgDid: string | null; ledgerId: string | null } | null;
   activate?: () => Promise<unknown>;
 }
@@ -91,7 +93,11 @@ function build(setup: Setup = {}): {
     checks as never,
     readings as never,
     principal as PrincipalAcceptancePort,
-    listing as TrustRegistryListing
+    listing as TrustRegistryListing,
+    {
+      run: <T>(_id: string, work: () => Promise<T>, busy: () => T): Promise<T> =>
+        setup.locked ? Promise.resolve(busy()) : work()
+    } as ActivationLock
   );
   return { orchestrator, designations, checks, readings, principal, listing, calls };
 }
@@ -401,6 +407,13 @@ describe('ActivationOrchestrator', () => {
   });
 
   describe('submitting twice', () => {
+    it('does nothing and asks to retry while another instance is activating the designation', async () => {
+      const { orchestrator, calls } = build({ locked: true });
+
+      expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'RETRY', step: 'ACTIVATION' });
+      expect(calls).toEqual([]);
+    });
+
     it('shares one run between two submits of the same designation made together', async () => {
       const { orchestrator, listing } = build();
 
