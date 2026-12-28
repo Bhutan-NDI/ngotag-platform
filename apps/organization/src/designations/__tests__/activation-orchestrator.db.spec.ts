@@ -197,6 +197,17 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       ids.dorji
     );
 
+  /** As another replica would be: its own queue, the same database. */
+  const secondInstance = (): ActivationOrchestrator =>
+    new ActivationOrchestrator(
+      service,
+      checksOverRegister,
+      readings,
+      principal,
+      listing,
+      new ActivationLock(prisma as unknown as PrismaService)
+    );
+
   it('activates a designation that passes, recording the entry and the audit entry, and answers a second submit without listing again', async () => {
     const id = await acceptedKindN(ids.authority);
 
@@ -217,7 +228,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
   it('lets only one instance run the activation of a designation at a time', async () => {
     const id = await acceptedKindN(ids.authority);
-    const other = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing, lock);
+    const other = secondInstance();
     let entered: () => void;
     let release: () => void;
     const listingReached = new Promise<void>((resolve) => {
@@ -244,7 +255,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
   it('frees the lock when a run throws', async () => {
     const id = await acceptedKindN(ids.authority);
-    const other = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing, lock);
+    const other = secondInstance();
     listing.list.mockRejectedValueOnce(new Error('registry client broke'));
 
     await expect(orchestrator.submit(id, ids.dorji)).rejects.toThrow('registry client broke');

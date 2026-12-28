@@ -8,11 +8,19 @@ const LOCK_TIMEOUT_MS = 120_000;
 @Injectable()
 export class ActivationLock {
   private readonly logger = new Logger('ActivationLock');
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly prisma: PrismaService) {}
 
   /** Runs `work`, or answers `busy()` without running it while the designation is locked elsewhere. */
-  async run<T>(designationId: string, work: () => Promise<T>, busy: () => T): Promise<T> {
+  run<T>(designationId: string, work: () => Promise<T>, busy: () => T): Promise<T> {
+    // One at a time: each run keeps a pooled connection for the lock while its work needs more.
+    const turn = this.queue.then(() => this.locked(designationId, work, busy));
+    this.queue = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private async locked<T>(designationId: string, work: () => Promise<T>, busy: () => T): Promise<T> {
     let finished: { value: T } | undefined;
     try {
       return await this.prisma.$transaction(
