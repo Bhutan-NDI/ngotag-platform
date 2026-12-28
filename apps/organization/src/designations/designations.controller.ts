@@ -76,6 +76,11 @@ export class DesignationsController {
     return this.run(payload, (userId) => this.designations.resendHandover(userId, payload.designationId));
   }
 
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.activate })
+  activate(@Payload() payload: DesignationPayload): Promise<unknown> {
+    return this.run(payload, (userId) => this.designations.activate(userId, payload.designationId));
+  }
+
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.list })
   list(@Payload() payload: ActorPayload & { query?: DesignationFilter }): Promise<unknown> {
     return this.run(payload, (userId) => this.designations.list(userId, payload.query ?? {}));

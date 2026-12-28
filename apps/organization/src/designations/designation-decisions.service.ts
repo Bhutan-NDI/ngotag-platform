@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ActivationOrchestrator } from './activation-orchestrator';
 import { DesignationsService } from './designations.service';
 import {
   Designation,
@@ -89,14 +90,18 @@ export interface DesignationNotifier {
   ndiAccessRemoved(designations: Designation[], organisationName: string | null): Promise<void>;
 }
 
-/** Scopes the register's accept and decline to the caller's organisation and sends the emails once they commit. */
+/**
+ * Scopes the register's accept and decline to the caller's organisation and, once they commit, sends the emails and
+ * submits an accepted designation for activation.
+ */
 @Injectable()
 export class DesignationDecisionsService {
   constructor(
     private readonly designations: DesignationsService,
     @Inject(DESIGNATION_NOTIFIER) private readonly notifier: DesignationNotifier,
     @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly activation: ActivationOrchestrator
   ) {}
 
   async list(userId: string, orgId: string): Promise<AuthorityDesignationView[]> {
@@ -120,6 +125,8 @@ export class DesignationDecisionsService {
         this.logger.warn(`Designation ${designationId} accepted, but the invitation email failed: ${errorName(error)}`);
       }
     }
+    // Not awaited: activation calls other services, and the acceptance stands whatever it comes to (step 2).
+    void this.submitForActivation(designationId, userId);
     return view;
   }
 
@@ -139,6 +146,17 @@ export class DesignationDecisionsService {
       this.logger.warn(`Designation ${designationId} declined, but NDI could not be emailed: ${errorName(error)}`);
     }
     return view;
+  }
+
+  private async submitForActivation(designationId: string, userId: string): Promise<void> {
+    try {
+      const result = await this.activation.submit(designationId, userId);
+      // The outcome and step only: a reason can name accounts by email.
+      const step = 'step' in result ? ` at ${result.step}` : '';
+      this.logger.log(`Designation ${designationId} submitted on acceptance: ${result.outcome}${step}`);
+    } catch (error) {
+      this.logger.error(`Designation ${designationId} could not be submitted for activation: ${errorName(error)}`);
+    }
   }
 
   /** Another organisation's designation, or one NDI has not approved, reads as unknown: neither is the caller's to see. */

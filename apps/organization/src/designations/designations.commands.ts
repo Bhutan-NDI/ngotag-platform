@@ -10,6 +10,7 @@ export const DESIGNATION_COMMANDS = {
   respondToInformationRequest: 'designation-information-response',
   withdraw: 'designation-withdraw',
   resendHandover: 'designation-handover-resend',
+  activate: 'designation-activate',
   list: 'designation-list',
   read: 'designation-read',
   listForOrganisation: 'designation-list-for-organisation',

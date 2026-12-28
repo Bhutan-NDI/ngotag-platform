@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Invitation } from '@credebl/enum/enum';
+import { ActivationOrchestrator, ActivationOutcome } from './activation-orchestrator';
 import { DesignationsService } from './designations.service';
 import {
   DESIGNATION_STORE,
@@ -40,7 +41,8 @@ export class PlatformDesignations {
   constructor(
     private readonly designations: DesignationsService,
     @Inject(DESIGNATION_STORE) private readonly store: DesignationStore,
-    @Inject(HANDOVER_NOTIFIER) private readonly notifier: HandoverNotifier
+    @Inject(HANDOVER_NOTIFIER) private readonly notifier: HandoverNotifier,
+    private readonly activation: ActivationOrchestrator
   ) {}
 
   propose(userId: string, proposal: KindEProposal): Promise<Designation> {
@@ -113,6 +115,18 @@ export class PlatformDesignations {
       withdrawnBy: userId,
       reason
     });
+  }
+
+  /** Submits either kind for activation, or submits it again once what refused it is fixed (E2, E4, E16). */
+  async activate(userId: string, id: string): Promise<ActivationOutcome> {
+    await this.requirePlatformAdmin(userId);
+    if (!(await this.designations.isIdentityConfirmed(userId))) {
+      throw new DesignationError(
+        DesignationErrorCode.IDENTITY_NOT_CONFIRMED,
+        'Confirm your identity with your NDI wallet before you continue.'
+      );
+    }
+    return this.activation.submit(id, userId);
   }
 
   async list(

@@ -2,6 +2,7 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AuditEntry } from '@credebl/audit-chain';
+import { ActivationOrchestrator } from '../activation-orchestrator';
 import { DesignationsService } from '../designations.service';
 import { DesignationDecisionsService, DesignationNotifier } from '../designation-decisions.service';
 import {
@@ -309,11 +310,18 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
   let notifier: jest.Mocked<DesignationNotifier>;
   let register: DesignationsService;
   let decisions: DesignationDecisionsService;
+  const activation = { submit: jest.fn() };
 
   const build = (principalEmail: string | null = PRINCIPAL): void => {
     const principal = { email: principalEmail };
     register = new DesignationsService(store, { isConfirmed: async (id) => anchored.has(id) }, principal);
-    decisions = new DesignationDecisionsService(register, notifier, principal, new Logger('test'));
+    decisions = new DesignationDecisionsService(
+      register,
+      notifier,
+      principal,
+      new Logger('test'),
+      activation as unknown as ActivationOrchestrator
+    );
   };
 
   const refused = async (work: Promise<unknown>, code: DesignationErrorCode): Promise<void> => {
@@ -356,6 +364,7 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
     store.emails.set(officer, 'official@agency.bt');
     store.emails.set(unanchoredOwner, 'second-owner@agency.bt');
     anchored = new Set([dorji, pema, officer]);
+    activation.submit.mockReset().mockResolvedValue({ outcome: 'RETRY', step: 'LISTING', reason: 'Not yet' });
     notifier = {
       ndiAccessGranted: jest.fn().mockResolvedValue(undefined),
       declined: jest.fn().mockResolvedValue(undefined)
@@ -399,6 +408,27 @@ describe('FLOW-ORG-02 — the authority accepts or declines, and grants NDI its 
         PRINCIPAL
       );
       expect((await register.activate(id, ACTIVATION, dorji)).status).toBe(DesignationStatus.ACTIVE);
+    });
+
+    it('then submits it for activation as the officer, and one that is refused submits nothing', async () => {
+      const id = await approved();
+      await refused(decisions.accept(member, authority, id), DesignationErrorCode.NOT_AN_OWNER);
+      expect(activation.submit).not.toHaveBeenCalled();
+
+      await decisions.accept(officer, authority, id);
+
+      expect(activation.submit).toHaveBeenCalledWith(id, officer);
+    });
+
+    it('answers the officer without waiting for activation, or failing with it', async () => {
+      const slow = await approved();
+      activation.submit.mockReturnValue(new Promise(() => undefined));
+      expect(await decisions.accept(officer, authority, slow)).toMatchObject({ acceptedBy: officer });
+
+      const failing = await approved(other);
+      activation.submit.mockRejectedValue(new Error('the database went away'));
+      expect(await decisions.accept(officer, other, failing)).toMatchObject({ acceptedBy: officer });
+      await new Promise((resolve) => setImmediate(resolve));
     });
 
     it('writes the invitation before its own audit records, the order an approval takes the audit locks in', async () => {
