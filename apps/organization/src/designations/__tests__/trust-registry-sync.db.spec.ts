@@ -726,8 +726,22 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
       expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
 
-      expect(registry.calls).toEqual(['find']);
+      expect(registry.calls).toEqual(['find', 'validate']);
       expect(await listingOf()).toMatchObject({ endAction: 'UNDO', endedAt: expect.any(Date), heldAt: null });
+    });
+
+    it('sets an entry already TERMINATED to TERMINATED again while its DID still validates', async () => {
+      const caller = designation();
+      await sync.list(caller, subject(), ids.admin);
+      const entry = registry.entryFor(did) as TrustRegistryEntry;
+      entry.status = 'TERMINATED';
+      registry.validateAnswer = true;
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find', 'validate', `update ${entry.id} {"status":"TERMINATED"}`]);
+      expect(await listingOf()).toMatchObject({ endedAt: expect.any(Date), heldAt: null });
     });
 
     it('ends without writing an entry NDI core has removed, rather than holding it for an administrator', async () => {
@@ -739,9 +753,31 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
       expect(await sync.delist(id, ids.admin)).toEqual({ outcome: 'ENDED' });
 
-      expect(registry.calls).toEqual(['find']);
+      expect(registry.calls).toEqual(['find', 'validate']);
       expect(await listingOf()).toMatchObject({ endAction: 'TERMINATE', endedAt: expect.any(Date), heldAt: null });
       expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(0);
+    });
+
+    it('holds an ending whose entry is no longer found while the DID still validates, after a release or a Delist', async () => {
+      const released = designation();
+      await sync.list(released, subject(), ids.admin);
+      (registry.entryFor(did) as TrustRegistryEntry).publicDid = 'did:ethr:sepolia:0xmoved';
+      registry.validateAnswer = true;
+      registry.calls = [];
+
+      expect(await sync.release(released, ids.admin)).toMatchObject({ outcome: 'HELD' });
+      expect(registry.calls).toEqual(['find', 'validate']);
+      expect(await listingOf()).toMatchObject({ heldAt: expect.any(Date), endedAt: null });
+
+      did = `did:ethr:sepolia:0x${randomUUID().replace(/-/g, '')}`;
+      await sync.list(designation(), subject(), ids.admin);
+      const { id } = await listingOf();
+      (registry.entryFor(did) as TrustRegistryEntry).publicDid = 'did:ethr:sepolia:0xmoved-too';
+
+      expect(await sync.delist(id, ids.admin)).toMatchObject({ outcome: 'HELD' });
+      expect(await listingOf()).toMatchObject({ heldAt: expect.any(Date), endedAt: null });
+      expect(registry.writes()).toEqual(['create']);
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(2);
     });
 
     it('leaves alone an entry NDI core has since made for the DID, and ends the listing', async () => {

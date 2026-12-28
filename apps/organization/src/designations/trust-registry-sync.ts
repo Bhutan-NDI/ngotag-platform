@@ -325,7 +325,7 @@ export class TrustRegistrySync {
     const { listing } = locked;
     let trusted: boolean;
     try {
-      trusted = true === (await this.registry.currentStatus([listing.publishingDid]))[listing.publishingDid];
+      trusted = await this.stillTrusted(listing.publishingDid);
     } catch (error) {
       const attempts = await locked.recordFailure(reasonOf(error));
       return this.classifyWriteFailure(error, `listing=${listing.id}`, attempts);
@@ -386,13 +386,21 @@ export class TrustRegistrySync {
             return { outcome: 'ENDED' };
           }
           await locked.setEntryId(found.id);
-        } else if (found?.id !== listing.entryId) {
-          // The entry is gone. The registry holds a DID once, so another entry found for it was made since by NDI core,
-          // and is not ours to end.
+        } else if (!found) {
+          // Dev's review of #217: an entry no longer found counts as ended only once the DID no longer validates.
+          // Otherwise the ending is held for an NDI Platform Admin.
+          if (await this.stillTrusted(listing.publishingDid)) {
+            return this.hold(locked, 'The entry is no longer found for the DID, but the DID still validates.');
+          }
+          await locked.markEnded();
+          return { outcome: 'ENDED' };
+        } else if (found.id !== listing.entryId) {
+          // Another entry made since for the DID by NDI core is not ours to end.
           await locked.markEnded();
           return { outcome: 'ENDED' };
         }
-        if ('TERMINATED' !== found.status) {
+        // An entry already TERMINATED is written only while its DID still validates.
+        if ('TERMINATED' !== found.status || (await this.stillTrusted(listing.publishingDid))) {
           await this.registry.updateEntry(found.id, { status: 'TERMINATED' });
         }
       }
@@ -412,6 +420,11 @@ export class TrustRegistrySync {
       // Any other 4xx, or a token still refused after renewal: a retry would be refused again.
       return this.hold(locked, reasonOf(error));
     }
+  }
+
+  /** Whether `validate` still answers true for the DID, as the citizen wallet reads it. */
+  private async stillTrusted(did: string): Promise<boolean> {
+    return true === (await this.registry.currentStatus([did]))[did];
   }
 
   private async hold(locked: LockedListing, reason: string): Promise<EndOutcome> {
