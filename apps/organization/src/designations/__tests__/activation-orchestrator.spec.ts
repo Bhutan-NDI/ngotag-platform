@@ -1,4 +1,5 @@
 /** FLOW-ORG-02 steps 3 to 5 with fakes for the checks, the principal and the registry listing. */
+import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { ActivationReport } from '../activation-checks';
 import {
   ActivationOrchestrator,
@@ -61,7 +62,8 @@ function build(setup: Setup = {}): {
     activate: jest.fn(
       track('activate', setup.activate ?? (async (): Promise<unknown> => ({ id: ID, status: 'ACTIVE' })))
     ),
-    recordActivationRefusal: jest.fn(track('refusal', async () => undefined))
+    recordActivationRefusal: jest.fn(track('refusal', async () => undefined)),
+    recordActivationRetry: jest.fn(track('retry', async () => undefined))
   };
   const checks = { evaluate: jest.fn(track('checks', async () => setup.report ?? report())) };
   const readings = {
@@ -219,7 +221,12 @@ describe('ActivationOrchestrator', () => {
         reason: 'gateway said no'
       });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(
+        ID,
+        BY,
+        expect.objectContaining({ step: 'PRINCIPAL', reason: 'gateway said no' })
+      );
+      expect(calls).toEqual(['checks', 'accept', 'retry']);
     });
 
     it('does not swallow an error it does not know', async () => {
@@ -235,12 +242,19 @@ describe('ActivationOrchestrator', () => {
   });
 
   describe('step 4a, the registry listing', () => {
-    it('asks to retry when the registry cannot be reached (E17), writing nothing', async () => {
+    it('asks to retry when the registry cannot be reached (E17), recording the attempt and its checks', async () => {
       const { orchestrator, designations, calls } = build({ listed: [{ result: 'RETRY', reason: 'timeout' }] });
 
       expect(await orchestrator.submit(ID, BY)).toEqual({ outcome: 'RETRY', step: 'LISTING', reason: 'timeout' });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept', 'list']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(ID, BY, {
+        step: 'LISTING',
+        reason: 'timeout',
+        checks: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'].map((check) => ({ check, status: 'PASSED' })),
+        didMethod: 'ethr',
+        ledgerNamespace: didLedgerNamespace(DID)
+      });
+      expect(calls).toEqual(['checks', 'accept', 'list', 'retry']);
     });
 
     it.each(['E18', 'E19', 'E21'] as const)(

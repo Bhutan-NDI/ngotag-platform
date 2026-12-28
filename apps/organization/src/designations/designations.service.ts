@@ -664,12 +664,32 @@ export class DesignationsService {
     failed: ActivationFailure[],
     join: Joined = {}
   ): Promise<void> {
-    const detail = JSON.parse(JSON.stringify({ failed })) as AuditDetail;
+    await this.recordAttempt('DESIGNATION_ACTIVATION_REFUSED', id, requestedBy, { failed }, join);
+  }
+
+  /** An activation attempt stopped by a transient failure (E17), for the audit chain: nothing else keeps it. */
+  async recordActivationRetry(
+    id: string,
+    requestedBy: string,
+    attempt: Record<string, unknown>,
+    join: Joined = {}
+  ): Promise<void> {
+    await this.recordAttempt('DESIGNATION_ACTIVATION_RETRY', id, requestedBy, attempt, join);
+  }
+
+  private async recordAttempt(
+    action: string,
+    id: string,
+    requestedBy: string,
+    attempt: Record<string, unknown>,
+    join: Joined
+  ): Promise<void> {
+    const detail = JSON.parse(JSON.stringify(attempt)) as AuditDetail;
     await this.run(join, (store) =>
       store.appendAudit({
         actorType: 'USER',
         actorId: requestedBy,
-        action: 'DESIGNATION_ACTIVATION_REFUSED',
+        action,
         subjectType: SUBJECT,
         subjectId: id,
         detail

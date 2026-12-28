@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { redactLinks } from '@credebl/audit-chain';
+import { didLedgerNamespace } from '@credebl/common/common.utils';
 import {
   ACTIVATION_READINGS,
   ActivationCheckResult,
@@ -98,14 +99,20 @@ export class ActivationOrchestrator {
       return { outcome: 'REFUSED', step: 'CHECKS', reason: failed[0]?.message ?? 'A check did not pass.', report };
     }
 
-    const refusedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
-    if (refusedAtPrincipal) {
-      return refusedAtPrincipal;
+    const stoppedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
+    if (stoppedAtPrincipal) {
+      return 'RETRY' === stoppedAtPrincipal.outcome
+        ? this.retry(id, submittedBy, report, observation, stoppedAtPrincipal)
+        : stoppedAtPrincipal;
     }
 
     const listed = await this.listing.list(id, observation);
     if ('RETRY' === listed.result) {
-      return { outcome: 'RETRY', step: 'LISTING', reason: listed.reason };
+      return this.retry(id, submittedBy, report, observation, {
+        outcome: 'RETRY',
+        step: 'LISTING',
+        reason: listed.reason
+      });
     }
     if ('REFUSED' === listed.result) {
       await this.refuse(id, submittedBy, [
@@ -155,6 +162,28 @@ export class ActivationOrchestrator {
       await this.refuse(id, submittedBy, [{ check: 'PRINCIPAL', code, observed: { reason } }]);
       return { outcome: 'REFUSED', step: 'PRINCIPAL', code, reason };
     }
+  }
+
+  /** A transient failure changes nothing on the designation, so the attempt is kept on the audit chain. */
+  private async retry(
+    id: string,
+    submittedBy: string,
+    { results }: ActivationReport,
+    observation: ActivationObservation,
+    stopped: Extract<ActivationOutcome, { outcome: 'RETRY' }>
+  ): Promise<ActivationOutcome> {
+    await this.designations.recordActivationRetry(
+      id,
+      submittedBy,
+      redactLinks({
+        step: stopped.step,
+        reason: stopped.reason,
+        checks: results.map(({ check, status }) => ({ check, status })),
+        didMethod: observation.didMethod,
+        ledgerNamespace: didLedgerNamespace(observation.publishingDid)
+      })
+    );
+    return stopped;
   }
 
   /** The primary DID can be changed by any member, so it is read once more before the designation is switched on. */

@@ -248,6 +248,17 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     expect(await unconnected.submit(id, ids.dorji)).toMatchObject({ outcome: 'RETRY', step: 'LISTING' });
     expect(await stateOf(id)).toEqual({ status: 'PENDING', trustRegistryEntryId: null });
     expect(await auditOf(id)).not.toContain('DESIGNATION_ACTIVATION_REFUSED');
+    const [recorded] = await prisma.$queryRaw<{ actorId: string; detail: Record<string, unknown> }[]>`
+      SELECT "actorId", "detail" FROM "audit_event"
+      WHERE "subjectId" = ${id} AND "action" = 'DESIGNATION_ACTIVATION_RETRY'`;
+    expect(recorded).toMatchObject({
+      actorId: ids.dorji,
+      detail: {
+        step: 'LISTING',
+        didMethod: 'ethr',
+        checks: expect.arrayContaining([{ check: 'P5', status: 'PASSED' }])
+      }
+    });
   });
 
   it('refuses with every failed check recorded, and touches neither the principal nor the registry', async () => {
