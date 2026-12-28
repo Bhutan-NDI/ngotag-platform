@@ -9,6 +9,7 @@ import { ClientRegistrationService } from '@credebl/client-registration/client-r
 import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { ActivationChecks } from '../activation-checks';
+import { ActivationLock } from '../activation-lock';
 import { ActivationOrchestrator, ListingResult, UndoResult } from '../activation-orchestrator';
 import { PrismaActivationReadings } from '../activation-readings.repository';
 import { PrismaDesignationStore } from '../designations.repository';
@@ -27,6 +28,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   let prisma: PrismaClient;
   let service: DesignationsService;
   let orchestrator: ActivationOrchestrator;
+  let lock: ActivationLock;
   let readings: PrismaActivationReadings;
   let checksOverRegister: ActivationChecks;
   let beforeListing: () => Promise<void> = async (): Promise<void> => undefined;
@@ -144,7 +146,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       // Its organisations have no Keycloak client, so P8 reads the database alone.
       new OrganisationRoleHoldings(db, {} as ClientRegistrationService)
     );
-    orchestrator = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing);
+    lock = new ActivationLock(db);
+    orchestrator = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing, lock);
   });
 
   beforeEach(async () => {
@@ -194,6 +197,17 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       ids.dorji
     );
 
+  /** As another replica would be: its own queue, the same database. */
+  const secondInstance = (): ActivationOrchestrator =>
+    new ActivationOrchestrator(
+      service,
+      checksOverRegister,
+      readings,
+      principal,
+      listing,
+      new ActivationLock(prisma as unknown as PrismaService)
+    );
+
   it('activates a designation that passes, recording the entry and the audit entry, and answers a second submit without listing again', async () => {
     const id = await acceptedKindN(ids.authority);
 
@@ -212,27 +226,41 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     expect(listing.list).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the listing when two instances activate the same designation at once', async () => {
+  it('lets only one instance run the activation of a designation at a time', async () => {
     const id = await acceptedKindN(ids.authority);
-    const other = new ActivationOrchestrator(service, checksOverRegister, readings, principal, listing);
-    let arrived = 0;
+    const other = secondInstance();
+    let entered: () => void;
     let release: () => void;
-    const both = new Promise<void>((resolve) => {
+    const listingReached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
       release = resolve;
     });
     beforeListing = async (): Promise<void> => {
-      arrived += 1;
-      if (2 === arrived) {
-        release();
-      }
-      await both;
+      entered();
+      await held;
     };
 
-    const results = await Promise.all([orchestrator.submit(id, ids.dorji), other.submit(id, ids.dorji)]);
+    const first = orchestrator.submit(id, ids.dorji);
+    await listingReached;
 
-    expect(results.map((result) => result.outcome).sort()).toEqual(['ACTIVATED', 'ALREADY_ACTIVE']);
+    expect(await other.submit(id, ids.dorji)).toMatchObject({ outcome: 'RETRY', step: 'ACTIVATION' });
+    release();
+    expect(await first).toMatchObject({ outcome: 'ACTIVATED' });
+    expect(await other.submit(id, ids.dorji)).toMatchObject({ outcome: 'ALREADY_ACTIVE' });
+    expect(listing.list).toHaveBeenCalledTimes(1);
     expect(listing.undo).not.toHaveBeenCalled();
-    expect((await stateOf(id)).status).toBe('ACTIVE');
+  });
+
+  it('frees the lock when a run throws', async () => {
+    const id = await acceptedKindN(ids.authority);
+    const other = secondInstance();
+    listing.list.mockRejectedValueOnce(new Error('registry client broke'));
+
+    await expect(orchestrator.submit(id, ids.dorji)).rejects.toThrow('registry client broke');
+
+    expect(await other.submit(id, ids.dorji)).toMatchObject({ outcome: 'ACTIVATED' });
   });
 
   it('leaves a designation that passes PENDING while the registry listing is not connected', async () => {
@@ -242,7 +270,8 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       checksOverRegister,
       readings,
       principal,
-      new TrustRegistryListingNotConnected()
+      new TrustRegistryListingNotConnected(),
+      lock
     );
 
     expect(await unconnected.submit(id, ids.dorji)).toMatchObject({ outcome: 'RETRY', step: 'LISTING' });
