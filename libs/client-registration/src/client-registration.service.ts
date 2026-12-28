@@ -548,22 +548,16 @@ export class ClientRegistrationService {
   async generateClientSecret(idpId: string, token: string): Promise<string> {
     const realmName = process.env.KEYCLOAK_REALM;
 
-    const createClientSercretResponse = await this.commonService.httpPost(
+    await this.commonService.httpPost(
       await this.keycloakUrlService.GetClientSecretURL(realmName, idpId),
       {},
       this.getAuthHeader(token)
-    );
-
-    this.logger.debug(
-      `ClientRegistrationService create realm client secret ${JSON.stringify(createClientSercretResponse)}`
     );
 
     const getClientSercretResponse = await this.commonService.httpGet(
       await this.keycloakUrlService.GetClientSecretURL(realmName, idpId),
       this.getAuthHeader(token)
     );
-    this.logger.debug(`ClientRegistrationService get client secret ${JSON.stringify(getClientSercretResponse)}`);
-    this.logger.log(`${getClientSercretResponse.value}`);
     const clientSecret = getClientSercretResponse.value;
 
     return clientSecret;
@@ -630,10 +624,6 @@ export class ClientRegistrationService {
       await this.keycloakUrlService.GetClientSecretURL(realmName, id),
       this.getAuthHeader(token)
     );
-    this.logger.debug(
-      `ClientRegistrationService get realm admin client secret ${JSON.stringify(getClientSercretResponse)}`
-    );
-    this.logger.log(`${getClientSercretResponse.value}`);
     const client_secret = getClientSercretResponse.value;
 
     return {

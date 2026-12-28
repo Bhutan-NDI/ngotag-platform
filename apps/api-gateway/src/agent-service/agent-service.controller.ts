@@ -115,15 +115,7 @@ export class AgentController {
     description: 'Signs data from agent'
   })
   @UseGuards(AuthGuard('jwt'), OrgRolesGuard)
-  @Roles(
-    OrgRoles.OWNER,
-    OrgRoles.ADMIN,
-    OrgRoles.HOLDER,
-    OrgRoles.ISSUER,
-    OrgRoles.SUPER_ADMIN,
-    OrgRoles.MEMBER,
-    OrgRoles.VERIFIER
-  )
+  @Roles(OrgRoles.OWNER, OrgRoles.ADMIN, OrgRoles.ISSUER, OrgRoles.SUPER_ADMIN)
   async signData(@Param('orgId') orgId: string, @Body() data: SignDataDto, @Res() res: Response): Promise<Response> {
     const agentData = await this.agentService.signData(data, orgId);
     const finalResponse: IResponse = {

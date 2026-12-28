@@ -36,6 +36,7 @@ import {
   RespondToOrganisationInvitationDto,
   RevokeOrganisationInvitationDto
 } from './dtos/organisation-invitation.dto';
+import { DesignationsEnabledGuard } from '../authz/guards/designations-enabled.guard';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -49,7 +50,7 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  * Errors carry the FLOW-ONB-02 code in `error` (e.g. INVITATION_E15_IDENTITY_NOT_CONFIRMED).
  */
 @UseFilters(CustomExceptionFilter)
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(DesignationsEnabledGuard, AuthGuard('jwt'))
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })

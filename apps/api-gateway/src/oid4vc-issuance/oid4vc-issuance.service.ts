@@ -70,8 +70,8 @@ export class Oid4vcIssuanceService extends BaseService {
     return this.natsClient.sendNatsMessage(this.issuanceProxy, 'oid4vc-template-update', payload);
   }
 
-  async findByIdTemplate(orgId: string, templateId: string): Promise<object> {
-    const payload = { templateId, orgId };
+  async findByIdTemplate(orgId: string, templateId: string, issuerId: string): Promise<object> {
+    const payload = { templateId, orgId, issuerId };
     return this.natsClient.sendNatsMessage(this.issuanceProxy, 'oid4vc-template-find-id', payload);
   }
 

@@ -42,6 +42,7 @@ import {
   OfferProofRequestDraftDto,
   ProposeDesignationDto
 } from './dtos/designation.dto';
+import { DesignationsEnabledGuard } from '../authz/guards/designations-enabled.guard';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -55,7 +56,7 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  * place that decides. Errors carry the register's code in `error` (e.g. SELF_APPROVAL).
  */
 @UseFilters(CustomExceptionFilter)
-@UseGuards(AuthGuard('jwt'))
+@UseGuards(DesignationsEnabledGuard, AuthGuard('jwt'))
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
@@ -181,6 +182,7 @@ export class PlatformDesignationsController {
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })
 @ApiTags('designations')
+@UseGuards(DesignationsEnabledGuard)
 @Controller('orgs/:orgId/designations')
 export class DesignationsController {
   constructor(private readonly designations: DesignationsService) {}
@@ -246,5 +248,41 @@ export class DesignationsController {
   ): Promise<Response> {
     const data = await this.designations.decline(reqUser.id, orgId, designationId, body.reason);
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Designation declined', data });
+  }
+
+  @Post(':designationId/remove-ndi-access')
+  @ApiOperation({
+    summary: "Take NDI's service account out of the organisation",
+    description:
+      "OWNER, in their own session, while the designation is ACTIVE. NDI can no longer send proof requests in the organisation's name; the designation and what was adopted are unchanged. It covers every designation of the organisation."
+  })
+  @Roles(OrgRoles.OWNER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard, UserAccessGuard)
+  async removeNdiAccess(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.removeNdiAccess(reqUser.id, orgId, designationId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: "NDI's access removed", data });
+  }
+
+  @Post(':designationId/restore-ndi-access')
+  @ApiOperation({
+    summary: "Let NDI's service account back into the organisation",
+    description:
+      'OWNER, in their own session and with a confirmed identity, while the designation is ACTIVE. NDI can send the adopted proof requests again; nothing is adopted again. It covers every designation of the organisation. After NDI_ACCESS_NOT_ACCEPTED, call it again to finish.'
+  })
+  @Roles(OrgRoles.OWNER)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard, UserAccessGuard)
+  async restoreNdiAccess(
+    @User() reqUser: user,
+    @Param('orgId', uuid) orgId: string,
+    @Param('designationId', uuid) designationId: string,
+    @Res() res: Response
+  ): Promise<Response> {
+    const data = await this.designations.restoreNdiAccess(reqUser.id, orgId, designationId);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: "NDI's access restored", data });
   }
 }

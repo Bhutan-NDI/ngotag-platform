@@ -164,12 +164,7 @@ export class Oid4vcIssuanceService {
 
   async oidcIssuerUpdate(issuerUpdationConfig: IssuerUpdation, orgId: string, userDetails: user): Promise<oidc_issuer> {
     try {
-      const existingIssuer = await this.oid4vcIssuanceRepository.getOidcIssuerDetailsById(
-        issuerUpdationConfig.issuerId
-      );
-      if (!existingIssuer) {
-        throw new NotFoundException(ResponseMessages.oidcIssuer.error.notFound);
-      }
+      const existingIssuer = await this.getIssuerForOrg(issuerUpdationConfig.issuerId, orgId);
       const agentDetails = await this.oid4vcIssuanceRepository.getAgentEndPoint(orgId);
       if (!agentDetails) {
         throw new NotFoundException(ResponseMessages.issuance.error.agentEndPointNotFound);
@@ -180,10 +175,10 @@ export class Oid4vcIssuanceService {
         throw new NotFoundException(ResponseMessages.issuance.error.orgAgentTypeNotFound);
       }
 
-      const addOidcIssuerDetails = await this.oid4vcIssuanceRepository.updateOidcIssuerDetails(
-        userDetails.id,
-        issuerUpdationConfig
-      );
+      const addOidcIssuerDetails = await this.oid4vcIssuanceRepository.updateOidcIssuerDetails(userDetails.id, {
+        ...issuerUpdationConfig,
+        orgId
+      });
 
       if (!addOidcIssuerDetails) {
         throw new InternalServerErrorException('Error in updating OID4VC Issuer details in DB');
@@ -207,10 +202,7 @@ export class Oid4vcIssuanceService {
 
   async oidcIssuerGetById(id: string, orgId: string): Promise<IssuerResponse> {
     try {
-      const getIssuerDetails = await this.oid4vcIssuanceRepository.getOidcIssuerDetailsById(id);
-      if (!getIssuerDetails && !getIssuerDetails.publicIssuerId) {
-        throw new NotFoundException(ResponseMessages.oidcIssuer.error.notFound);
-      }
+      const getIssuerDetails = await this.getIssuerForOrg(id, orgId);
       const agentDetails = await this.oid4vcIssuanceRepository.getAgentEndPoint(orgId);
       if (!agentDetails) {
         throw new NotFoundException(ResponseMessages.issuance.error.agentEndPointNotFound);
@@ -309,7 +301,10 @@ export class Oid4vcIssuanceService {
       if ('PrismaClientKnownRequestError' === error.name) {
         throw new BadRequestException(error.meta?.cause ?? ResponseMessages.oidcIssuer.error.deleteFailed);
       }
-      throw new Error(error.response ? error.response : error);
+      if (error instanceof RpcException) {
+        throw error;
+      }
+      throw new RpcException(error.response ?? error);
     }
   }
 
@@ -320,6 +315,7 @@ export class Oid4vcIssuanceService {
   ): Promise<credential_templates> {
     try {
       //TODO: add revert mechanism if agent call fails
+      await this.getIssuerForOrg(issuerId, orgId);
       const { name, description, format, canBeRevoked, appearance, signerOption, noticeUrl } = credentialTemplate;
 
       const checkNameExist = await this.oid4vcIssuanceRepository.getTemplateByNameForIssuer(name, issuerId);
@@ -388,7 +384,8 @@ export class Oid4vcIssuanceService {
     issuerId: string
   ): Promise<credential_templates> {
     try {
-      const template = await this.oid4vcIssuanceRepository.getTemplateById(templateId);
+      await this.getIssuerForOrg(issuerId, orgId);
+      const template = await this.oid4vcIssuanceRepository.getTemplateForIssuer(templateId, issuerId);
       if (!template) {
         throw new NotFoundException(ResponseMessages.oidcTemplate.error.notFound);
       }
@@ -485,7 +482,8 @@ export class Oid4vcIssuanceService {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async deleteTemplate(templateId: string, orgId: string, userDetails: user, issuerId: string): Promise<any> {
     try {
-      const template = await this.oid4vcIssuanceRepository.getTemplateById(templateId);
+      await this.getIssuerForOrg(issuerId, orgId);
+      const template = await this.oid4vcIssuanceRepository.getTemplateForIssuer(templateId, issuerId);
       if (!template) {
         throw new NotFoundException(ResponseMessages.oidcTemplate.error.notFound);
       }
@@ -517,12 +515,13 @@ export class Oid4vcIssuanceService {
     }
   }
 
-  async findByIdTemplate(templateId: string, orgId: string): Promise<credential_templates | null> {
+  async findByIdTemplate(templateId: string, orgId: string, issuerId: string): Promise<credential_templates | null> {
     try {
-      if (!orgId || !templateId) {
+      if (!orgId || !templateId || !issuerId) {
         throw new BadRequestException(ResponseMessages.oidcTemplate.error.invalidId);
       }
-      const template = await this.oid4vcIssuanceRepository.getTemplateById(templateId);
+      await this.getIssuerForOrg(issuerId, orgId);
+      const template = await this.oid4vcIssuanceRepository.getTemplateForIssuer(templateId, issuerId);
       if (!template) {
         throw new NotFoundException(ResponseMessages.oidcTemplate.error.notFound);
       }
@@ -542,6 +541,7 @@ export class Oid4vcIssuanceService {
     let buildOidcCredentialOffer: CredentialOfferPayload;
     const newlyAllocatedIndices: { listId: string; index: number }[] = [];
     try {
+      await this.getIssuerForOrg(issuerId, orgId);
       const filterTemplateIds = extractTemplateIds(createOidcCredentialOffer);
       if (!filterTemplateIds) {
         throw new BadRequestException('Please provide a valid id');
@@ -956,6 +956,14 @@ export class Oid4vcIssuanceService {
     }
   }
 
+  private async getIssuerForOrg(issuerId: string, orgId: string): Promise<oidc_issuer> {
+    const issuer = await this.oid4vcIssuanceRepository.getOidcIssuerForOrg(issuerId, orgId);
+    if (!issuer) {
+      throw new NotFoundException(ResponseMessages.oidcIssuer.error.notFound);
+    }
+    return issuer;
+  }
+
   // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
   async buildOidcIssuerConfig(issuerId: string) {
     try {
@@ -975,7 +983,8 @@ export class Oid4vcIssuanceService {
       if (!orgId || !issuerId) {
         throw new BadRequestException(ResponseMessages.oidcTemplate.error.invalidId);
       }
-      return this.oid4vcIssuanceRepository.getTemplatesByIssuerId(issuerId);
+      await this.getIssuerForOrg(issuerId, orgId);
+      return await this.oid4vcIssuanceRepository.getTemplatesByIssuerId(issuerId);
     } catch (error) {
       this.logger.error(`[findAllTemplate] - error: ${JSON.stringify(error)}`);
       throw new RpcException(error.response ?? error);

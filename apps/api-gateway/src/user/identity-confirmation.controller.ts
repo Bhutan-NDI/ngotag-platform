@@ -30,6 +30,7 @@ import { UserAccessGuard } from '../authz/guards/user-access-guard';
 import { ForbiddenErrorDto } from '../dtos/forbidden-error.dto';
 import { UnauthorizedErrorDto } from '../dtos/unauthorized-error.dto';
 import { CompleteIdentityConfirmationDto } from './dto/complete-identity-confirmation.dto';
+import { DesignationsEnabledGuard } from '../authz/guards/designations-enabled.guard';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -50,7 +51,7 @@ const sessionOf = (reqUser: user): string | undefined => {
  * IDENTITY_CONFIRMATION_NOT_FOUND (404).
  */
 @UseFilters(CustomExceptionFilter)
-@UseGuards(AuthGuard('jwt'), UserAccessGuard)
+@UseGuards(DesignationsEnabledGuard, AuthGuard('jwt'), UserAccessGuard)
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Unauthorized', type: UnauthorizedErrorDto })
 @ApiForbiddenResponse({ description: 'Forbidden', type: ForbiddenErrorDto })

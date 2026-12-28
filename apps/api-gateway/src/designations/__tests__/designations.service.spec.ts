@@ -29,4 +29,21 @@ describe('DesignationsService (gateway)', () => {
       }
     });
   });
+
+  it.each(['removeNdiAccess', 'restoreNdiAccess'] as const)(
+    '%s forwards who asks, and for which organisation',
+    async (act) => {
+      const sendNatsMessage = jest.fn().mockResolvedValue({ id: 'dsg-1' });
+      const proxy = {};
+      const service = new DesignationsService(proxy as never, { sendNatsMessage } as never);
+
+      await service[act]('user-1', 'org-1', 'dsg-1');
+
+      expect(sendNatsMessage).toHaveBeenCalledWith(proxy, CMD[act], {
+        userId: 'user-1',
+        orgId: 'org-1',
+        designationId: 'dsg-1'
+      });
+    }
+  );
 });

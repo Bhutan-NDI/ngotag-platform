@@ -154,6 +154,7 @@ const url = process.env.DESIGNATIONS_TEST_DB_URL;
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
       {} as never
     );
     service = new InvitedRegistrationService(

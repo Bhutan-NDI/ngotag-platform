@@ -76,6 +76,7 @@ describe('Organisation limits', () => {
       unused,
       unused,
       unused,
+      unused,
       unused
     );
     jest.spyOn(service, 'completeRegistration').mockImplementation(async (org) => org);

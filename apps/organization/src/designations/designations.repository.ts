@@ -16,6 +16,9 @@ import {
   DesignationWithdrawReason,
   Handover,
   Incumbent,
+  LiveAdoption,
+  NDI_ACCESS_REMOVED,
+  NDI_ACCESS_RESTORED,
   NewDesignation,
   PendingInvitation,
   PlatformAdminStatus,
@@ -411,6 +414,52 @@ export class PrismaDesignationStore implements DesignationStore {
       this.db.user_org_roles.count({ where: { orgId, orgRoleId: role.id, user: { email: principalEmail } } })
     ]);
     return 0 < invited || 0 < member;
+  }
+
+  async ndiAccessInForce(orgId: string, principalEmail: string): Promise<boolean> {
+    return (
+      null !== (await this.ndiVerifier(orgId, principalEmail)) && !(await this.unauthorisedAdoptions(orgId)).length
+    );
+  }
+
+  async ndiVerifier(orgId: string, principalEmail: string): Promise<string | null> {
+    const held = await this.db.user_org_roles.findFirst({
+      where: { orgId, orgRole: { name: OrgRoles.VERIFIER }, user: { email: principalEmail } },
+      select: { userId: true }
+    });
+    return held?.userId ?? null;
+  }
+
+  async unauthorisedAdoptions(orgId: string): Promise<LiveAdoption[]> {
+    const live = { status: 'ACTIVE', designation: { orgId, status: DesignationStatus.ACTIVE } };
+    const adopted = await this.db.adopted_proof_requests.findMany({
+      where: live,
+      select: { designationId: true, entityType: true, version: true },
+      orderBy: [{ designationId: 'asc' }, { entityType: 'asc' }]
+    });
+    const authorised = await this.db.adoption_authorisations.findMany({
+      where: live,
+      select: { designationId: true, entityType: true }
+    });
+    return adopted.filter(
+      (item) =>
+        !authorised.some((row) => row.designationId === item.designationId && row.entityType === item.entityType)
+    );
+  }
+
+  async withoutRestoreRecord(designationIds: string[]): Promise<string[]> {
+    const latest = await this.db.audit_event.findMany({
+      where: {
+        subjectType: 'foundational_designation',
+        subjectId: { in: designationIds },
+        action: { in: [NDI_ACCESS_REMOVED, NDI_ACCESS_RESTORED] }
+      },
+      orderBy: { seq: 'desc' },
+      distinct: ['subjectId'],
+      select: { subjectId: true, action: true }
+    });
+    const removed = new Set(latest.filter((row) => NDI_ACCESS_REMOVED === row.action).map((row) => row.subjectId));
+    return designationIds.filter((id) => removed.has(id));
   }
 
   async grantNdiAccess(orgId: string, principalEmail: string, grantedBy: string): Promise<string> {

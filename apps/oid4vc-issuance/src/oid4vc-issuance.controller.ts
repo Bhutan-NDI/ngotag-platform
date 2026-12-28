@@ -97,9 +97,13 @@ export class Oid4vcIssuanceController {
   }
 
   @MessagePattern({ cmd: 'oid4vc-template-find-id' })
-  async oidcTemplateFindById(payload: { templateId: string; orgId: string }): Promise<credential_templates | null> {
-    const { templateId, orgId } = payload;
-    return this.oid4vcIssuanceService.findByIdTemplate(templateId, orgId);
+  async oidcTemplateFindById(payload: {
+    templateId: string;
+    orgId: string;
+    issuerId: string;
+  }): Promise<credential_templates | null> {
+    const { templateId, orgId, issuerId } = payload;
+    return this.oid4vcIssuanceService.findByIdTemplate(templateId, orgId, issuerId);
   }
 
   @MessagePattern({ cmd: 'oid4vc-template-find-all' })

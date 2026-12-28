@@ -97,6 +97,10 @@ export class PrincipalAcceptance {
   /** Tests replace it. */
   wait: (ms: number) => Promise<void> = pause;
 
+  isConfigured(): boolean {
+    return null !== this.settings && null !== this.gateway;
+  }
+
   async accept(orgId: string): Promise<PrincipalAcceptanceOutcome> {
     if (!this.settings || !this.gateway) {
       throw new PrincipalAcceptanceError(

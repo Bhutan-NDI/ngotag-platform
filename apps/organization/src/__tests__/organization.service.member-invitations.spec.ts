@@ -76,7 +76,8 @@ function buildService(org: { idpId?: string | null } = {}): {
     {} as never,
     {} as never,
     {} as never,
-    handovers as never
+    handovers as never,
+    {} as never
   );
   return { service, repo, createUserClientRole, getAllClientRoles, logger, pending, handovers, userOrgRoles };
 }
