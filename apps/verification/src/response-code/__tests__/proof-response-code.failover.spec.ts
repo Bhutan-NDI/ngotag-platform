@@ -1,4 +1,3 @@
-import { RedisClient } from '@credebl/common/redis-connection';
 import { FailoverRedisNode } from '@credebl/common/testing/failover-redis-node';
 import { randomUUID } from 'crypto';
 import { ProofResponseCodeService } from '../proof-response-code.service';
@@ -30,10 +29,8 @@ describe.each([
     delete process.env.REDIS_USERNAME;
     delete process.env.REDIS_PASSWORD;
     service = new ProofResponseCodeService();
-    service.onModuleInit();
     // As in a running service: connected at startup, before the first request.
-    const { client } = service as unknown as { client: RedisClient };
-    await new Promise<void>((resolve) => client.once('ready', () => resolve()));
+    await service.onModuleInit();
   }
 
   function createHosted(): Promise<string> {
