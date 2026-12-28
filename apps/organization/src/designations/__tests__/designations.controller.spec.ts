@@ -12,6 +12,7 @@ describe('DesignationsController (NATS)', () => {
     requestInformation: jest.fn(),
     respondToInformationRequest: jest.fn(),
     withdraw: jest.fn(),
+    activate: jest.fn(),
     list: jest.fn(),
     read: jest.fn()
   };
@@ -44,6 +45,12 @@ describe('DesignationsController (NATS)', () => {
     platform.list.mockResolvedValue({ items: [] });
     await controller.list({ userId: 'u1' });
     expect(platform.list).toHaveBeenCalledWith('u1', {});
+  });
+
+  it('submits a designation for activation as the user who asked', async () => {
+    platform.activate.mockResolvedValue({ outcome: 'RETRY' });
+    expect(await controller.activate({ userId: 'u1', designationId: 'd1' })).toEqual({ outcome: 'RETRY' });
+    expect(platform.activate).toHaveBeenCalledWith('u1', 'd1');
   });
 
   it('carries the status and code of the register to the gateway', async () => {
