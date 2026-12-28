@@ -163,6 +163,17 @@ export class PlatformDesignationsController {
     return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Reply sent', data });
   }
 
+  @Post('/platform/designations/:id/activate')
+  @ApiOperation({
+    summary: 'Submit a designation for activation, or submit it again (FLOW-ORG-02 steps 3 to 5)',
+    description:
+      'Platform Admin, identity confirmed. data.outcome is ACTIVATED, ALREADY_ACTIVE, REFUSED, RETRY or UNDO_PENDING; a refusal by the checks carries the report of each one.'
+  })
+  async activate(@User() reqUser: user, @Param('id', uuid) id: string, @Res() res: Response): Promise<Response> {
+    const data = await this.designations.activate(reqUser.id, id);
+    return res.status(HttpStatus.OK).json({ statusCode: HttpStatus.OK, message: 'Activation submitted', data });
+  }
+
   @Post('/platform/designations/:id/withdraw')
   @ApiOperation({ summary: 'Withdraw a designation that has not activated, with a reason (A3)' })
   async withdraw(

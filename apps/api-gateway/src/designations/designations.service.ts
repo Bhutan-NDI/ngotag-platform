@@ -53,6 +53,10 @@ export class DesignationsService {
     return this.nats.sendNatsMessage(this.proxy, CMD.resendHandover, { userId, designationId });
   }
 
+  activate(userId: string, designationId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.activate, { userId, designationId });
+  }
+
   listForPlatform(userId: string, query: ListDesignationsQueryDto): Promise<unknown> {
     const { status, kind, orgId, pageNumber, pageSize } = query;
     return this.nats.sendNatsMessage(this.proxy, CMD.list, {

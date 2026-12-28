@@ -15,6 +15,7 @@ import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
 import { DesignationKind, DesignationWithdrawReason } from '../designations.types';
 import { OrganisationRoleHoldings } from '../organisation-role-holdings';
+import { TrustRegistryListingNotConnected } from '../trust-registry-listing-not-connected';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -232,6 +233,21 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     expect(results.map((result) => result.outcome).sort()).toEqual(['ACTIVATED', 'ALREADY_ACTIVE']);
     expect(listing.undo).not.toHaveBeenCalled();
     expect((await stateOf(id)).status).toBe('ACTIVE');
+  });
+
+  it('leaves a designation that passes PENDING while the registry listing is not connected', async () => {
+    const id = await acceptedKindN(ids.authority);
+    const unconnected = new ActivationOrchestrator(
+      service,
+      checksOverRegister,
+      readings,
+      principal,
+      new TrustRegistryListingNotConnected()
+    );
+
+    expect(await unconnected.submit(id, ids.dorji)).toMatchObject({ outcome: 'RETRY', step: 'LISTING' });
+    expect(await stateOf(id)).toEqual({ status: 'PENDING', trustRegistryEntryId: null });
+    expect(await auditOf(id)).not.toContain('DESIGNATION_ACTIVATION_REFUSED');
   });
 
   it('refuses with every failed check recorded, and touches neither the principal nor the registry', async () => {
