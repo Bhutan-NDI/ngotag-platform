@@ -436,7 +436,7 @@ describe('"Send me a new link"', () => {
   it('keeps the invitation and branding on the new link', async () => {
     const { service, repo, sendEmail } = buildUserService();
     const owner = repo.addUser(INVITED, { isEmailVerified: false });
-    const old = generateSetPasswordToken();
+    const old = generateSetPasswordToken(new Date(Date.now() - 61_000));
     repo.giveToken(owner.id, old, { invitationId: 'invitation-1', clientAlias: 'STUDIO', platformName: 'NDI' });
 
     await service.requestSetPasswordLink(old.token);
@@ -457,12 +457,28 @@ describe('"Send me a new link"', () => {
   it('keeps the old token if the email fails', async () => {
     const { service, repo, sendEmail } = buildUserService();
     const owner = repo.addUser(INVITED);
-    const old = generateSetPasswordToken();
+    const old = generateSetPasswordToken(new Date(Date.now() - 61_000));
     repo.giveToken(owner.id, old);
     sendEmail.mockResolvedValueOnce(false);
 
     await expect(service.requestSetPasswordLink(old.token)).rejects.toBeInstanceOf(RpcException);
     expect(repo.tokens.get(owner.id).tokenHash).toBe(old.tokenHash);
+  });
+
+  it('refuses with 409 within a minute of the last link, sending nothing and leaving the token valid', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const owner = repo.addUser(INVITED);
+    const recent = generateSetPasswordToken(new Date(Date.now() - 50_000));
+    repo.giveToken(owner.id, recent);
+
+    await expectRefused(
+      service.requestSetPasswordLink(recent.token),
+      409,
+      ResponseMessages.user.error.verificationAlreadySent
+    );
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(repo.tokens.get(owner.id).tokenHash).toBe(recent.tokenHash);
   });
 });
 
@@ -586,6 +602,86 @@ describe('Asking again for an address that is verified but has no password yet',
     });
     expect(linkInLastEmail(sendEmail).url.searchParams.get('invitationId')).toBe('invitation-1');
     await expectRefused(service.createUserForToken(signupPayload(INVITED, old.token)), 400, INVALID);
+  });
+
+  it('uses the new invitation when the person was invited again', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const { id } = repo.addUser(INVITED);
+    repo.giveToken(id, issuedAgo(61 * 1000), {
+      invitationId: 'invitation-1',
+      redirectTo: '/invitations/1',
+      platformName: 'Agency'
+    });
+
+    await service.sendVerificationMail(request({ invitationId: 'invitation-2', redirectTo: '/invitations/2' }));
+
+    const { url } = linkInLastEmail(sendEmail);
+    expect(url.searchParams.get('invitationId')).toBe('invitation-2');
+    expect(url.searchParams.get('redirectTo')).toBe('/invitations/2');
+    expect(repo.tokens.get(id).linkContext).not.toHaveProperty('platformName');
+  });
+
+  it.each([
+    ['without an invitation', {}],
+    ['with a new invitation', { invitationId: 'invitation-2' }]
+  ])('does not keep the front end an earlier request picked, %s', async (_kind, extra) => {
+    process.env.MOBILE_VERIFIER_PLATFORM_NAME = 'MobileVerifier';
+    process.env.MOBILE_VERIFIER_FRONT_END_URL = 'https://verifier.example.test';
+    try {
+      const { service, repo, sendEmail } = buildUserService();
+      const { id } = repo.addUser(INVITED);
+      repo.giveToken(id, issuedAgo(61 * 1000), { platformName: 'MobileVerifier', clientAlias: 'VERIFIER' });
+
+      await service.sendVerificationMail(request(extra));
+
+      const { url } = linkInLastEmail(sendEmail);
+      expect(url.origin).toBe(new URL(process.env.FRONT_END_URL).origin);
+      expect(url.searchParams.get('clientAlias')).toBe('STUDIO');
+    } finally {
+      delete process.env.MOBILE_VERIFIER_PLATFORM_NAME;
+      delete process.env.MOBILE_VERIFIER_FRONT_END_URL;
+    }
+  });
+
+  it('returns people to the page they asked from this time', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const { id } = repo.addUser(INVITED);
+    repo.giveToken(id, issuedAgo(61 * 1000), { redirectTo: 'https://studio.example.test', clientAlias: 'STUDIO' });
+
+    await service.sendVerificationMail(request({ redirectTo: '/marketplace?token=abc' }));
+
+    expect(linkInLastEmail(sendEmail).url.searchParams.get('redirectTo')).toBe('/marketplace?token=abc');
+    expect(repo.tokens.get(id).linkContext.redirectTo).toBe('/marketplace?token=abc');
+  });
+
+  it('ignores a requested name and logo', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const { id } = repo.addUser(INVITED);
+
+    await service.sendVerificationMail(
+      request({ platformName: 'Not NDI', brandLogoUrl: 'https://logo.example.test/other.png' })
+    );
+
+    const [[{ emailHtml, emailSubject }]] = sendEmail.mock.calls;
+    expect(`${emailSubject}${emailHtml}`).not.toMatch(/Not NDI|logo\.example\.test/);
+    expect(repo.tokens.get(id).linkContext).not.toHaveProperty('platformName');
+    expect(repo.tokens.get(id).linkContext).not.toHaveProperty('brandLogoUrl');
+  });
+
+  it('still sends mobile-verifier users to their own front end', async () => {
+    process.env.MOBILE_VERIFIER_PLATFORM_NAME = 'MobileVerifier';
+    process.env.MOBILE_VERIFIER_FRONT_END_URL = 'https://verifier.example.test';
+    try {
+      const { service, repo, sendEmail } = buildUserService();
+      repo.addUser(INVITED);
+
+      await service.sendVerificationMail(request({ platformName: 'mobileverifier' }));
+
+      expect(linkInLastEmail(sendEmail).url.origin).toBe('https://verifier.example.test');
+    } finally {
+      delete process.env.MOBILE_VERIFIER_PLATFORM_NAME;
+      delete process.env.MOBILE_VERIFIER_FRONT_END_URL;
+    }
   });
 
   it('refuses with 409 within a minute of the last token, sending nothing and leaving it valid', async () => {

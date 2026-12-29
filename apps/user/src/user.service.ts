@@ -69,6 +69,7 @@ import {
   IVerificationMailUser
 } from '@credebl/common/interfaces/user.interface';
 import { SetPasswordEmailTemplate } from '../templates/set-password-email-template';
+import { isMobileVerifier } from '../templates/front-end-url';
 import {
   ISetPasswordLinkContext,
   generateSetPasswordToken,
@@ -363,6 +364,12 @@ export class UserService {
     await this.deliverEmail(email, `[${platform}] Set your password to finish creating your account`, emailHtml);
   }
 
+  private assertSetPasswordLinkWaitOver(expiresAt: Date): void {
+    if (wasSetPasswordTokenJustIssued(expiresAt)) {
+      throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+    }
+  }
+
   /** The token goes to the inbox only, never to the caller, who has proved nothing about the address. */
   private async resendSetPasswordLink(
     userId: string,
@@ -370,11 +377,20 @@ export class UserService {
     requested: ISetPasswordLinkContext
   ): Promise<void> {
     const previous = await this.userRepository.findSetPasswordTokenByUserId(userId);
-    if (previous && wasSetPasswordTokenJustIssued(previous.expiresAt)) {
-      throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+    if (previous) {
+      this.assertSetPasswordLinkWaitOver(previous.expiresAt);
     }
 
-    const linkContext = { ...requested, ...previous?.linkContext };
+    // The caller may be anyone, so a requested name or logo is not used; the mobile verifier's name picks its front end.
+    const { redirectTo, clientAlias, invitationId } = requested;
+    const branding = isMobileVerifier(requested.platformName)
+      ? { platformName: process.env.MOBILE_VERIFIER_PLATFORM_NAME }
+      : {};
+    const route = { redirectTo, clientAlias, invitationId };
+    // Only a stored invitation outlives the request that saved it, until a new one comes; the rest follows this request.
+    const saved = previous?.linkContext;
+    const linkContext: ISetPasswordLinkContext =
+      saved?.invitationId && !invitationId ? { ...route, ...saved } : { ...branding, ...route };
     const issued = generateSetPasswordToken();
     await this.sendSetPasswordEmail(email, issued.token, linkContext);
     await this.userRepository.saveSetPasswordToken(userId, issued, linkContext);
@@ -388,6 +404,8 @@ export class UserService {
       if (!record || !record.user?.email || record.user.keycloakUserId || record.user.supabaseUserId) {
         throw setPasswordLinkInvalid();
       }
+
+      this.assertSetPasswordLinkWaitOver(record.expiresAt);
 
       const issued = generateSetPasswordToken();
       await this.sendSetPasswordEmail(record.user.email, issued.token, record.linkContext);
