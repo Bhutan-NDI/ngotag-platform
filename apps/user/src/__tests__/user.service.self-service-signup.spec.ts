@@ -1,4 +1,4 @@
-// With public sign-up off, only invitees may start a sign-up; everyone else is refused before anything is written or sent.
+// With public sign-up off, only invitees may start or finish a sign-up; everyone else is refused before anything is written or sent.
 /* eslint-disable camelcase */
 import { RpcException } from '@nestjs/microservices';
 import { ResponseMessages } from '@credebl/common/response-messages';
@@ -6,6 +6,7 @@ import { UserService } from '../user.service';
 import { UserRepository } from '../../repositories/user.repository';
 import { SignupErrorCode } from '../set-password-token/signup-error';
 import { SELF_SERVICE_SIGNUP_ENV, isSelfServiceSignupEnabled } from '../self-service-signup';
+import { Invitation } from '@credebl/enum/enum';
 import { InvitationStatus } from 'apps/organization/src/organisation-invitations/organisation-invitations.types';
 
 jest.mock('apps/api-gateway/src/user/utils', () => ({
@@ -20,14 +21,21 @@ const UNINVITED = 'stranger@example.bt';
 const AGENCY_INVITEE = 'official@agency.gov.bt';
 const COLLEAGUE_INVITEE = 'colleague@business.bt';
 
-function buildUserService(pendingOrganisationInvitees: string[] = []): {
+function buildUserService(pendingInvitees: string[] = []): {
   service: UserService;
   repo: Record<string, jest.Mock>;
   sendEmail: jest.Mock;
 } {
   const repo = {
     checkUserExist: jest.fn(async () => null),
-    hasPendingOrganisationInvitation: jest.fn(async (email: string) => pendingOrganisationInvitees.includes(email)),
+    hasPendingInvitation: jest.fn(async (email: string) => pendingInvitees.includes(email)),
+    findSetPasswordToken: jest.fn(async (token: string) => ({
+      userId: 'user-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      user: { email: token }
+    })),
+    getUserDetails: jest.fn(async () => null),
+    updateUserInfo: jest.fn(),
     createUser: jest.fn(async (details: { email: string }) => ({ id: 'user-1', email: details.email })),
     createInvitedUserWithSetPasswordToken: jest.fn(async (details: { email: string }) => ({
       id: 'user-2',
@@ -113,12 +121,12 @@ describe('POST /auth/verification-mail with public sign-up off', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it('lets an agency or admin invitee start the normal sign-up', async () => {
+  it('lets an invitee start the normal sign-up', async () => {
     const { service, repo, sendEmail } = buildUserService([AGENCY_INVITEE]);
 
     await service.sendVerificationMail(signupRequest(AGENCY_INVITEE));
 
-    expect(repo.hasPendingOrganisationInvitation).toHaveBeenCalledWith(AGENCY_INVITEE);
+    expect(repo.hasPendingInvitation).toHaveBeenCalledWith(AGENCY_INVITEE);
     expect(repo.createUser).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][0].emailTo).toBe(AGENCY_INVITEE);
   });
@@ -128,9 +136,51 @@ describe('POST /auth/verification-mail with public sign-up off', () => {
 
     await service.sendVerificationMail(signupRequest(COLLEAGUE_INVITEE, 'invitation-1'));
 
-    expect(repo.hasPendingOrganisationInvitation).not.toHaveBeenCalled();
+    expect(repo.hasPendingInvitation).not.toHaveBeenCalled();
     expect(repo.createInvitedUserWithSetPasswordToken).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][0].emailTo).toBe(COLLEAGUE_INVITEE);
+  });
+});
+
+// The fake repository reads the address straight from the token, and has no user row, so an allowed request stops at 404.
+function finishSignup(service: UserService, email: string): Promise<unknown> {
+  return service.createUserForToken({ setPasswordToken: email } as never).then(
+    () => undefined,
+    (e) => (e as RpcException).getError()
+  );
+}
+
+describe('POST /auth/signup', () => {
+  it('refuses an uninvited address with 403 SIGN_UP_DISABLED when public sign-up is off, before the account is read', async () => {
+    process.env[SELF_SERVICE_SIGNUP_ENV] = 'false';
+    const { service, repo } = buildUserService();
+
+    await expect(finishSignup(service, UNINVITED)).resolves.toMatchObject({
+      statusCode: 403,
+      code: SignupErrorCode.SIGN_UP_DISABLED
+    });
+    expect(repo.getUserDetails).not.toHaveBeenCalled();
+    expect(repo.updateUserInfo).not.toHaveBeenCalled();
+  });
+
+  it('lets an invitee past the check when public sign-up is off', async () => {
+    process.env[SELF_SERVICE_SIGNUP_ENV] = 'false';
+    const { service, repo } = buildUserService([AGENCY_INVITEE]);
+
+    await expect(finishSignup(service, AGENCY_INVITEE)).resolves.toMatchObject({
+      message: ResponseMessages.user.error.emailIsNotVerified
+    });
+    expect(repo.getUserDetails).toHaveBeenCalledWith(AGENCY_INVITEE);
+  });
+
+  it('asks for no invitation when public sign-up is on', async () => {
+    process.env[SELF_SERVICE_SIGNUP_ENV] = 'true';
+    const { service, repo } = buildUserService();
+
+    await finishSignup(service, UNINVITED);
+
+    expect(repo.hasPendingInvitation).not.toHaveBeenCalled();
+    expect(repo.getUserDetails).toHaveBeenCalledWith(UNINVITED);
   });
 });
 
@@ -141,7 +191,7 @@ describe('POST /auth/verification-mail with public sign-up on', () => {
 
     await service.sendVerificationMail(signupRequest(UNINVITED));
 
-    expect(repo.hasPendingOrganisationInvitation).not.toHaveBeenCalled();
+    expect(repo.hasPendingInvitation).not.toHaveBeenCalled();
     expect(repo.createUser).toHaveBeenCalledTimes(1);
     expect(sendEmail).toHaveBeenCalledTimes(1);
   });
@@ -165,5 +215,47 @@ describe('UserRepository.hasPendingOrganisationInvitation', () => {
     const repository = new UserRepository({ organisation_invitations: { count } } as never, {} as never);
 
     await expect(repository.hasPendingOrganisationInvitation(UNINVITED)).resolves.toBe(false);
+  });
+});
+
+describe('UserRepository.hasPendingInvitation', () => {
+  function repositoryWith(found: { organisation?: number; member?: string[]; ecosystem?: string[] }): {
+    repository: UserRepository;
+    member: jest.Mock;
+    ecosystem: jest.Mock;
+  } {
+    const rows = (emails: string[] = []): jest.Mock => jest.fn(async () => emails.map((email) => ({ email })));
+    const member = rows(found.member);
+    const ecosystem = rows(found.ecosystem);
+    const prisma = {
+      organisation_invitations: { count: jest.fn(async () => found.organisation ?? 0) },
+      org_invitations: { findMany: member },
+      ecosystem_invitations: { findMany: ecosystem }
+    };
+    return { repository: new UserRepository(prisma as never, {} as never), member, ecosystem };
+  }
+
+  it.each([
+    ['to register an organisation', { organisation: 1 }],
+    ['to join an organisation', { member: [AGENCY_INVITEE] }],
+    ['to an ecosystem, stored in any case', { ecosystem: ['Official@Agency.gov.bt'] }]
+  ])('accepts an invitation %s', async (_kind, found) => {
+    await expect(repositoryWith(found).repository.hasPendingInvitation(' Official@agency.gov.bt ')).resolves.toBe(true);
+  });
+
+  it('asks only for pending member and ecosystem invitations', async () => {
+    const { repository, member, ecosystem } = repositoryWith({});
+
+    await expect(repository.hasPendingInvitation(UNINVITED)).resolves.toBe(false);
+
+    const where = { email: { equals: UNINVITED, mode: 'insensitive' }, status: Invitation.PENDING };
+    expect(member).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(ecosystem).toHaveBeenCalledWith(expect.objectContaining({ where }));
+  });
+
+  it('does not take a similar address for the invited one', async () => {
+    const { repository } = repositoryWith({ ecosystem: ['firstXlast@agency.gov.bt'] });
+
+    await expect(repository.hasPendingInvitation('first_last@agency.gov.bt')).resolves.toBe(false);
   });
 });

@@ -37,7 +37,7 @@ import {
   user,
   user_org_roles
 } from '@prisma/client';
-import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
+import { CloudWalletType, Invitation, ProviderType, UserRole } from '@credebl/enum/enum';
 import { InvitationStatus } from 'apps/organization/src/organisation-invitations/organisation-invitations.types';
 
 import { PrismaService } from '@credebl/prisma-service';
@@ -192,6 +192,22 @@ export class UserRepository {
       }
     });
     return 0 < pending;
+  }
+
+  /** An invitation of any kind: to register an organisation, to join one, or to an ecosystem. */
+  async hasPendingInvitation(email: string): Promise<boolean> {
+    if (await this.hasPendingOrganisationInvitation(email)) {
+      return true;
+    }
+    const address = email.trim().toLowerCase();
+    const where = { email: { equals: address, mode: 'insensitive' as const }, status: Invitation.PENDING };
+    const select = { email: true };
+    const invitations = [
+      ...(await this.prisma.org_invitations.findMany({ where, select })),
+      ...(await this.prisma.ecosystem_invitations.findMany({ where, select }))
+    ];
+    // Compared again here because the case-insensitive filter reads _ and % in an address as wildcards.
+    return invitations.some((invitation) => invitation.email?.trim().toLowerCase() === address);
   }
 
   /** One transaction, so a verified email never ends up without a token to finish sign-up with. */

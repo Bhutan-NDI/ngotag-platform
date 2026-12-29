@@ -136,16 +136,8 @@ export class UserService {
       }
 
       // With public sign-up off, only invitees may start one; the gateway drops an invitationId that isn't pending for this address.
-      if (
-        !isSelfServiceSignupEnabled() &&
-        !invitationId &&
-        !(await this.userRepository.hasPendingOrganisationInvitation(email))
-      ) {
-        throw signupError(
-          HttpStatus.FORBIDDEN,
-          ResponseMessages.user.error.signUpByInvitation,
-          SignupErrorCode.SIGN_UP_DISABLED
-        );
+      if (!invitationId) {
+        await this.checkSignUpAllowed(email);
       }
 
       const userDetails = await this.userRepository.checkUserExist(email);
@@ -411,11 +403,22 @@ export class UserService {
     return record.user.email;
   }
 
+  private async checkSignUpAllowed(email: string): Promise<void> {
+    if (!isSelfServiceSignupEnabled() && !(await this.userRepository.hasPendingInvitation(email))) {
+      throw signupError(
+        HttpStatus.FORBIDDEN,
+        ResponseMessages.user.error.signUpByInvitation,
+        SignupErrorCode.SIGN_UP_DISABLED
+      );
+    }
+  }
+
   async createUserForToken(userInfo: IUserInformation): Promise<ISignUpUserResponse> {
     try {
       // The token names the address, so a client may leave email out; if it sends one, it must match.
       const email = await this.resolveSetPasswordTokenEmail(userInfo.setPasswordToken, userInfo.email);
       userInfo.email = email;
+      await this.checkSignUpAllowed(email);
       const checkUserDetails = await this.userRepository.getUserDetails(email.toLowerCase());
 
       if (!checkUserDetails) {
