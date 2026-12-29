@@ -699,7 +699,8 @@ export const ResponseMessages = {
     },
     error: {
       notFound: 'Notification record not found.',
-      invalidUrl: 'Invalid URL'
+      invalidUrl: 'Invalid URL',
+      notDelivered: 'The notification could not be delivered'
     }
   },
   holderNotification: {

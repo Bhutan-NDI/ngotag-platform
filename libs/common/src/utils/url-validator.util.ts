@@ -1,4 +1,5 @@
-import { promises as dns } from 'dns';
+import { LookupAddress, LookupOptions, lookup as lookupWithCallback, promises as dns } from 'dns';
+import { Agent } from 'https';
 import { Logger } from '@nestjs/common';
 
 const { lookup } = dns;
@@ -120,3 +121,38 @@ export async function isValidWebhookUrl(url: string): Promise<{ isSafe: boolean;
     return { isSafe: false };
   }
 }
+
+type LookupCallback = (
+  error: NodeJS.ErrnoException | null,
+  address?: string | LookupAddress[],
+  family?: number
+) => void;
+
+/**
+ * Refuses private addresses at the moment of connecting, so a name that changes its address after
+ * isValidWebhookUrl cannot reach an internal host.
+ */
+export const publicAddressLookup = (hostname: string, options: LookupOptions, callback: LookupCallback): void => {
+  lookupWithCallback(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) {
+      callback(error);
+    } else if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
+      callback(new Error('The webhook host resolves to a private address'));
+    } else if (options.all) {
+      callback(null, addresses);
+    } else {
+      callback(null, addresses[0].address, addresses[0].family);
+    }
+  });
+};
+
+/**
+ * Request options for calling a webhook address given by a user. Use together with isValidWebhookUrl.
+ */
+export const webhookRequestOptions = (): { maxRedirects: number; timeout: number; httpsAgent?: Agent } => ({
+  maxRedirects: 0,
+  timeout: 10_000,
+  ...('DEV' === process.env.PLATFORM_PROFILE_MODE
+    ? {}
+    : { httpsAgent: new Agent({ lookup: publicAddressLookup as never }) })
+});

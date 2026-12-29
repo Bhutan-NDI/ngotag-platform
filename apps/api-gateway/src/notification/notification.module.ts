@@ -8,6 +8,7 @@ import { NotificationController } from './notification.controller';
 import { NotificationService } from './notification.service';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { NATSClient } from '@credebl/common/NATSClient';
+import { NotificationSenderGuard } from './notification-sender.guard';
 
 @Module({
   imports: [
@@ -27,6 +28,6 @@ import { NATSClient } from '@credebl/common/NATSClient';
     ])
   ],
   controllers: [NotificationController],
-  providers: [NotificationService, CommonService, NATSClient]
+  providers: [NotificationService, CommonService, NATSClient, NotificationSenderGuard]
 })
 export class NotificationModule {}
