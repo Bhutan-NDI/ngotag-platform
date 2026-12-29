@@ -1,5 +1,7 @@
 /** FLOW-ORG-02 steps 3 to 5 with fakes for the checks, the principal and the registry listing. */
+import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { ActivationReport } from '../activation-checks';
+import { ActivationLock } from '../activation-lock';
 import {
   ActivationOrchestrator,
   ListingResult,
@@ -35,6 +37,7 @@ interface Setup {
   principal?: () => Promise<'ACCEPTED' | 'ALREADY_ACCEPTED'>;
   listed?: ListingResult[];
   undone?: UndoResult | Error;
+  locked?: boolean;
   agent?: { orgDid: string | null; ledgerId: string | null } | null;
   activate?: () => Promise<unknown>;
 }
@@ -61,7 +64,8 @@ function build(setup: Setup = {}): {
     activate: jest.fn(
       track('activate', setup.activate ?? (async (): Promise<unknown> => ({ id: ID, status: 'ACTIVE' })))
     ),
-    recordActivationRefusal: jest.fn(track('refusal', async () => undefined))
+    recordActivationRefusal: jest.fn(track('refusal', async () => undefined)),
+    recordActivationRetry: jest.fn(track('retry', async () => undefined))
   };
   const checks = { evaluate: jest.fn(track('checks', async () => setup.report ?? report())) };
   const readings = {
@@ -89,7 +93,11 @@ function build(setup: Setup = {}): {
     checks as never,
     readings as never,
     principal as PrincipalAcceptancePort,
-    listing as TrustRegistryListing
+    listing as TrustRegistryListing,
+    {
+      run: <T>(_id: string, work: () => Promise<T>, busy: () => T): Promise<T> =>
+        setup.locked ? Promise.resolve(busy()) : work()
+    } as ActivationLock
   );
   return { orchestrator, designations, checks, readings, principal, listing, calls };
 }
@@ -219,7 +227,12 @@ describe('ActivationOrchestrator', () => {
         reason: 'gateway said no'
       });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(
+        ID,
+        BY,
+        expect.objectContaining({ step: 'PRINCIPAL', reason: 'gateway said no' })
+      );
+      expect(calls).toEqual(['checks', 'accept', 'retry']);
     });
 
     it('does not swallow an error it does not know', async () => {
@@ -235,12 +248,19 @@ describe('ActivationOrchestrator', () => {
   });
 
   describe('step 4a, the registry listing', () => {
-    it('asks to retry when the registry cannot be reached (E17), writing nothing', async () => {
+    it('asks to retry when the registry cannot be reached (E17), recording the attempt and its checks', async () => {
       const { orchestrator, designations, calls } = build({ listed: [{ result: 'RETRY', reason: 'timeout' }] });
 
       expect(await orchestrator.submit(ID, BY)).toEqual({ outcome: 'RETRY', step: 'LISTING', reason: 'timeout' });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept', 'list']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(ID, BY, {
+        step: 'LISTING',
+        reason: 'timeout',
+        checks: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'].map((check) => ({ check, status: 'PASSED' })),
+        didMethod: 'ethr',
+        ledgerNamespace: didLedgerNamespace(DID)
+      });
+      expect(calls).toEqual(['checks', 'accept', 'list', 'retry']);
     });
 
     it.each(['E18', 'E19', 'E21'] as const)(
@@ -387,6 +407,13 @@ describe('ActivationOrchestrator', () => {
   });
 
   describe('submitting twice', () => {
+    it('does nothing and asks to retry while another instance is activating the designation', async () => {
+      const { orchestrator, calls } = build({ locked: true });
+
+      expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'RETRY', step: 'ACTIVATION' });
+      expect(calls).toEqual([]);
+    });
+
     it('shares one run between two submits of the same designation made together', async () => {
       const { orchestrator, listing } = build();
 

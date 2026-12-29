@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { redactLinks } from '@credebl/audit-chain';
+import { didLedgerNamespace } from '@credebl/common/common.utils';
 import {
   ACTIVATION_READINGS,
   ActivationCheckResult,
@@ -8,6 +9,7 @@ import {
   ActivationReadings,
   ActivationReport
 } from './activation-checks';
+import { ActivationLock } from './activation-lock';
 import { DesignationsService } from './designations.service';
 import { ActivationFailure, Designation, DesignationError, DesignationStatus } from './designations.types';
 
@@ -46,6 +48,7 @@ export type ActivationOutcome =
   /** The designation did not activate and the registry listing could not be put back yet. */
   | { outcome: 'UNDO_PENDING'; step: ActivationStep; reason: string };
 
+const ALREADY_RUNNING = 'This designation is already being activated. Try again in a moment.';
 const REFUSED_BY_PRINCIPAL = ['NOT_CONFIGURED', 'NO_GRANT', 'REFUSED'];
 const RETRIED_PRINCIPAL = ['SIGN_IN_FAILED', 'UNAVAILABLE'];
 
@@ -70,16 +73,23 @@ export class ActivationOrchestrator {
     private readonly checks: ActivationChecks,
     @Inject(ACTIVATION_READINGS) private readonly readings: ActivationReadings,
     @Inject(PRINCIPAL_ACCEPTANCE) private readonly principal: PrincipalAcceptancePort,
-    @Inject(TRUST_REGISTRY_LISTING) private readonly listing: TrustRegistryListing
+    @Inject(TRUST_REGISTRY_LISTING) private readonly listing: TrustRegistryListing,
+    private readonly lock: ActivationLock
   ) {}
 
-  /** A second submit of the same designation while one is running waits for that one. */
+  /** A second submit while one runs waits for it here, and on another instance is told to try again. */
   submit(designationId: string, submittedBy: string): Promise<ActivationOutcome> {
     const running = this.inFlight.get(designationId);
     if (running) {
       return running;
     }
-    const work = this.run(designationId, submittedBy).finally(() => this.inFlight.delete(designationId));
+    const work = this.lock
+      .run<ActivationOutcome>(
+        designationId,
+        () => this.run(designationId, submittedBy),
+        () => ({ outcome: 'RETRY', step: 'ACTIVATION', reason: ALREADY_RUNNING })
+      )
+      .finally(() => this.inFlight.delete(designationId));
     this.inFlight.set(designationId, work);
     return work;
   }
@@ -98,14 +108,20 @@ export class ActivationOrchestrator {
       return { outcome: 'REFUSED', step: 'CHECKS', reason: failed[0]?.message ?? 'A check did not pass.', report };
     }
 
-    const refusedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
-    if (refusedAtPrincipal) {
-      return refusedAtPrincipal;
+    const stoppedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
+    if (stoppedAtPrincipal) {
+      return 'RETRY' === stoppedAtPrincipal.outcome
+        ? this.retry(id, submittedBy, report, observation, stoppedAtPrincipal)
+        : stoppedAtPrincipal;
     }
 
     const listed = await this.listing.list(id, observation);
     if ('RETRY' === listed.result) {
-      return { outcome: 'RETRY', step: 'LISTING', reason: listed.reason };
+      return this.retry(id, submittedBy, report, observation, {
+        outcome: 'RETRY',
+        step: 'LISTING',
+        reason: listed.reason
+      });
     }
     if ('REFUSED' === listed.result) {
       await this.refuse(id, submittedBy, [
@@ -155,6 +171,28 @@ export class ActivationOrchestrator {
       await this.refuse(id, submittedBy, [{ check: 'PRINCIPAL', code, observed: { reason } }]);
       return { outcome: 'REFUSED', step: 'PRINCIPAL', code, reason };
     }
+  }
+
+  /** A transient failure changes nothing on the designation, so the attempt is kept on the audit chain. */
+  private async retry(
+    id: string,
+    submittedBy: string,
+    { results }: ActivationReport,
+    observation: ActivationObservation,
+    stopped: Extract<ActivationOutcome, { outcome: 'RETRY' }>
+  ): Promise<ActivationOutcome> {
+    await this.designations.recordActivationRetry(
+      id,
+      submittedBy,
+      redactLinks({
+        step: stopped.step,
+        reason: stopped.reason,
+        checks: results.map(({ check, status }) => ({ check, status })),
+        didMethod: observation.didMethod,
+        ledgerNamespace: didLedgerNamespace(observation.publishingDid)
+      })
+    );
+    return stopped;
   }
 
   /** The primary DID can be changed by any member, so it is read once more before the designation is switched on. */

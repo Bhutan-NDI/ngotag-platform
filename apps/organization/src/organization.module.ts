@@ -68,6 +68,7 @@ import {
   ENTITLEMENT_READER,
   ROLE_HOLDINGS
 } from './designations/activation-checks';
+import { ActivationLock } from './designations/activation-lock';
 import {
   ActivationOrchestrator,
   PRINCIPAL_ACCEPTANCE,
@@ -162,6 +163,7 @@ import {
     { provide: PRINCIPAL_ACCEPTANCE, useClass: PrincipalAcceptance },
     // Activation (FLOW-ORG-02 steps 3 to 5)
     ActivationOrchestrator,
+    ActivationLock,
     ActivationChecks,
     { provide: ACTIVATION_READINGS, useClass: PrismaActivationReadings },
     { provide: ENTITLEMENT_READER, useClass: MarketplaceEntitlementReader },
