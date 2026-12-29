@@ -1,4 +1,5 @@
 /* eslint-disable camelcase */
+import { InviteType } from '@credebl/enum/enum';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { SELF_SERVICE_SIGNUP_ENV, isSelfServiceSignupEnabled } from '../self-service-signup';
 import { UserRepository } from '../../repositories/user.repository';
@@ -122,23 +123,45 @@ describe('sign-up by invitation', () => {
 });
 
 describe('hasPendingInvitation', () => {
-  const lookup = (org: string[], ecosystem: string[] = []): UserRepository => {
-    const rows = (emails: string[]): { findMany: jest.Mock } => ({
-      findMany: jest.fn(async () => emails.map((email) => ({ email })))
-    });
-    return new UserRepository(
-      { org_invitations: rows(org), ecosystem_invitations: rows(ecosystem) } as never,
+  type Row = { email: string; status: string; type?: string; ecosystemId?: string | null };
+  type Condition = Partial<Omit<Row, 'email'>> & { OR?: Condition[] };
+
+  // Answers the real conditions, so a row the query would miss in the database is missed here too.
+  const matches = (row: Row, { OR, ...fields }: Condition): boolean =>
+    Object.entries(fields).every(([field, value]) => row[field as keyof Row] === value) &&
+    (!OR || OR.some((condition) => matches(row, condition)));
+  const table = (rows: Row[]): { findMany: jest.Mock } => ({
+    findMany: jest.fn(async ({ where: { email, ...rest } }: { where: Condition & { email: unknown } }) => {
+      expect(email).toMatchObject({ mode: 'insensitive' });
+      return rows.filter((row) => matches(row, rest));
+    })
+  });
+  const lookup = (org: Row[], ecosystem: Row[] = []): UserRepository =>
+    new UserRepository(
+      { org_invitations: table(org), ecosystem_invitations: table(ecosystem) } as never,
       { error: jest.fn() } as never
     );
-  };
+  const pending = (email: string): Row => ({ email, status: 'pending' });
 
   it('finds organisation and ecosystem invitations in any letter case', async () => {
-    expect(await lookup(['Colleague@Business.bt']).hasPendingInvitation(INVITED)).toBe(true);
-    expect(await lookup([], [INVITED]).hasPendingInvitation(' COLLEAGUE@business.bt ')).toBe(true);
+    expect(await lookup([pending('Colleague@Business.bt')]).hasPendingInvitation(INVITED)).toBe(true);
+    expect(await lookup([], [pending(INVITED)]).hasPendingInvitation(' COLLEAGUE@business.bt ')).toBe(true);
     expect(await lookup([]).hasPendingInvitation(INVITED)).toBe(false);
   });
 
+  it('counts an invitation to create an ecosystem until the ecosystem exists', async () => {
+    const toCreate: Row = { email: INVITED, status: 'accepted', type: InviteType.ECOSYSTEM, ecosystemId: null };
+    expect(await lookup([], [toCreate]).hasPendingInvitation(INVITED)).toBe(true);
+    expect(await lookup([], [{ ...toCreate, ecosystemId: 'ecosystem-1' }]).hasPendingInvitation(INVITED)).toBe(false);
+  });
+
+  it('does not count invitations that were already answered', async () => {
+    const member: Row = { email: INVITED, status: 'accepted', type: InviteType.MEMBER, ecosystemId: null };
+    const answered: Row = { email: INVITED, status: 'accepted' };
+    expect(await lookup([answered], [member]).hasPendingInvitation(INVITED)).toBe(false);
+  });
+
   it('does not take another address that only matches as a pattern', async () => {
-    expect(await lookup(['ab@example.bt']).hasPendingInvitation('a_@example.bt')).toBe(false);
+    expect(await lookup([pending('ab@example.bt')]).hasPendingInvitation('a_@example.bt')).toBe(false);
   });
 });
