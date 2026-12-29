@@ -222,7 +222,7 @@ export class AgentController {
     @Res() res: Response
   ): Promise<Response> {
     AgentSpinupValidator.validate(agentSpinupDto);
-    this.logger.log(`**** Spin up the agent...${JSON.stringify(agentSpinupDto)}`);
+    this.logger.log(`**** Spin up the agent for orgId ${orgId}`);
 
     agentSpinupDto.orgId = orgId;
     const agentDetails = await this.agentService.agentSpinup(agentSpinupDto, user);
