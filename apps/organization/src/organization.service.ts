@@ -14,7 +14,7 @@ import {
   Inject
 } from '@nestjs/common';
 import { PrismaService } from '@credebl/prisma-service';
-import { CommonService } from '@credebl/common';
+import { CommonService, isValidWebhookUrl } from '@credebl/common';
 import { resolveHttpStatus } from '@credebl/common/exception-normalisation';
 import { INVITATION_ANSWER_TX_TIMEOUT_MS, OrganizationRepository } from '../repositories/organization.repository';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
@@ -125,6 +125,11 @@ export class OrganizationService {
     linkInvitation?: (tx: Prisma.TransactionClient, orgId: string) => Promise<void>
   ): Promise<organisation> {
     try {
+      // Checked before anything is created; the notification service checks it again when it stores the address
+      if (createOrgDto.notificationWebhook && !(await isValidWebhookUrl(createOrgDto.notificationWebhook)).isSafe) {
+        throw new BadRequestException(ResponseMessages.notification.error.invalidUrl);
+      }
+
       const userOrgCount = await this.organizationRepository.userOrganizationCount(userId);
 
       if (userOrgCount >= toNumber(`${process.env.MAX_ORG_LIMIT}`)) {
