@@ -278,6 +278,15 @@ describe('ActivationChecks', () => {
   });
 
   describe('P5 — entitlements', () => {
+    const marketplace = process.env.MARKETPLACE_ENABLED;
+    afterEach(() => {
+      if (marketplace === undefined) {
+        delete process.env.MARKETPLACE_ENABLED;
+      } else {
+        process.env.MARKETPLACE_ENABLED = marketplace;
+      }
+    });
+
     it('E4 names what is missing, including a feature that is not exactly true', async () => {
       const report = await build({
         features: { schemaCreate: true, issuance: false, verification: 'yes' as never }
@@ -289,13 +298,31 @@ describe('ActivationChecks', () => {
         observed: { missing: ['issuance', 'verification'] }
       });
       expect(result(report, 'P5')?.message).toBe('Royal Registry is missing: issuance, verification.');
+      // Read and missing: a refusal, not something to retry.
+      expect(result(report, 'P5')).not.toHaveProperty('unreadable');
     });
 
     it('E4, unreadable, when the marketplace cannot be reached: it never passes on an error', async () => {
+      process.env.MARKETPLACE_ENABLED = 'TRUE';
       const p5 = result(await build({ features: new Error('timeout') }).checks.evaluate(ID), 'P5');
 
-      expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true } });
+      expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true }, unreadable: true });
     });
+
+    it.each([undefined, 'false', ''])(
+      'E4, not to be retried, when no marketplace is run (MARKETPLACE_ENABLED %p) (Dev, #237)',
+      async (enabled) => {
+        if (enabled === undefined) {
+          delete process.env.MARKETPLACE_ENABLED;
+        } else {
+          process.env.MARKETPLACE_ENABLED = enabled;
+        }
+        const p5 = result(await build({ features: new Error('no marketplace') }).checks.evaluate(ID), 'P5');
+
+        expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true } });
+        expect(p5).not.toHaveProperty('unreadable');
+      }
+    );
 
     it('is not checked until an organisation is linked', async () => {
       const { checks, entitlements } = build({ designation: designation({ orgId: null }) });
@@ -474,7 +501,8 @@ describe('ActivationChecks', () => {
         code: 'E16',
         message:
           'The roles in the sign-in client of Royal Registry could not be read, so it cannot be confirmed that only Karma Wangmo has more than member access.',
-        observed: { keycloak: 'UNREADABLE' }
+        observed: { keycloak: 'UNREADABLE' },
+        unreadable: true
       });
     });
 

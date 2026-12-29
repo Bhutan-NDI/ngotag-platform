@@ -11,6 +11,8 @@ import { AnchoredIdentityCheck } from '../../organisation-invitations/organisati
 import { ActivationChecks } from '../activation-checks';
 import { ActivationLock } from '../activation-lock';
 import { ActivationOrchestrator, ListingResult, UndoResult } from '../activation-orchestrator';
+import { ActivationRetryCandidates } from '../activation-retry-candidates.repository';
+import { ActivationRetryScheduler } from '../activation-retry.scheduler';
 import { PrismaActivationReadings } from '../activation-readings.repository';
 import { PrismaDesignationStore } from '../designations.repository';
 import { DesignationsService } from '../designations.service';
@@ -35,6 +37,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   const listing = { list: jest.fn(), undo: jest.fn() };
   const principal = { accept: jest.fn() };
   let features: Record<string, boolean> = ALL_FEATURES;
+  let marketplaceDown = false;
   const ids = {
     root: randomUUID(),
     dorji: randomUUID(),
@@ -141,7 +144,14 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     checksOverRegister = new ActivationChecks(
       service,
       readings,
-      { features: async (): Promise<Record<string, boolean>> => features },
+      {
+        features: async (): Promise<Record<string, boolean>> => {
+          if (marketplaceDown) {
+            throw new Error('marketplace unavailable');
+          }
+          return features;
+        }
+      },
       { email: PRINCIPAL_EMAIL },
       // Its organisations have no Keycloak client, so P8 reads the database alone.
       new OrganisationRoleHoldings(db, {} as ClientRegistrationService)
@@ -152,6 +162,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
   beforeEach(async () => {
     features = ALL_FEATURES;
+    marketplaceDown = false;
     beforeListing = async (): Promise<void> => undefined;
     principal.accept.mockReset().mockResolvedValue('ACCEPTED');
     listing.undo.mockReset().mockResolvedValue({ result: 'UNDONE' } as UndoResult);
@@ -357,5 +368,204 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     expect(result).toMatchObject({ outcome: 'REFUSED', step: 'DID' });
     expect(listing.undo).toHaveBeenCalledWith(id);
     expect(await stateOf(id)).toEqual({ status: 'PENDING', trustRegistryEntryId: null });
+  });
+
+  describe('the activation retry job (E17)', () => {
+    const MINUTE = 60 * 1000;
+    let candidates: ActivationRetryCandidates;
+    const unavailable = (): Error =>
+      Object.assign(new Error('The service principal could not sign in.'), { code: 'UNAVAILABLE' });
+    const job = (minutesLater: number): ActivationRetryScheduler => {
+      const scheduler = new ActivationRetryScheduler(
+        { addInterval: jest.fn(), deleteInterval: jest.fn() } as never,
+        candidates,
+        orchestrator,
+        { log: jest.fn(), error: jest.fn() } as never
+      );
+      const later = minutesLater * MINUTE;
+      (scheduler as unknown as { clock: () => number }).clock = (): number => Date.now() + later;
+      return scheduler;
+    };
+    const stopped = async (submittedBy = ids.dorji): Promise<string> => {
+      const id = await acceptedKindN(ids.authority);
+      principal.accept.mockRejectedValueOnce(unavailable());
+      expect(await orchestrator.submit(id, submittedBy)).toMatchObject({ outcome: 'RETRY', step: 'PRINCIPAL' });
+      return id;
+    };
+
+    beforeAll(() => {
+      candidates = new ActivationRetryCandidates(prisma as unknown as PrismaService);
+    });
+
+    const marketplace = process.env.MARKETPLACE_ENABLED;
+    afterEach(() => {
+      if (marketplace === undefined) {
+        delete process.env.MARKETPLACE_ENABLED;
+      } else {
+        process.env.MARKETPLACE_ENABLED = marketplace;
+      }
+    });
+
+    it('submits a stopped designation again, once the wait is over, in the name of whoever submitted it', async () => {
+      const id = await stopped(ids.pema);
+      expect(await candidates.list(10)).toEqual([
+        { designationId: id, submittedBy: ids.pema, lastRetryAt: expect.any(Date), retries: 1 }
+      ]);
+
+      await job(4).tick();
+      expect((await stateOf(id)).status).toBe('PENDING');
+
+      await job(5).tick();
+
+      expect(await stateOf(id)).toEqual({ status: 'ACTIVE', trustRegistryEntryId: 7 });
+      const [activated] = await prisma.$queryRaw<{ actorId: string }[]>`
+        SELECT "actorId" FROM "audit_event" WHERE "subjectId" = ${id} AND "action" = 'DESIGNATION_ACTIVATED'`;
+      expect(activated.actorId).toBe(ids.pema);
+      expect(await candidates.list(10)).toEqual([]);
+    });
+
+    it('reads one designation again by its id', async () => {
+      const first = await stopped(ids.dorji);
+      const second = await stopped(ids.pema);
+
+      expect(await candidates.get(second)).toMatchObject({ designationId: second, submittedBy: ids.pema });
+      expect(await candidates.get(first)).toMatchObject({ designationId: first, submittedBy: ids.dorji });
+      await service.withdraw(second, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Not needed'
+      });
+      expect(await candidates.get(second)).toBeNull();
+    });
+
+    it('counts the stopped submissions in a row, from the last refusal', async () => {
+      const id = await stopped();
+      principal.accept.mockRejectedValueOnce(unavailable());
+      await orchestrator.submit(id, ids.dorji);
+      expect(await candidates.list(10)).toMatchObject([{ designationId: id, retries: 2 }]);
+
+      features = { schemaCreate: true, issuance: false, verification: true };
+      expect(await orchestrator.submit(id, ids.dorji)).toMatchObject({ outcome: 'REFUSED' });
+      expect(await candidates.list(10)).toEqual([]);
+
+      features = ALL_FEATURES;
+      principal.accept.mockRejectedValueOnce(unavailable());
+      await orchestrator.submit(id, ids.dorji);
+      expect(await candidates.list(10)).toMatchObject([{ designationId: id, retries: 1 }]);
+    });
+
+    it('keeps retrying through a marketplace outage, and marks what the job submitted (Dev, #237)', async () => {
+      const id = await stopped(ids.pema);
+      process.env.MARKETPLACE_ENABLED = 'true';
+      marketplaceDown = true;
+
+      await job(5).tick();
+
+      expect((await stateOf(id)).status).toBe('PENDING');
+      expect(await auditOf(id)).not.toContain('DESIGNATION_ACTIVATION_REFUSED');
+      expect(await candidates.list(10)).toMatchObject([{ designationId: id, retries: 2 }]);
+
+      marketplaceDown = false;
+      await job(10).tick();
+
+      expect((await stateOf(id)).status).toBe('ACTIVE');
+      const records = await prisma.$queryRaw<{ action: string; actorId: string; detail: Record<string, unknown> }[]>`
+        SELECT "action", "actorId", "detail" FROM "audit_event"
+        WHERE "subjectId" = ${id} AND "action" IN ('DESIGNATION_ACTIVATION_RETRY', 'DESIGNATION_ACTIVATED')
+        ORDER BY "seq"`;
+      expect(records.map(({ action, actorId, detail }) => [action, actorId, detail.submittedVia])).toEqual([
+        ['DESIGNATION_ACTIVATION_RETRY', ids.pema, undefined],
+        ['DESIGNATION_ACTIVATION_RETRY', ids.pema, 'ACTIVATION_RETRY_JOB'],
+        ['DESIGNATION_ACTIVATED', ids.pema, 'ACTIVATION_RETRY_JOB']
+      ]);
+      expect(records[1].detail).toMatchObject({
+        step: 'CHECKS',
+        checks: expect.arrayContaining([{ check: 'P5', status: 'FAILED' }])
+      });
+    });
+
+    it('refuses, and stops retrying, when P5 cannot be read because no marketplace is run (Dev, #237)', async () => {
+      const id = await stopped(ids.pema);
+      delete process.env.MARKETPLACE_ENABLED;
+      marketplaceDown = true;
+
+      await job(5).tick();
+      await job(60).tick();
+
+      expect((await stateOf(id)).status).toBe('PENDING');
+      const actions = await auditOf(id);
+      expect(actions.filter((action) => 'DESIGNATION_ACTIVATION_REFUSED' === action)).toHaveLength(1);
+      expect(actions.filter((action) => 'DESIGNATION_ACTIVATION_RETRY' === action)).toHaveLength(1);
+      expect(await candidates.list(10)).toEqual([]);
+    });
+
+    it('marks the refusal of a submission the job made', async () => {
+      const id = await stopped();
+      features = { schemaCreate: true, issuance: false, verification: true };
+
+      await job(5).tick();
+
+      const [refusal] = await prisma.$queryRaw<{ detail: Record<string, unknown> }[]>`
+        SELECT "detail" FROM "audit_event" WHERE "subjectId" = ${id} AND "action" = 'DESIGNATION_ACTIVATION_REFUSED'`;
+      expect(refusal.detail).toMatchObject({ submittedVia: 'ACTIVATION_RETRY_JOB' });
+    });
+
+    it('does not submit a designation an admin refused after the list was read (Dev, #237)', async () => {
+      const id = await stopped();
+      const [stale] = await candidates.list(10);
+      features = { schemaCreate: true, issuance: false, verification: true };
+      expect(await orchestrator.submit(id, ids.dorji)).toMatchObject({ outcome: 'REFUSED' });
+      features = ALL_FEATURES;
+      jest.spyOn(candidates, 'list').mockResolvedValueOnce([stale]);
+      const submit = jest.spyOn(orchestrator, 'submit');
+
+      await job(60).tick();
+
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockRestore();
+      expect((await stateOf(id)).status).toBe('PENDING');
+    });
+
+    it('stops once the designation is withdrawn', async () => {
+      const id = await stopped();
+      await service.withdraw(id, {
+        withdrawReason: DesignationWithdrawReason.WITHDRAWN_BY_NDI,
+        withdrawnBy: ids.pema,
+        reason: 'Not needed'
+      });
+
+      const submit = jest.spyOn(orchestrator, 'submit');
+      await job(60).tick();
+
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockRestore();
+      expect(await candidates.list(10)).toEqual([]);
+      expect((await stateOf(id)).status).toBe('WITHDRAWN');
+    });
+
+    it('leaves alone a designation never submitted, one refused, and one active', async () => {
+      await acceptedKindN(ids.authority);
+      const active = await accepted(ids.other);
+      await activate(active);
+      features = { schemaCreate: true, issuance: false, verification: true };
+      const refused = await accepted(ids.other);
+      expect(await orchestrator.submit(refused, ids.dorji)).toMatchObject({ outcome: 'REFUSED' });
+
+      expect(await candidates.list(10)).toEqual([]);
+    });
+
+    it('a stopped designation whose next submission is refused is not submitted again', async () => {
+      const id = await stopped();
+      features = { schemaCreate: true, issuance: false, verification: true };
+
+      await job(5).tick();
+      const submit = jest.spyOn(orchestrator, 'submit');
+      await job(60).tick();
+
+      expect(submit).not.toHaveBeenCalled();
+      submit.mockRestore();
+      expect(await auditOf(id)).toEqual(expect.arrayContaining(['DESIGNATION_ACTIVATION_REFUSED']));
+      expect(await candidates.list(10)).toEqual([]);
+    });
   });
 });

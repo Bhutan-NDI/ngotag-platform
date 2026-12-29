@@ -11,7 +11,13 @@ import {
 } from './activation-checks';
 import { ActivationLock } from './activation-lock';
 import { DesignationsService } from './designations.service';
-import { ActivationFailure, Designation, DesignationError, DesignationStatus } from './designations.types';
+import {
+  ActivationFailure,
+  Designation,
+  DesignationError,
+  DesignationStatus,
+  SubmittedVia
+} from './designations.types';
 
 export const PRINCIPAL_ACCEPTANCE = 'PRINCIPAL_ACCEPTANCE';
 export const TRUST_REGISTRY_LISTING = 'TRUST_REGISTRY_LISTING';
@@ -77,8 +83,11 @@ export class ActivationOrchestrator {
     private readonly lock: ActivationLock
   ) {}
 
-  /** A second submit while one runs waits for it here, and on another instance is told to try again. */
-  submit(designationId: string, submittedBy: string): Promise<ActivationOutcome> {
+  /**
+   * A second submit while one runs waits for it here, and on another instance is told to try again. `submittedVia` is
+   * set when no person made this submission (the retry job), and is kept on the attempt's audit entries.
+   */
+  submit(designationId: string, submittedBy: string, submittedVia?: SubmittedVia): Promise<ActivationOutcome> {
     const running = this.inFlight.get(designationId);
     if (running) {
       return running;
@@ -86,7 +95,7 @@ export class ActivationOrchestrator {
     const work = this.lock
       .run<ActivationOutcome>(
         designationId,
-        () => this.run(designationId, submittedBy),
+        () => this.run(designationId, submittedBy, submittedVia),
         () => ({ outcome: 'RETRY', step: 'ACTIVATION', reason: ALREADY_RUNNING })
       )
       .finally(() => this.inFlight.delete(designationId));
@@ -94,7 +103,7 @@ export class ActivationOrchestrator {
     return work;
   }
 
-  private async run(id: string, submittedBy: string): Promise<ActivationOutcome> {
+  private async run(id: string, submittedBy: string, via?: SubmittedVia): Promise<ActivationOutcome> {
     const current = await this.designations.get(id);
     if (DesignationStatus.ACTIVE === current.status) {
       return { outcome: 'ALREADY_ACTIVE', designation: current };
@@ -104,27 +113,36 @@ export class ActivationOrchestrator {
     const { observation } = report;
     if (!report.passed || !observation) {
       const failed = report.results.filter((result) => 'PASSED' !== result.status);
-      await this.refuse(id, submittedBy, failed.map(failureOf));
+      // Dev's review of #237: a check that could not read what it checks says nothing about the designation, so a
+      // submission stopped by nothing else is retried (E17), not refused.
+      if (failed.length && failed.every((result) => result.unreadable)) {
+        return this.retry(id, submittedBy, via, report, observation, {
+          outcome: 'RETRY',
+          step: 'CHECKS',
+          reason: failed[0].message
+        });
+      }
+      await this.refuse(id, submittedBy, via, failed.map(failureOf));
       return { outcome: 'REFUSED', step: 'CHECKS', reason: failed[0]?.message ?? 'A check did not pass.', report };
     }
 
-    const stoppedAtPrincipal = await this.acceptPrincipal(id, submittedBy, observation.orgId);
+    const stoppedAtPrincipal = await this.acceptPrincipal(id, submittedBy, via, observation.orgId);
     if (stoppedAtPrincipal) {
       return 'RETRY' === stoppedAtPrincipal.outcome
-        ? this.retry(id, submittedBy, report, observation, stoppedAtPrincipal)
+        ? this.retry(id, submittedBy, via, report, observation, stoppedAtPrincipal)
         : stoppedAtPrincipal;
     }
 
     const listed = await this.listing.list(id, observation);
     if ('RETRY' === listed.result) {
-      return this.retry(id, submittedBy, report, observation, {
+      return this.retry(id, submittedBy, via, report, observation, {
         outcome: 'RETRY',
         step: 'LISTING',
         reason: listed.reason
       });
     }
     if ('REFUSED' === listed.result) {
-      await this.refuse(id, submittedBy, [
+      await this.refuse(id, submittedBy, via, [
         { check: 'LISTING', code: listed.code, observed: { reason: listed.reason } }
       ]);
       return { outcome: 'REFUSED', step: 'LISTING', code: listed.code, reason: listed.reason };
@@ -132,7 +150,7 @@ export class ActivationOrchestrator {
 
     const moved = await this.didMoved(observation);
     if (moved) {
-      return this.undo(id, submittedBy, 'DID', moved);
+      return this.undo(id, submittedBy, via, 'DID', moved);
     }
 
     try {
@@ -142,7 +160,8 @@ export class ActivationOrchestrator {
           publishingDid: observation.publishingDid,
           didMethodAtActivation: observation.didMethod,
           trustRegistryEntryId: listed.entryId,
-          checksPassed: report.results.map((result) => result.check)
+          checksPassed: report.results.map((result) => result.check),
+          ...(via ? { submittedVia: via } : {})
         },
         submittedBy
       );
@@ -151,11 +170,16 @@ export class ActivationOrchestrator {
       if (!(error instanceof DesignationError)) {
         throw error;
       }
-      return this.undo(id, submittedBy, 'ACTIVATION', error.message, error.code);
+      return this.undo(id, submittedBy, via, 'ACTIVATION', error.message, error.code);
     }
   }
 
-  private async acceptPrincipal(id: string, submittedBy: string, orgId: string): Promise<ActivationOutcome | null> {
+  private async acceptPrincipal(
+    id: string,
+    submittedBy: string,
+    via: SubmittedVia | undefined,
+    orgId: string
+  ): Promise<ActivationOutcome | null> {
     try {
       await this.principal.accept(orgId);
       return null;
@@ -168,7 +192,7 @@ export class ActivationOrchestrator {
       if (!REFUSED_BY_PRINCIPAL.includes(code)) {
         throw error;
       }
-      await this.refuse(id, submittedBy, [{ check: 'PRINCIPAL', code, observed: { reason } }]);
+      await this.refuse(id, submittedBy, via, [{ check: 'PRINCIPAL', code, observed: { reason } }]);
       return { outcome: 'REFUSED', step: 'PRINCIPAL', code, reason };
     }
   }
@@ -177,8 +201,9 @@ export class ActivationOrchestrator {
   private async retry(
     id: string,
     submittedBy: string,
+    via: SubmittedVia | undefined,
     { results }: ActivationReport,
-    observation: ActivationObservation,
+    observation: ActivationObservation | null,
     stopped: Extract<ActivationOutcome, { outcome: 'RETRY' }>
   ): Promise<ActivationOutcome> {
     await this.designations.recordActivationRetry(
@@ -188,8 +213,10 @@ export class ActivationOrchestrator {
         step: stopped.step,
         reason: stopped.reason,
         checks: results.map(({ check, status }) => ({ check, status })),
-        didMethod: observation.didMethod,
-        ledgerNamespace: didLedgerNamespace(observation.publishingDid)
+        ...(observation
+          ? { didMethod: observation.didMethod, ledgerNamespace: didLedgerNamespace(observation.publishingDid) }
+          : {}),
+        ...(via ? { submittedVia: via } : {})
       })
     );
     return stopped;
@@ -207,6 +234,7 @@ export class ActivationOrchestrator {
   private async undo(
     id: string,
     submittedBy: string,
+    via: SubmittedVia | undefined,
     step: ActivationStep,
     reason: string,
     code?: string
@@ -218,7 +246,7 @@ export class ActivationOrchestrator {
     }
     let unrecorded: { error: unknown } | null = null;
     try {
-      await this.refuse(id, submittedBy, [{ check: step, code, observed: { reason } }]);
+      await this.refuse(id, submittedBy, via, [{ check: step, code, observed: { reason } }]);
     } catch (error) {
       unrecorded = { error };
     }
@@ -236,7 +264,12 @@ export class ActivationOrchestrator {
       : { outcome: 'UNDO_PENDING', step, reason: undone.reason };
   }
 
-  private refuse(id: string, submittedBy: string, failed: ActivationFailure[]): Promise<void> {
-    return this.designations.recordActivationRefusal(id, submittedBy, redactLinks(failed));
+  private refuse(
+    id: string,
+    submittedBy: string,
+    via: SubmittedVia | undefined,
+    failed: ActivationFailure[]
+  ): Promise<void> {
+    return this.designations.recordActivationRefusal(id, submittedBy, redactLinks(failed), via);
   }
 }
