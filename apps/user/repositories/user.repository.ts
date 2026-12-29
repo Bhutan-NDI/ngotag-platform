@@ -37,7 +37,7 @@ import {
   user,
   user_org_roles
 } from '@prisma/client';
-import { CloudWalletType, Invitation, ProviderType, UserRole } from '@credebl/enum/enum';
+import { CloudWalletType, Invitation, InviteType, ProviderType, UserRole } from '@credebl/enum/enum';
 
 import { PrismaService } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
@@ -132,11 +132,24 @@ export class UserRepository {
 
   async hasPendingInvitation(email: string): Promise<boolean> {
     const address = email.trim().toLowerCase();
-    const where = { email: { equals: address, mode: 'insensitive' as const }, status: Invitation.PENDING };
+    const forAddress = { equals: address, mode: 'insensitive' as const };
     const select = { email: true };
     const invitations = [
-      ...(await this.prisma.org_invitations.findMany({ where, select })),
-      ...(await this.prisma.ecosystem_invitations.findMany({ where, select }))
+      ...(await this.prisma.org_invitations.findMany({
+        where: { email: forAddress, status: Invitation.PENDING },
+        select
+      })),
+      // An invitation to create an ecosystem is stored as accepted, and has no ecosystem until it is used.
+      ...(await this.prisma.ecosystem_invitations.findMany({
+        where: {
+          email: forAddress,
+          OR: [
+            { status: Invitation.PENDING },
+            { status: Invitation.ACCEPTED, type: InviteType.ECOSYSTEM, ecosystemId: null }
+          ]
+        },
+        select
+      }))
     ];
     // Compared again here because the case-insensitive filter reads _ and % in an address as wildcards.
     return invitations.some((invitation) => invitation.email?.trim().toLowerCase() === address);
