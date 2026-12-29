@@ -20,6 +20,15 @@ function build(): { service: UserService; repo: Record<string, jest.Mock>; sendE
     checkUserExist: jest.fn(async () => null),
     hasPendingInvitation: jest.fn(async (email: string) => INVITED === email),
     createUser: jest.fn(async (details: { email: string }) => ({ id: 'user-1', email: details.email })),
+    createInvitedUserWithSetPasswordToken: jest.fn(async (details: { email: string }) => ({
+      id: 'user-2',
+      email: details.email
+    })),
+    findSetPasswordToken: jest.fn(async (token: string) => ({
+      userId: 'user-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      user: { email: token }
+    })),
     getUserDetails: jest.fn(async () => null),
     updateUserInfo: jest.fn()
   };
@@ -51,6 +60,8 @@ function build(): { service: UserService; repo: Record<string, jest.Mock>; sendE
 
 const request = (email: string, invitationId?: string): never =>
   ({ email, clientAlias: 'STUDIO', platformName: 'NDI', invitationId }) as never;
+// The repository mock takes the address itself as that address's valid token.
+const finish = (email: string): never => ({ email, setPasswordToken: email }) as never;
 const forbidden = { error: { statusCode: 403, message: ResponseMessages.user.error.signUpByInvitation } };
 
 beforeAll(() => {
@@ -94,19 +105,19 @@ describe('sign-up by invitation', () => {
     const { service, repo } = build();
     await service.sendVerificationMail(request(INVITED, 'invitation-1'));
     expect(repo.hasPendingInvitation).not.toHaveBeenCalled();
-    expect(repo.createUser).toHaveBeenCalledWith(expect.anything(), expect.any(String), true);
+    expect(repo.createInvitedUserWithSetPasswordToken).toHaveBeenCalledTimes(1);
   });
 
   it('refuses to finish an account that was started without an invitation', async () => {
     const { service, repo } = build();
-    await expect(service.createUserForToken({ email: UNINVITED } as never)).rejects.toMatchObject(forbidden);
+    await expect(service.createUserForToken(finish(UNINVITED))).rejects.toMatchObject(forbidden);
     expect(repo.getUserDetails).not.toHaveBeenCalled();
     expect(repo.updateUserInfo).not.toHaveBeenCalled();
   });
 
   it('lets an invited address go on to finish the account', async () => {
     const { service, repo } = build();
-    await expect(service.createUserForToken({ email: INVITED } as never)).rejects.toMatchObject({
+    await expect(service.createUserForToken(finish(INVITED))).rejects.toMatchObject({
       error: { message: ResponseMessages.user.error.emailIsNotVerified }
     });
     expect(repo.getUserDetails).toHaveBeenCalledWith(INVITED);
