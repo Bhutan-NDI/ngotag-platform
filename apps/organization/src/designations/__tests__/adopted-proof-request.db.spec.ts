@@ -2,7 +2,7 @@
 /**
  * FLOW-ORG-01 P3 and step 4 against a migrated PostgreSQL database: the five conditions of EW-FLOW5-SD §2.1, read
  * from the designation and adoption tables, and the proof request composed from the ACTIVE adopted row only. The
- * gateway, the marketplace and the credential template are fakes.
+ * gateway and the marketplace are fakes.
  *
  * Skipped unless DESIGNATIONS_TEST_DB_URL is set. It TRUNCATES the designation and adoption tables, so point it only at
  * a throwaway database (see designations.db.spec.ts).
@@ -19,12 +19,7 @@ import {
   PrincipalNotConfiguredError
 } from '../adopted-proof-request-sender';
 import { PrismaAdoptionReadings } from '../adoption-readings.repository';
-import {
-  AdoptedCredentialArtefacts,
-  FoundationalIssuerLookup,
-  IssuerLookupUnavailableError,
-  NoAdoptedCredentialArtefacts
-} from '../foundational-issuer-lookup';
+import { FoundationalIssuerLookup, IssuerLookupUnavailableError } from '../foundational-issuer-lookup';
 import { OutOfBandProofRequest, PrincipalGateway } from '../principal-gateway';
 import { IssuerStanding, IssuingIdentityChangedError } from '../issuer-standing';
 import { PrismaDesignationStore } from '../designations.repository';
@@ -65,17 +60,20 @@ const DEFINITION = {
   };
   let verifierRoleId: string;
   let features: Record<string, boolean> | Error;
-  let templateAdopted: boolean;
+  /**
+   * The SD-JWT credential template adopted for C2. Its issuer belongs to another organisation: C2 reads only the
+   * adoption row, and the E9 test must find the authority held by its designation alone.
+   */
+  const templateHost = randomUUID();
+  let credentialTemplateId: string;
   let principalEmail: string | null;
   let sent: { orgId: string; request: OutOfBandProofRequest }[];
   let logs: jest.SpyInstance;
   let warnings: jest.SpyInstance;
 
-  const artefacts: AdoptedCredentialArtefacts = { isAdopted: async () => templateAdopted };
-  const lookupWith = (credentialArtefacts: AdoptedCredentialArtefacts = artefacts): FoundationalIssuerLookup =>
+  const lookupWith = (): FoundationalIssuerLookup =>
     new FoundationalIssuerLookup(
       new PrismaAdoptionReadings(prisma as unknown as PrismaService),
-      credentialArtefacts,
       {
         features: async (): Promise<Record<string, boolean>> => {
           if (features instanceof Error) {
@@ -188,6 +186,22 @@ const DEFINITION = {
     return adopted.id;
   }
 
+  /** The officer adopts an SD-JWT credential template for the entity type (C2, ADR-003). */
+  const adoptTemplate = (designationId: string, entityType = ENTITY_TYPE): Promise<{ id: string }> =>
+    prisma.adopted_credential_templates.create({
+      data: {
+        ...audit(),
+        designationId,
+        entityType,
+        credentialTemplateId,
+        vct: 'https://credentials.ndi.bt/company-registration',
+        templateDefinition: { vct: 'https://credentials.ndi.bt/company-registration', claims: ['registrationNumber'] },
+        adoptedBy: ids.officer,
+        adoptedAt: new Date()
+      },
+      select: { id: true }
+    });
+
   const authorise = (designationId: string, principalUserId = ids.principal): Promise<{ id: string }> =>
     prisma.adoption_authorisations.create({
       data: {
@@ -210,6 +224,7 @@ const DEFINITION = {
   /** Every condition holds for the entity type. */
   async function ready(): Promise<{ designationId: string; adoptedId: string; authorisationId: string }> {
     const designationId = await activeDesignation();
+    await adoptTemplate(designationId);
     const adoptedId = await adoptRequest(designationId);
     const { id: authorisationId } = await authorise(designationId);
     return { designationId, adoptedId, authorisationId };
@@ -233,6 +248,28 @@ const DEFINITION = {
     });
     await prisma.organisation.create({ data: { id: ids.authority, name: 'Royal Registry', ...audit() } });
     await prisma.org_agents.create({ data: { orgId: ids.authority, orgDid: DID, ...audit() } });
+    await prisma.organisation.create({ data: { id: templateHost, name: 'Template host', ...audit() } });
+    const hostAgent = await prisma.org_agents.create({ data: { orgId: templateHost, ...audit() } });
+    const issuer = await prisma.oidc_issuer.create({
+      data: {
+        createdBy: ids.officer,
+        publicIssuerId: `issuer-${templateHost}`,
+        metadata: {},
+        authorizationServerUrl: 'https://auth.example',
+        orgAgentId: hostAgent.id,
+        orgId: templateHost
+      }
+    });
+    ({ id: credentialTemplateId } = await prisma.credential_templates.create({
+      data: {
+        name: 'Company registration',
+        format: 'sd_jwt',
+        attributes: {},
+        appearance: {},
+        issuerId: issuer.id,
+        signerOption: 'DID'
+      }
+    }));
     // The platform's audit chain, which refusals are written to.
     if (!(await prisma.organisation.findFirst({ where: { name: 'Platform-admin' } }))) {
       await prisma.organisation.create({ data: { name: 'Platform-admin', ...audit() } });
@@ -256,7 +293,6 @@ const DEFINITION = {
     await usePrimaryDid(DID);
     alerts.issuingIdentityChanged.mockReset();
     features = { verification: true, issuance: true, schemaCreate: true };
-    templateAdopted = true;
     principalEmail = PRINCIPAL_EMAIL;
     sent = [];
     logs = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -274,8 +310,10 @@ const DEFINITION = {
         '"foundational_designation_scopes", "foundational_designations" CASCADE'
     );
     await prisma?.user_org_roles.deleteMany({ where: { orgId: ids.authority } });
-    await prisma?.org_agents.deleteMany({ where: { orgId: ids.authority } });
-    await prisma?.organisation.deleteMany({ where: { id: ids.authority } });
+    await prisma?.credential_templates.deleteMany({ where: { issuer: { orgId: templateHost } } });
+    await prisma?.oidc_issuer.deleteMany({ where: { orgId: templateHost } });
+    await prisma?.org_agents.deleteMany({ where: { orgId: { in: [ids.authority, templateHost] } } });
+    await prisma?.organisation.deleteMany({ where: { id: { in: [ids.authority, templateHost] } } });
     await prisma?.user.deleteMany({ where: { id: { in: Object.values(ids) } } });
     await prisma?.$disconnect();
   });
@@ -305,16 +343,42 @@ const DEFINITION = {
       });
     });
 
-    it('supports nothing until a credential template can be adopted (C2, ADR-003)', async () => {
-      await ready();
-
-      const found = await lookupWith(new NoAdoptedCredentialArtefacts()).find(ENTITY_TYPE);
-
-      expect(found).toEqual({
+    it('C2: no credential template adopted, one adopted for another entity type, or the adopted one withdrawn', async () => {
+      const designationId = await activeDesignation([ENTITY_TYPE, 'partnership']);
+      await adoptRequest(designationId);
+      await authorise(designationId);
+      expect(await lookupWith().find(ENTITY_TYPE)).toEqual({
         supported: false,
         entityType: ENTITY_TYPE,
         unmet: [{ condition: 'C2', reason: expect.stringContaining('credential template') }]
       });
+
+      await adoptTemplate(designationId, 'partnership');
+      expect(await conditionsOf()).toEqual(['C2']);
+
+      const { id } = await adoptTemplate(designationId);
+      expect(await conditionsOf()).toEqual([]);
+      await prisma.adopted_credential_templates.update({ where: { id }, data: withdrawn() });
+      expect(await conditionsOf()).toEqual(['C2']);
+    });
+
+    it('C2: a template adopted under a designation since withdrawn does not count for the new one', async () => {
+      const { designationId: old } = await ready();
+      await prisma.foundational_designations.update({
+        where: { id: old },
+        data: {
+          status: 'WITHDRAWN',
+          withdrawnAt: new Date(),
+          withdrawnBy: ids.approver,
+          withdrawReason: 'WITHDRAWN_BY_NDI',
+          reason: 'Superseded'
+        }
+      });
+      const designationId = await activeDesignation();
+      await adoptRequest(designationId);
+      await authorise(designationId);
+
+      expect(await conditionsOf()).toEqual(['C2']);
     });
 
     it('C1: no designation, one covering only another entity type, or the one covering it withdrawn', async () => {
@@ -340,6 +404,7 @@ const DEFINITION = {
 
     it('C3: no proof request adopted, or the adopted one withdrawn', async () => {
       const designationId = await activeDesignation();
+      await adoptTemplate(designationId);
       await authorise(designationId);
       expect(await conditionsOf()).toEqual(['C3']);
 
@@ -351,6 +416,7 @@ const DEFINITION = {
 
     it('C4: no authorisation, or one withdrawn', async () => {
       const designationId = await activeDesignation();
+      await adoptTemplate(designationId);
       await adoptRequest(designationId);
       expect(await conditionsOf()).toEqual(['C4']);
 
@@ -361,6 +427,7 @@ const DEFINITION = {
 
     it('C4: the principal removed from the authority, another account authorised, or no principal configured', async () => {
       const designationId = await activeDesignation();
+      await adoptTemplate(designationId);
       await adoptRequest(designationId);
       const { id } = await authorise(designationId);
 
@@ -390,7 +457,6 @@ const DEFINITION = {
 
     it('reports every condition that fails, not only the first', async () => {
       await activeDesignation();
-      templateAdopted = false;
       features = {};
 
       expect(await conditionsOf()).toEqual(['C2', 'C3', 'C4', 'C5']);
@@ -508,12 +574,11 @@ const DEFINITION = {
       expect(warned).not.toContain('ID number');
     });
 
-    it('sends nothing while no credential template can be adopted', async () => {
-      await ready();
+    it('sends nothing once the adopted credential template is withdrawn', async () => {
+      const { designationId } = await ready();
+      await prisma.adopted_credential_templates.updateMany({ where: { designationId }, data: withdrawn() });
 
-      await expect(sender(lookupWith(new NoAdoptedCredentialArtefacts())).send(ENTITY_TYPE)).rejects.toBeInstanceOf(
-        EntityTypeNotSupportedError
-      );
+      await expect(sender().send(ENTITY_TYPE)).rejects.toBeInstanceOf(EntityTypeNotSupportedError);
       expect(sent).toEqual([]);
     });
 
