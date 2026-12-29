@@ -218,43 +218,61 @@ describe('UserRepository.hasPendingOrganisationInvitation', () => {
   });
 });
 
+type Row = Record<string, unknown>;
+
+// Answers the query from stored rows the way the database does, for the filters used here; anything else fails the test.
+function matches(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([field, wanted]) => {
+    if ('OR' === field) {
+      return (wanted as Row[]).some((option) => matches(row, option));
+    }
+    if (null === wanted || 'object' !== typeof wanted) {
+      return row[field] === wanted;
+    }
+    const { equals, mode, ...rest } = wanted as { equals: string; mode: string };
+    expect({ mode, rest }).toEqual({ mode: 'insensitive', rest: {} });
+    const pattern = equals
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/_/g, '.')
+      .replace(/%/g, '.*');
+    return new RegExp(`^${pattern}$`, 'i').test(String(row[field]));
+  });
+}
+
 describe('UserRepository.hasPendingInvitation', () => {
-  function repositoryWith(found: { organisation?: number; member?: string[]; ecosystem?: string[] }): {
-    repository: UserRepository;
-    member: jest.Mock;
-    ecosystem: jest.Mock;
-  } {
-    const rows = (emails: string[] = []): jest.Mock => jest.fn(async () => emails.map((email) => ({ email })));
-    const member = rows(found.member);
-    const ecosystem = rows(found.ecosystem);
+  const PENDING = Invitation.PENDING as string;
+  const toCreate = { email: AGENCY_INVITEE, status: 'accepted', type: 'ecosystem', ecosystemId: null };
+  const asMember = { email: AGENCY_INVITEE, status: PENDING, type: 'member', ecosystemId: 'ecosystem-1' };
+
+  function repositoryWith(stored: { organisation?: number; member?: Row[]; ecosystem?: Row[] }): UserRepository {
+    const table = (rows: Row[] = []): { findMany: jest.Mock } => ({
+      findMany: jest.fn(async ({ where }: { where: Row }) => rows.filter((row) => matches(row, where)))
+    });
     const prisma = {
-      organisation_invitations: { count: jest.fn(async () => found.organisation ?? 0) },
-      org_invitations: { findMany: member },
-      ecosystem_invitations: { findMany: ecosystem }
+      organisation_invitations: { count: jest.fn(async () => stored.organisation ?? 0) },
+      org_invitations: table(stored.member),
+      ecosystem_invitations: table(stored.ecosystem)
     };
-    return { repository: new UserRepository(prisma as never, {} as never), member, ecosystem };
+    return new UserRepository(prisma as never, {} as never);
   }
 
   it.each([
-    ['to register an organisation', { organisation: 1 }],
-    ['to join an organisation', { member: [AGENCY_INVITEE] }],
-    ['to an ecosystem, stored in any case', { ecosystem: ['Official@Agency.gov.bt'] }]
-  ])('accepts an invitation %s', async (_kind, found) => {
-    await expect(repositoryWith(found).repository.hasPendingInvitation(' Official@agency.gov.bt ')).resolves.toBe(true);
-  });
-
-  it('asks only for pending member and ecosystem invitations', async () => {
-    const { repository, member, ecosystem } = repositoryWith({});
-
-    await expect(repository.hasPendingInvitation(UNINVITED)).resolves.toBe(false);
-
-    const where = { email: { equals: UNINVITED, mode: 'insensitive' }, status: Invitation.PENDING };
-    expect(member).toHaveBeenCalledWith(expect.objectContaining({ where }));
-    expect(ecosystem).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    ['to register an organisation', { organisation: 1 }, true],
+    ['to join an organisation', { member: [{ email: AGENCY_INVITEE, status: PENDING }] }, true],
+    ['to join an organisation, already accepted', { member: [{ email: AGENCY_INVITEE, status: 'accepted' }] }, false],
+    ['to create an ecosystem', { ecosystem: [toCreate] }, true],
+    ['to create an ecosystem that exists by now', { ecosystem: [{ ...toCreate, ecosystemId: 'ecosystem-1' }] }, false],
+    ['to join an ecosystem', { ecosystem: [asMember] }, true],
+    ['to join an ecosystem, already accepted', { ecosystem: [{ ...asMember, status: 'accepted' }] }, false],
+    ['to join an ecosystem, rejected', { ecosystem: [{ ...asMember, status: 'rejected' }] }, false],
+    ['stored in another case', { ecosystem: [{ ...asMember, email: 'OFFICIAL@Agency.gov.bt' }] }, true],
+    ['for somebody else', { ecosystem: [{ ...toCreate, email: COLLEAGUE_INVITEE }] }, false]
+  ])('an invitation %s', async (_kind, stored, counts) => {
+    await expect(repositoryWith(stored).hasPendingInvitation(' Official@agency.gov.bt ')).resolves.toBe(counts);
   });
 
   it('does not take a similar address for the invited one', async () => {
-    const { repository } = repositoryWith({ ecosystem: ['firstXlast@agency.gov.bt'] });
+    const repository = repositoryWith({ ecosystem: [{ ...toCreate, email: 'firstXlast@agency.gov.bt' }] });
 
     await expect(repository.hasPendingInvitation('first_last@agency.gov.bt')).resolves.toBe(false);
   });
