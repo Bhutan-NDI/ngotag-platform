@@ -31,6 +31,7 @@ export const ResponseMessages = {
       sessionDelete: 'Session deleted Successfully'
     },
     error: {
+      signUpByInvitation: 'Sign-up is by invitation',
       exists: 'User already exists',
       profileNotFound: 'User public profile not found',
       adminAlias: 'Use of ADMIN alias for user creation is forbidden',
