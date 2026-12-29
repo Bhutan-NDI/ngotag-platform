@@ -165,10 +165,10 @@ export class AuthzController {
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.CREATED,
       message: ResponseMessages.user.success.sendVerificationCode,
-      // A valid invitation gets a set-password link instead of a verification link; both mean "check your inbox".
+      // An invited or already verified address gets a set-password link instead of a verification link.
       data: {
         isEmailVerified: Boolean(createdUser?.isEmailVerified),
-        setPasswordLinkSent: Boolean(userEmailVerification.invitationId)
+        setPasswordLinkSent: Boolean(createdUser?.setPasswordLinkSent || userEmailVerification.invitationId)
       }
     };
     return res.status(HttpStatus.CREATED).json(finalResponse);
@@ -196,8 +196,7 @@ export class AuthzController {
   @ApiResponse({ status: HttpStatus.OK, description: 'Success', type: ApiResponseDto })
   @ApiOperation({
     summary: 'Check a set-password token',
-    description:
-      'Returns { status: valid | expired | invalid }. The token is not used up.'
+    description: 'Returns { status: valid | expired | invalid }. The token is not used up.'
   })
   async checkSetPasswordToken(@Body() body: SetPasswordLinkDto, @Res() res: Response): Promise<Response> {
     const checked = await this.authzService.checkSetPasswordToken(body.setPasswordToken);
