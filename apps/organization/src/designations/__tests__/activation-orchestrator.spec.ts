@@ -1,5 +1,7 @@
 /** FLOW-ORG-02 steps 3 to 5 with fakes for the checks, the principal and the registry listing. */
+import { didLedgerNamespace } from '@credebl/common/common.utils';
 import { ActivationReport } from '../activation-checks';
+import { ActivationLock } from '../activation-lock';
 import {
   ActivationOrchestrator,
   ListingResult,
@@ -35,6 +37,7 @@ interface Setup {
   principal?: () => Promise<'ACCEPTED' | 'ALREADY_ACCEPTED'>;
   listed?: ListingResult[];
   undone?: UndoResult | Error;
+  locked?: boolean;
   agent?: { orgDid: string | null; ledgerId: string | null } | null;
   activate?: () => Promise<unknown>;
 }
@@ -61,7 +64,8 @@ function build(setup: Setup = {}): {
     activate: jest.fn(
       track('activate', setup.activate ?? (async (): Promise<unknown> => ({ id: ID, status: 'ACTIVE' })))
     ),
-    recordActivationRefusal: jest.fn(track('refusal', async () => undefined))
+    recordActivationRefusal: jest.fn(track('refusal', async () => undefined)),
+    recordActivationRetry: jest.fn(track('retry', async () => undefined))
   };
   const checks = { evaluate: jest.fn(track('checks', async () => setup.report ?? report())) };
   const readings = {
@@ -89,7 +93,11 @@ function build(setup: Setup = {}): {
     checks as never,
     readings as never,
     principal as PrincipalAcceptancePort,
-    listing as TrustRegistryListing
+    listing as TrustRegistryListing,
+    {
+      run: <T>(_id: string, work: () => Promise<T>, busy: () => T): Promise<T> =>
+        setup.locked ? Promise.resolve(busy()) : work()
+    } as ActivationLock
   );
   return { orchestrator, designations, checks, readings, principal, listing, calls };
 }
@@ -163,10 +171,15 @@ describe('ActivationOrchestrator', () => {
       const result = await orchestrator.submit(ID, BY);
 
       expect(result).toMatchObject({ outcome: 'REFUSED', step: 'CHECKS', reason: 'Waiting for Registry.' });
-      expect(designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, [
-        { check: 'P2', code: 'E1', observed: { principal: 'NOT_GRANTED' } },
-        { check: 'P8', code: undefined, observed: undefined }
-      ]);
+      expect(designations.recordActivationRefusal).toHaveBeenCalledWith(
+        ID,
+        BY,
+        [
+          { check: 'P2', code: 'E1', observed: { principal: 'NOT_GRANTED' } },
+          { check: 'P8', code: undefined, observed: undefined }
+        ],
+        undefined
+      );
       expect(calls).toEqual(['checks', 'refusal']);
     });
 
@@ -179,6 +192,73 @@ describe('ActivationOrchestrator', () => {
 
       expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'REFUSED', step: 'CHECKS' });
       expect(calls).toEqual(['checks', 'refusal']);
+    });
+
+    describe('a check that could not read what it checks (Dev, #237)', () => {
+      const unreadableP5 = {
+        check: 'P5',
+        status: 'FAILED',
+        code: 'E4',
+        message: 'The marketplace entitlements of Registry could not be read.',
+        observed: { unreadable: true },
+        unreadable: true
+      } as ActivationReport['results'][number];
+
+      it('asks to retry when nothing else stopped it, recording the attempt, not a refusal', async () => {
+        const { orchestrator, designations, calls } = build({
+          report: report({ passed: false, results: [...PASSED.filter((r) => 'P5' !== r.check), unreadableP5] })
+        });
+
+        expect(await orchestrator.submit(ID, BY)).toEqual({
+          outcome: 'RETRY',
+          step: 'CHECKS',
+          reason: 'The marketplace entitlements of Registry could not be read.'
+        });
+        expect(calls).toEqual(['checks', 'retry']);
+        expect(designations.recordActivationRetry).toHaveBeenCalledWith(
+          ID,
+          BY,
+          expect.objectContaining({
+            step: 'CHECKS',
+            checks: expect.arrayContaining([{ check: 'P5', status: 'FAILED' }]),
+            didMethod: 'ethr'
+          })
+        );
+      });
+
+      it('records the attempt without the DID when nothing was observed', async () => {
+        const { orchestrator, designations } = build({
+          report: report({ passed: false, observation: null, results: [unreadableP5] })
+        });
+
+        expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'RETRY', step: 'CHECKS' });
+        const [[, , detail]] = designations.recordActivationRetry.mock.calls;
+        expect(detail).not.toHaveProperty('didMethod');
+        expect(detail).not.toHaveProperty('ledgerNamespace');
+      });
+
+      it('still refuses when another check failed too', async () => {
+        const { orchestrator, calls } = build({
+          report: report({
+            passed: false,
+            results: [unreadableP5, { check: 'P6', status: 'FAILED', code: 'E5', message: 'Another holds it.' }]
+          })
+        });
+
+        expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'REFUSED', step: 'CHECKS' });
+        expect(calls).toEqual(['checks', 'refusal']);
+      });
+
+      it('still refuses when a check was not run', async () => {
+        const { orchestrator } = build({
+          report: report({
+            passed: false,
+            results: [unreadableP5, { check: 'P8', status: 'NOT_CHECKED', message: 'Not checked yet.' }]
+          })
+        });
+
+        expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'REFUSED', step: 'CHECKS' });
+      });
     });
 
     it('does not go on when every check passed but there is nothing observed to list', async () => {
@@ -200,9 +280,12 @@ describe('ActivationOrchestrator', () => {
       const result = await orchestrator.submit(ID, BY);
 
       expect(result).toMatchObject({ outcome: 'REFUSED', step: 'PRINCIPAL', code, reason: `because ${code}` });
-      expect(designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, [
-        { check: 'PRINCIPAL', code, observed: { reason: `because ${code}` } }
-      ]);
+      expect(designations.recordActivationRefusal).toHaveBeenCalledWith(
+        ID,
+        BY,
+        [{ check: 'PRINCIPAL', code, observed: { reason: `because ${code}` } }],
+        undefined
+      );
       expect(calls).toEqual(['checks', 'accept', 'refusal']);
     });
 
@@ -219,7 +302,12 @@ describe('ActivationOrchestrator', () => {
         reason: 'gateway said no'
       });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(
+        ID,
+        BY,
+        expect.objectContaining({ step: 'PRINCIPAL', reason: 'gateway said no' })
+      );
+      expect(calls).toEqual(['checks', 'accept', 'retry']);
     });
 
     it('does not swallow an error it does not know', async () => {
@@ -235,12 +323,19 @@ describe('ActivationOrchestrator', () => {
   });
 
   describe('step 4a, the registry listing', () => {
-    it('asks to retry when the registry cannot be reached (E17), writing nothing', async () => {
+    it('asks to retry when the registry cannot be reached (E17), recording the attempt and its checks', async () => {
       const { orchestrator, designations, calls } = build({ listed: [{ result: 'RETRY', reason: 'timeout' }] });
 
       expect(await orchestrator.submit(ID, BY)).toEqual({ outcome: 'RETRY', step: 'LISTING', reason: 'timeout' });
       expect(designations.recordActivationRefusal).not.toHaveBeenCalled();
-      expect(calls).toEqual(['checks', 'accept', 'list']);
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(ID, BY, {
+        step: 'LISTING',
+        reason: 'timeout',
+        checks: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'].map((check) => ({ check, status: 'PASSED' })),
+        didMethod: 'ethr',
+        ledgerNamespace: didLedgerNamespace(DID)
+      });
+      expect(calls).toEqual(['checks', 'accept', 'list', 'retry']);
     });
 
     it.each(['E18', 'E19', 'E21'] as const)(
@@ -253,9 +348,12 @@ describe('ActivationOrchestrator', () => {
         const result = await orchestrator.submit(ID, BY);
 
         expect(result).toMatchObject({ outcome: 'REFUSED', step: 'LISTING', code, reason: `registry: ${code}` });
-        expect(designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, [
-          { check: 'LISTING', code, observed: { reason: `registry: ${code}` } }
-        ]);
+        expect(designations.recordActivationRefusal).toHaveBeenCalledWith(
+          ID,
+          BY,
+          [{ check: 'LISTING', code, observed: { reason: `registry: ${code}` } }],
+          undefined
+        );
         expect(listing.undo).not.toHaveBeenCalled();
         expect(calls).not.toContain('activate');
       }
@@ -316,9 +414,12 @@ describe('ActivationOrchestrator', () => {
 
         expect(result).toMatchObject({ outcome: 'REFUSED', step: 'ACTIVATION', code, reason: 'the register said no' });
         expect(listing.undo).toHaveBeenCalledWith(ID);
-        expect(designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, [
-          { check: 'ACTIVATION', code, observed: { reason: 'the register said no' } }
-        ]);
+        expect(designations.recordActivationRefusal).toHaveBeenCalledWith(
+          ID,
+          BY,
+          [{ check: 'ACTIVATION', code, observed: { reason: 'the register said no' } }],
+          undefined
+        );
       }
     );
 
@@ -386,7 +487,56 @@ describe('ActivationOrchestrator', () => {
     });
   });
 
+  describe('a submission by the retry job (Dev, #237)', () => {
+    const VIA = 'ACTIVATION_RETRY_JOB';
+
+    it('marks the activation it records, made in the name of the submitter', async () => {
+      const { orchestrator, designations } = build();
+
+      await orchestrator.submit(ID, BY, VIA);
+
+      expect(designations.activate).toHaveBeenCalledWith(ID, expect.objectContaining({ submittedVia: VIA }), BY);
+    });
+
+    it('marks the retry it records', async () => {
+      const { orchestrator, designations } = build({ listed: [{ result: 'RETRY', reason: 'timeout' }] });
+
+      await orchestrator.submit(ID, BY, VIA);
+
+      expect(designations.recordActivationRetry).toHaveBeenCalledWith(
+        ID,
+        BY,
+        expect.objectContaining({ step: 'LISTING', submittedVia: VIA })
+      );
+    });
+
+    it('marks the refusal it records, also when the listing is put back', async () => {
+      const refused = build({ listed: [{ result: 'REFUSED', code: 'E19', reason: 'no' }] });
+      await refused.orchestrator.submit(ID, BY, VIA);
+      expect(refused.designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, expect.any(Array), VIA);
+
+      const moved = build({ agent: { orgDid: 'did:ethr:0xswitched', ledgerId: LEDGER } });
+      await moved.orchestrator.submit(ID, BY, VIA);
+      expect(moved.designations.recordActivationRefusal).toHaveBeenCalledWith(ID, BY, expect.any(Array), VIA);
+    });
+
+    it('marks nothing on a submission a person made', async () => {
+      const { orchestrator, designations } = build({ listed: [{ result: 'RETRY', reason: 'timeout' }] });
+
+      await orchestrator.submit(ID, BY);
+
+      expect(designations.recordActivationRetry.mock.calls[0][2]).not.toHaveProperty('submittedVia');
+    });
+  });
+
   describe('submitting twice', () => {
+    it('does nothing and asks to retry while another instance is activating the designation', async () => {
+      const { orchestrator, calls } = build({ locked: true });
+
+      expect(await orchestrator.submit(ID, BY)).toMatchObject({ outcome: 'RETRY', step: 'ACTIVATION' });
+      expect(calls).toEqual([]);
+    });
+
     it('shares one run between two submits of the same designation made together', async () => {
       const { orchestrator, listing } = build();
 

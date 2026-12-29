@@ -483,7 +483,12 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
 
       const p8 = resultOf(await evaluate(id), 'P8');
 
-      expect(p8).toMatchObject({ status: 'FAILED', code: 'E16', observed: { keycloak: 'UNREADABLE' } });
+      expect(p8).toMatchObject({
+        status: 'FAILED',
+        code: 'E16',
+        observed: { keycloak: 'UNREADABLE' },
+        unreadable: true
+      });
       expect(p8?.message).not.toContain('is not the owner');
     });
   });
