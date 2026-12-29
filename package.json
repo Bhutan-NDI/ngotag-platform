@@ -203,6 +203,7 @@
       "@credebl/keycloak-url": "<rootDir>/libs/keycloak-url/src",
       "@credebl/client-registration/(.*)": "<rootDir>/libs/client-registration/src/$1",
       "@credebl/client-registration": "<rootDir>/libs/client-registration/src",
+      "^@credebl/supabase(|/.*)$": "<rootDir>/libs/supabase/src/$1",
       "^@credebl/prisma(|/.*)$": "<rootDir>/libs/prisma/src/$1",
       "^@credebl/repositories(|/.*)$": "<rootDir>/libs/repositories/src/$1",
       "^@credebl/user-request(|/.*)$": "<rootDir>/libs/user-request/src/$1",

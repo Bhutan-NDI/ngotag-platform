@@ -7,10 +7,12 @@ import { NestFactory } from '@nestjs/core';
 import NestjsLoggerServiceAdapter from '@credebl/logger/nestjsLoggerServiceAdapter';
 import { UserModule } from './user.module';
 import { getNatsOptions } from '@credebl/common/nats.config';
+import { isSelfServiceSignupEnabled } from './self-service-signup';
 
 const logger = new Logger();
 
 async function bootstrap(): Promise<void> {
+  isSelfServiceSignupEnabled();
   const app = await NestFactory.createMicroservice<MicroserviceOptions>(UserModule, {
     transport: Transport.NATS,
     options: getNatsOptions(CommonConstants.USER_SERVICE, process.env.USER_NKEY_SEED, process.env.NATS_CREDS_FILE)
@@ -40,4 +42,7 @@ async function bootstrap(): Promise<void> {
     logger.log(`Email provider configured: ${Emailprovider}`);
   }
 }
-bootstrap();
+bootstrap().catch((error) => {
+  logger.error(error.message);
+  process.exit(1);
+});

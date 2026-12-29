@@ -66,6 +66,7 @@ import {
 import { AddPasskeyDetailsDto, AddUserDetailsUsernameBasedDto } from 'apps/api-gateway/src/user/dto/add-user.dto';
 import { URLUserResetPasswordTemplate } from '../templates/reset-password-template';
 import { toNumber } from '@credebl/common/cast.helper';
+import { isSelfServiceSignupEnabled } from './self-service-signup';
 import * as jwt from 'jsonwebtoken';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { getCredentialsByAlias } from 'apps/api-gateway/src/user/utils';
@@ -121,6 +122,11 @@ export class UserService {
         if (DISALLOWED_EMAIL_DOMAIN.includes(domain)) {
           throw new BadRequestException(ResponseMessages.user.error.InvalidEmailDomain);
         }
+      }
+
+      // The gateway drops an invitationId that isn't pending for this address.
+      if (!invitationId) {
+        await this.checkSignUpAllowed(email);
       }
 
       const userDetails = await this.userRepository.checkUserExist(email);
@@ -300,12 +306,19 @@ export class UserService {
     }
   }
 
+  private async checkSignUpAllowed(email: string): Promise<void> {
+    if (!isSelfServiceSignupEnabled() && !(await this.userRepository.hasPendingInvitation(email))) {
+      throw new ForbiddenException(ResponseMessages.user.error.signUpByInvitation);
+    }
+  }
+
   async createUserForToken(userInfo: IUserInformation): Promise<ISignUpUserResponse> {
     try {
       const { email } = userInfo;
       if (!userInfo.email) {
         throw new UnauthorizedException(ResponseMessages.user.error.invalidEmail);
       }
+      await this.checkSignUpAllowed(email);
       const checkUserDetails = await this.userRepository.getUserDetails(userInfo.email.toLowerCase());
 
       if (!checkUserDetails) {
