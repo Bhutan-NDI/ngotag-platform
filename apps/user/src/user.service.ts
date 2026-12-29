@@ -65,13 +65,15 @@ import {
   ISignUpUserResponse,
   IVerificationEmail,
   IEmailVerifiedResponse,
-  ISetPasswordTokenCheck
+  ISetPasswordTokenCheck,
+  IVerificationMailUser
 } from '@credebl/common/interfaces/user.interface';
 import { SetPasswordEmailTemplate } from '../templates/set-password-email-template';
 import {
   ISetPasswordLinkContext,
   generateSetPasswordToken,
-  isSetPasswordTokenExpired
+  isSetPasswordTokenExpired,
+  wasSetPasswordTokenJustIssued
 } from './set-password-token/set-password-token';
 import { SignupErrorCode, setPasswordLinkInvalid, signupError } from './set-password-token/signup-error';
 import { isSelfServiceSignupEnabled } from './self-service-signup';
@@ -123,7 +125,7 @@ export class UserService {
    * @returns
    */
 
-  async sendVerificationMail(userEmailVerification: ISendVerificationEmail): Promise<user> {
+  async sendVerificationMail(userEmailVerification: ISendVerificationEmail): Promise<IVerificationMailUser> {
     try {
       const { email, brandLogoUrl, platformName, clientAlias, redirectTo, invitationId } = userEmailVerification;
 
@@ -136,25 +138,18 @@ export class UserService {
       }
 
       // With public sign-up off, only invitees may start one; the gateway drops an invitationId that isn't pending for this address.
-      if (
-        !isSelfServiceSignupEnabled() &&
-        !invitationId &&
-        !(await this.userRepository.hasPendingOrganisationInvitation(email))
-      ) {
-        throw signupError(
-          HttpStatus.FORBIDDEN,
-          ResponseMessages.user.error.signUpByInvitation,
-          SignupErrorCode.SIGN_UP_DISABLED
-        );
+      if (!invitationId) {
+        await this.checkSignUpAllowed(email);
       }
 
       const userDetails = await this.userRepository.checkUserExist(email);
 
       if (userDetails) {
-        if (userDetails.isEmailVerified) {
-          throw new ConflictException(ResponseMessages.user.error.exists);
-        } else {
+        if (!userDetails.isEmailVerified) {
           throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+        }
+        if (userDetails.keycloakUserId || userDetails.supabaseUserId) {
+          throw new ConflictException(ResponseMessages.user.error.exists);
         }
       }
 
@@ -167,19 +162,26 @@ export class UserService {
         throw new ForbiddenException(ResponseMessages.user.error.adminAlias);
       }
 
+      const linkContext: ISetPasswordLinkContext = {
+        redirectTo: redirectTo ?? clientDetails.domain,
+        clientAlias,
+        invitationId,
+        platformName,
+        brandLogoUrl
+      };
+
+      // Verified, but the account was never finished: only the password is missing.
+      if (userDetails) {
+        await this.resendSetPasswordLink(userDetails.id, email, linkContext);
+        return { ...userDetails, setPasswordLinkSent: true };
+      }
+
       // The invitation id is not a secret, so the set-password token is only ever emailed to the invited inbox.
       if (invitationId) {
         userEmailVerification.username = await this.createUsername(email, verifyCode);
         userEmailVerification.clientId = clientDetails.clientId;
         userEmailVerification.clientSecret = clientDetails.clientSecret;
         const issued = generateSetPasswordToken();
-        const linkContext = {
-          redirectTo: redirectTo ?? clientDetails.domain,
-          clientAlias,
-          invitationId,
-          platformName,
-          brandLogoUrl
-        };
         const invitedUser = await this.userRepository.createInvitedUserWithSetPasswordToken(
           userEmailVerification,
           verifyCode,
@@ -361,6 +363,23 @@ export class UserService {
     await this.deliverEmail(email, `[${platform}] Set your password to finish creating your account`, emailHtml);
   }
 
+  /** The token goes to the inbox only, never to the caller, who has proved nothing about the address. */
+  private async resendSetPasswordLink(
+    userId: string,
+    email: string,
+    requested: ISetPasswordLinkContext
+  ): Promise<void> {
+    const previous = await this.userRepository.findSetPasswordTokenByUserId(userId);
+    if (previous && wasSetPasswordTokenJustIssued(previous.expiresAt)) {
+      throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+    }
+
+    const linkContext = { ...requested, ...previous?.linkContext };
+    const issued = generateSetPasswordToken();
+    await this.sendSetPasswordEmail(email, issued.token, linkContext);
+    await this.userRepository.saveSetPasswordToken(userId, issued, linkContext);
+  }
+
   /** Takes the old token, never an email, so it can't be aimed at someone else's inbox; emails before replacing it. */
   async requestSetPasswordLink(setPasswordToken: string): Promise<void> {
     try {
@@ -411,11 +430,22 @@ export class UserService {
     return record.user.email;
   }
 
+  private async checkSignUpAllowed(email: string): Promise<void> {
+    if (!isSelfServiceSignupEnabled() && !(await this.userRepository.hasPendingInvitation(email))) {
+      throw signupError(
+        HttpStatus.FORBIDDEN,
+        ResponseMessages.user.error.signUpByInvitation,
+        SignupErrorCode.SIGN_UP_DISABLED
+      );
+    }
+  }
+
   async createUserForToken(userInfo: IUserInformation): Promise<ISignUpUserResponse> {
     try {
       // The token names the address, so a client may leave email out; if it sends one, it must match.
       const email = await this.resolveSetPasswordTokenEmail(userInfo.setPasswordToken, userInfo.email);
       userInfo.email = email;
+      await this.checkSignUpAllowed(email);
       const checkUserDetails = await this.userRepository.getUserDetails(email.toLowerCase());
 
       if (!checkUserDetails) {
