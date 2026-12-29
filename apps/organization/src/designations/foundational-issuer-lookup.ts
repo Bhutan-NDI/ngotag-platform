@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { OrgRoles } from 'libs/org-roles/enums';
-import { ENTITLEMENT_READER, EntitlementReader } from './activation-checks';
+import { ENTITLEMENT_READER, EntitlementReader, marketplaceEnabled } from './activation-checks';
 import {
   ADOPTION_READINGS,
   AdoptedProofRequest,
@@ -138,6 +138,9 @@ export class FoundationalIssuerLookup {
 
   /** C5. A readiness condition, never a security control (EW-FLOW5-SD §2.1); unreadable is P6, not "unsupported". */
   private async verificationEntitled(orgId: string): Promise<boolean> {
+    if (!marketplaceEnabled()) {
+      return true;
+    }
     try {
       return true === (await this.entitlements.features(orgId)).verification;
     } catch (error) {
