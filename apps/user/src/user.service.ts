@@ -9,7 +9,8 @@ import {
   InternalServerErrorException,
   Inject,
   HttpException,
-  ForbiddenException
+  ForbiddenException,
+  GoneException
 } from '@nestjs/common';
 
 import { ClientRegistrationService } from '@credebl/client-registration';
@@ -57,12 +58,21 @@ import { IUsersActivity } from 'libs/user-activity/interface';
 import {
   ISendVerificationEmail,
   ISignInUser,
-  IVerifyUserEmail,
   IUserInvitations,
   IResetPasswordResponse,
   ISignUpUserResponse,
-  IVerificationEmail
+  IVerificationEmail,
+  IEmailVerifiedResponse,
+  IVerificationMailUser
 } from '@credebl/common/interfaces/user.interface';
+import { SetPasswordEmailTemplate } from '../templates/set-password-email-template';
+import { isMobileVerifier } from '../templates/front-end-url';
+import {
+  ISetPasswordLinkContext,
+  generateSetPasswordToken,
+  isSetPasswordTokenExpired,
+  wasSetPasswordTokenJustIssued
+} from './set-password-token/set-password-token';
 import { AddPasskeyDetailsDto, AddUserDetailsUsernameBasedDto } from 'apps/api-gateway/src/user/dto/add-user.dto';
 import { URLUserResetPasswordTemplate } from '../templates/reset-password-template';
 import { toNumber } from '@credebl/common/cast.helper';
@@ -112,7 +122,7 @@ export class UserService {
    * @returns
    */
 
-  async sendVerificationMail(userEmailVerification: ISendVerificationEmail): Promise<user> {
+  async sendVerificationMail(userEmailVerification: ISendVerificationEmail): Promise<IVerificationMailUser> {
     try {
       const { email, brandLogoUrl, platformName, clientAlias, redirectTo, invitationId } = userEmailVerification;
 
@@ -132,10 +142,11 @@ export class UserService {
       const userDetails = await this.userRepository.checkUserExist(email);
 
       if (userDetails) {
-        if (userDetails.isEmailVerified) {
-          throw new ConflictException(ResponseMessages.user.error.exists);
-        } else {
+        if (!userDetails.isEmailVerified) {
           throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+        }
+        if (userDetails.keycloakUserId || userDetails.supabaseUserId) {
+          throw new ConflictException(ResponseMessages.user.error.exists);
         }
       }
 
@@ -148,19 +159,39 @@ export class UserService {
         throw new ForbiddenException(ResponseMessages.user.error.adminAlias);
       }
 
-      // Invited users arrive via an invitation link delivered to their inbox, which already
-      // proves they control this email (the gateway has validated the invitation is pending
-      // and belongs to it before forwarding the id). Create the account already verified and
-      // skip the redundant verification-code email.
+      const linkContext: ISetPasswordLinkContext = {
+        redirectTo: redirectTo ?? clientDetails.domain,
+        clientAlias,
+        invitationId,
+        platformName,
+        brandLogoUrl
+      };
+
+      // Verified, but the account was never finished: only the password is missing.
+      if (userDetails) {
+        await this.resendSetPasswordLink(userDetails.id, email, linkContext);
+        return { ...userDetails, setPasswordLinkSent: true };
+      }
+
+      // The invitation id is not a secret, so the set-password token is only ever emailed to the invited inbox.
       if (invitationId) {
         userEmailVerification.username = await this.createUsername(email, verifyCode);
         userEmailVerification.clientId = clientDetails.clientId;
         userEmailVerification.clientSecret = clientDetails.clientSecret;
-        // Single atomic write: create the account already verified. Avoids the
-        // create-then-verify window where a failed second write would leave an
-        // unverified account the user can no longer retry past.
-        const resUser = await this.userRepository.createUser(userEmailVerification, verifyCode, true);
-        return resUser;
+        const issued = generateSetPasswordToken();
+        const invitedUser = await this.userRepository.createInvitedUserWithSetPasswordToken(
+          userEmailVerification,
+          verifyCode,
+          issued,
+          linkContext
+        );
+        try {
+          await this.sendSetPasswordEmail(email, issued.token, linkContext);
+        } catch (error) {
+          await this.userRepository.deleteUnfinishedInvitedUser(invitedUser.id);
+          throw error;
+        }
+        return invitedUser;
       }
 
       try {
@@ -242,16 +273,8 @@ export class UserService {
     try {
       const { email, verificationCode, brandLogoUrl, platformName, redirectTo, clientAlias, invitationId } =
         verificationEmailParameter;
-      const platformConfigData = await this.prisma.platform_config.findMany();
-
-      const urlEmailTemplate = new URLUserEmailTemplate();
-      const emailData = new EmailDto();
-      emailData.emailFrom = platformConfigData[0].emailFrom;
-      emailData.emailTo = email;
       const platform = platformName || process.env.PLATFORM_NAME;
-      emailData.emailSubject = `[${platform}] Verify your email to activate your account`;
-
-      emailData.emailHtml = urlEmailTemplate.getUserURLTemplate(
+      const emailHtml = new URLUserEmailTemplate().getUserURLTemplate(
         email,
         verificationCode,
         brandLogoUrl,
@@ -260,12 +283,7 @@ export class UserService {
         clientAlias,
         invitationId
       );
-      const isEmailSent = await this.emailService.sendEmail(emailData);
-      if (isEmailSent) {
-        return isEmailSent;
-      } else {
-        throw new InternalServerErrorException(ResponseMessages.user.error.emailSend);
-      }
+      return await this.deliverEmail(email, `[${platform}] Verify your email to activate your account`, emailHtml);
     } catch (error) {
       this.logger.error(`Error in sendEmailForVerification: ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
@@ -278,7 +296,7 @@ export class UserService {
    * @returns Email verification succcess
    */
 
-  async verifyEmail(param: VerifyEmailTokenDto): Promise<IVerifyUserEmail> {
+  async verifyEmail(param: VerifyEmailTokenDto): Promise<IEmailVerifiedResponse> {
     try {
       const invalidMessage = ResponseMessages.user.error.invalidEmailUrl;
 
@@ -296,10 +314,10 @@ export class UserService {
         throw new ConflictException(ResponseMessages.user.error.verifiedEmail);
       }
 
-      if (param.verificationCode === userDetails.verificationCode) {
-        const verifiedEmail = await this.userRepository.verifyUser(param.email);
-        return verifiedEmail;
-      }
+      // The verification link proves inbox access, so this browser may receive the token directly.
+      const issued = generateSetPasswordToken();
+      await this.userRepository.verifyUserAndIssueSetPasswordToken(param.email, issued);
+      return { setPasswordToken: issued.token, setPasswordTokenExpiresAt: issued.expiresAt };
     } catch (error) {
       this.logger.error(`error in verifyEmail: ${JSON.stringify(error)}`);
       throw new RpcException(error.response ? error.response : error);
@@ -312,12 +330,105 @@ export class UserService {
     }
   }
 
+  private async deliverEmail(emailTo: string, emailSubject: string, emailHtml: string): Promise<boolean> {
+    const platformConfigData = await this.prisma.platform_config.findMany();
+    const emailData = new EmailDto();
+    emailData.emailFrom = platformConfigData[0].emailFrom;
+    emailData.emailTo = emailTo;
+    emailData.emailSubject = emailSubject;
+    emailData.emailHtml = emailHtml;
+    const isEmailSent = await this.emailService.sendEmail(emailData);
+    if (!isEmailSent) {
+      throw new InternalServerErrorException(ResponseMessages.user.error.emailSend);
+    }
+    return isEmailSent;
+  }
+
+  private async sendSetPasswordEmail(
+    email: string,
+    setPasswordToken: string,
+    linkContext: ISetPasswordLinkContext
+  ): Promise<void> {
+    const platform = linkContext.platformName || process.env.PLATFORM_NAME;
+    const emailHtml = new SetPasswordEmailTemplate().getSetPasswordTemplate({
+      ...linkContext,
+      email,
+      setPasswordToken
+    });
+    await this.deliverEmail(email, `[${platform}] Set your password to finish creating your account`, emailHtml);
+  }
+
+  private assertSetPasswordLinkWaitOver(expiresAt: Date): void {
+    if (wasSetPasswordTokenJustIssued(expiresAt)) {
+      throw new ConflictException(ResponseMessages.user.error.verificationAlreadySent);
+    }
+  }
+
+  /** The token goes to the inbox only, never to the caller, who has proved nothing about the address. */
+  private async resendSetPasswordLink(
+    userId: string,
+    email: string,
+    requested: ISetPasswordLinkContext
+  ): Promise<void> {
+    const previous = await this.userRepository.findSetPasswordTokenByUserId(userId);
+    if (previous) {
+      this.assertSetPasswordLinkWaitOver(previous.expiresAt);
+    }
+
+    // The caller may be anyone, so a requested name or logo is not used; the mobile verifier's name picks its front end.
+    const { redirectTo, clientAlias, invitationId } = requested;
+    const branding = isMobileVerifier(requested.platformName)
+      ? { platformName: process.env.MOBILE_VERIFIER_PLATFORM_NAME }
+      : {};
+    const route = { redirectTo, clientAlias, invitationId };
+    // Only a stored invitation outlives the request that saved it, until a new one comes; the rest follows this request.
+    const saved = previous?.linkContext;
+    const linkContext: ISetPasswordLinkContext =
+      saved?.invitationId && !invitationId ? { ...route, ...saved } : { ...branding, ...route };
+    const issued = generateSetPasswordToken();
+    await this.sendSetPasswordEmail(email, issued.token, linkContext);
+    await this.userRepository.saveSetPasswordToken(userId, issued, linkContext);
+  }
+
+  /** Takes the old token, never an email, so it can't be aimed at someone else's inbox; emails before replacing it. */
+  async requestSetPasswordLink(setPasswordToken: string): Promise<void> {
+    try {
+      const record = await this.userRepository.findSetPasswordToken(setPasswordToken);
+
+      if (!record || !record.user?.email || record.user.keycloakUserId || record.user.supabaseUserId) {
+        throw new BadRequestException(ResponseMessages.user.error.setPasswordLinkInvalid);
+      }
+
+      this.assertSetPasswordLinkWaitOver(record.expiresAt);
+
+      const issued = generateSetPasswordToken();
+      await this.sendSetPasswordEmail(record.user.email, issued.token, record.linkContext);
+      await this.userRepository.replaceSetPasswordToken(record.userId, issued);
+    } catch (error) {
+      this.logger.error(`Error in requestSetPasswordLink: ${JSON.stringify(error)}`);
+      throw new RpcException(error.response ? error.response : error);
+    }
+  }
+
+  /** Runs first, and answers unknown and wrong-address tokens alike, so callers learn nothing about the address. */
+  private async assertValidSetPasswordToken(email: string, setPasswordToken: string): Promise<void> {
+    const record = await this.userRepository.findSetPasswordToken(setPasswordToken);
+
+    if (!record || record.user?.email?.toLowerCase() !== email.toLowerCase()) {
+      throw new BadRequestException(ResponseMessages.user.error.setPasswordLinkInvalid);
+    }
+    if (isSetPasswordTokenExpired(record.expiresAt)) {
+      throw new GoneException(ResponseMessages.user.error.setPasswordLinkExpired);
+    }
+  }
+
   async createUserForToken(userInfo: IUserInformation): Promise<ISignUpUserResponse> {
     try {
       const { email } = userInfo;
       if (!userInfo.email) {
         throw new UnauthorizedException(ResponseMessages.user.error.invalidEmail);
       }
+      await this.assertValidSetPasswordToken(userInfo.email, userInfo.setPasswordToken);
       await this.checkSignUpAllowed(email);
       const checkUserDetails = await this.userRepository.getUserDetails(userInfo.email.toLowerCase());
 
@@ -326,9 +437,6 @@ export class UserService {
       }
       if (checkUserDetails.keycloakUserId || (!checkUserDetails.keycloakUserId && checkUserDetails.supabaseUserId)) {
         throw new ConflictException(ResponseMessages.user.error.exists);
-      }
-      if (false === checkUserDetails.isEmailVerified) {
-        throw new NotFoundException(ResponseMessages.user.error.verifyEmail);
       }
       const resUser = await this.userRepository.updateUserInfo(userInfo.email.toLowerCase(), userInfo);
       if (!resUser) {
@@ -379,7 +487,11 @@ export class UserService {
         }
       }
 
-      await this.userRepository.updateUserDetails(userDetails.id, keycloakDetails.keycloakUserId.toString());
+      // Spent only after the Keycloak user exists, so a Keycloak failure can be retried with the same token.
+      await this.userRepository.completeSignupWithSetPasswordToken(
+        userDetails.id,
+        keycloakDetails.keycloakUserId.toString()
+      );
 
       if (userInfo?.isHolder) {
         const getUserRole = await this.userRepository.getUserRole(UserRole.HOLDER);

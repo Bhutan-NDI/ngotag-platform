@@ -1,4 +1,5 @@
 import * as url from 'url';
+import { escapeHtml } from './escape-html';
 export class URLUserResetPasswordTemplate {
   public getUserResetPasswordTemplate(
     email: string,
@@ -14,10 +15,12 @@ export class URLUserResetPasswordTemplate {
       `${endpoint}/reset-password?verificationCode=${verificationCode}&email=${encodeURIComponent(email)}${clientAlias ? `&clientAlias=${clientAlias}` : ''}`
     );
 
-    const logoUrl = brandLogoUrl || process.env.BRAND_LOGO;
-    const poweredBy = platform || process.env.POWERED_BY;
+    const emailText = escapeHtml(email);
+    const platformText = escapeHtml(platform);
+    const logoUrl = escapeHtml(brandLogoUrl || process.env.BRAND_LOGO);
+    const poweredBy = escapeHtml(platform || process.env.POWERED_BY);
 
-    const validUrl = apiUrl.href.replace('/:', ':');
+    const validUrl = escapeHtml(apiUrl.href.replace('/:', ':'));
 
     try {
       return `<!DOCTYPE html>
@@ -33,16 +36,16 @@ export class URLUserResetPasswordTemplate {
           
           <div style="margin: auto; max-width: 450px; padding: 20px 30px; background-color: #FFFFFF; display:block;">
           <div style="display: block; text-align:center;">
-                  <img src="${logoUrl}" alt="${platform} logo" style="max-width:100px; background: white; padding: 5px;border-radius: 5px;" width="100%" height="fit-content" class="CToWUd" data-bit="iit">
+                  <img src="${logoUrl}" alt="${platformText} logo" style="max-width:100px; background: white; padding: 5px;border-radius: 5px;" width="100%" height="fit-content" class="CToWUd" data-bit="iit">
               </div>
               
             <div style="font-family: Montserrat; font-style: normal; font-weight: 500;
               font-size: 15px; line-height: 24px;color: #00000;">
                   <p style="margin-top:0px">
-                      Hello ${email},
+                      Hello ${emailText},
                   </p>
                   <p>
-                  A password reset request has been received for your ${platform} platform account. To reset your password, please click on the following link:
+                  A password reset request has been received for your ${platformText} platform account. To reset your password, please click on the following link:
                   </p>               
 
                   <div style="text-align: center; padding-bottom: 20px;">

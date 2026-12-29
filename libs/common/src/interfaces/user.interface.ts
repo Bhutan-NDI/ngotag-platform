@@ -1,3 +1,5 @@
+import type { user } from '@prisma/client';
+
 export interface ISignInUser {
   access_token: string;
   token_type?: string;
@@ -8,9 +10,10 @@ export interface ISignInUser {
   sessionId?: string;
   refresh_expires_in?: number;
 }
-export interface IVerifyUserEmail {
-  email: string;
-  verificationCode: string;
+/** Returned when the verification link is opened; the client sends it to /auth/signup. */
+export interface IEmailVerifiedResponse {
+  setPasswordToken: string;
+  setPasswordTokenExpiresAt: Date;
 }
 export interface ISendVerificationEmail {
   email: string;
@@ -23,6 +26,9 @@ export interface ISendVerificationEmail {
   clientAlias?: string;
   invitationId?: string;
 }
+
+/** The user row, saying whether a set-password link was sent instead of a verification link. */
+export type IVerificationMailUser = user & { setPasswordLinkSent?: boolean };
 
 export interface IClientDetailsSSO {
   alias: string;
