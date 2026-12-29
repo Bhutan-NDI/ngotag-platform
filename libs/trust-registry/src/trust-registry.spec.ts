@@ -4,6 +4,7 @@ import {
   DID_OF_ANOTHER_ORGANIZATION,
   HttpGetPost,
   HttpTrustRegistryClient,
+  TrustRegistryClient,
   TrustRegistryDidOfAnotherOrganisationError,
   TrustRegistryRefusedError,
   TrustRegistrySettings,
@@ -391,6 +392,56 @@ describe('Trust Registry client', () => {
         }
       });
 
+      it('says a create may have landed only when it went out and no readable answer came back', async () => {
+        const cases: [string, Reply, boolean][] = [
+          ['timeout', Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }), true],
+          ['dropped connection', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), true],
+          ['5xx', { status: 502, data: '<html>Bad Gateway</html>' }, true],
+          ['408', { status: 408 }, true],
+          ['unreadable 2xx', { status: 201, data: stored() }, true],
+          ['429', { status: 429, data: { statusCode: 429, message: 'Too Many Requests' } }, false],
+          ['route 404', { status: 404, data: { statusCode: 404, message: 'Cannot POST /organization' } }, false],
+          ['refused connection', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), false],
+          ['unknown host', Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }), false]
+        ];
+        for (const [name, reply, landed] of cases) {
+          http.writes.push(reply);
+          const error = await client
+            .createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] })
+            .catch((e) => e);
+          expect(error).toBeInstanceOf(TrustRegistryUnavailableError);
+          expect([name, error.writeMayHaveLanded]).toEqual([name, landed]);
+        }
+      });
+
+      it('a create whose login fails was never sent, so it cannot have landed, and nor can a read or an unset registry', async () => {
+        const failures: unknown[] = [];
+        const create = (target: TrustRegistryClient = client): Promise<void> =>
+          target.createEntry({ orgName: 'RGOB', publicDid: RGOB, credentialTypes: ['CID'] }).then(
+            () => undefined,
+            (e) => void failures.push(e)
+          );
+        http.logins.push({ status: 503 });
+        await create();
+        http.logins.push(Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }));
+        await create();
+        // The token is rejected, and its renewal fails before the create is sent again.
+        http.logins.push({ status: 200, data: { access_token: 'stale', expires_in: 3600 } }, { status: 500 });
+        http.writes.push({ status: 401 });
+        await create();
+        http.gets.push({ status: 503 }, Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }));
+        await client.findEntry(RGOB).catch((e) => void failures.push(e));
+        await client.findEntry(RGOB).catch((e) => void failures.push(e));
+        await create(new UnconfiguredTrustRegistryClient());
+
+        expect(failures).toHaveLength(6);
+        for (const error of failures) {
+          expect(error).toBeInstanceOf(TrustRegistryUnavailableError);
+          expect((error as TrustRegistryUnavailableError).writeMayHaveLanded).toBe(false);
+        }
+        expect(http.writeCalls).toHaveLength(1);
+      });
+
       it('renews a rejected token and writes once more; a 403 is a refusal', async () => {
         http.logins.push({ status: 200, data: { access_token: 'stale', expires_in: 3600 } });
         http.logins.push({ status: 200, data: { access_token: 'fresh', expires_in: 3600 } });
@@ -450,6 +501,21 @@ describe('Trust Registry client', () => {
         for (const reply of [{ status: 500 }, { status: 200, data: stored({ id: 8 }) }, { status: 200, data: {} }]) {
           http.writes.push(reply);
           await unavailable(client.updateEntry(7, { status: 'TERMINATED' }));
+        }
+      });
+
+      it('says an update may have landed on the same terms as a create', async () => {
+        const cases: [Reply, boolean][] = [
+          [{ status: 500 }, true],
+          [{ status: 200, data: {} }, true],
+          [Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), true],
+          [{ status: 429 }, false]
+        ];
+        for (const [reply, landed] of cases) {
+          http.writes.push(reply);
+          const error = await client.updateEntry(7, { status: 'TERMINATED' }).catch((e) => e);
+          expect(error).toBeInstanceOf(TrustRegistryUnavailableError);
+          expect(error.writeMayHaveLanded).toBe(landed);
         }
       });
 

@@ -296,13 +296,7 @@ export class TrustRegistrySync {
         }
         // AC-22: after a create that timed out, the entry may still have been written. It is the one we created.
         const landed = await this.registry.findEntry(listing.publishingDid);
-        const entry =
-          landed ??
-          (await this.registry.createEntry({
-            orgName: subject.orgName,
-            publicDid: listing.publishingDid,
-            credentialTypes: subject.credentialTypes
-          }));
+        const entry = landed ?? (await this.create(locked, subject));
         await locked.setEntryId(entry.id);
         return { entryId: entry.id };
       }
@@ -314,6 +308,26 @@ export class TrustRegistrySync {
     } catch (error) {
       const attempts = await locked.recordFailure(reasonOf(error));
       return this.classifyWriteFailure(error, `listing=${listing.id}`, attempts);
+    }
+  }
+
+  /**
+   * The create. One the client says may have landed (it went out, and no readable answer came back) is recorded, once,
+   * in the same transaction as the failure: an ending then counts an entry it finds for the DID as ours (docs #33).
+   * A refusal, a 429, a failed login or a request never sent cannot have landed, so they are not (Dev, docs #33).
+   */
+  private async create(locked: LockedListing, subject: ListingSubject): Promise<TrustRegistryEntry> {
+    try {
+      return await this.registry.createEntry({
+        orgName: subject.orgName,
+        publicDid: locked.listing.publishingDid,
+        credentialTypes: subject.credentialTypes
+      });
+    } catch (error) {
+      if (error instanceof TrustRegistryUnavailableError && error.writeMayHaveLanded) {
+        await locked.createUnanswered();
+      }
+      throw error;
     }
   }
 
@@ -371,6 +385,11 @@ export class TrustRegistrySync {
         // and one already TERMINATED, or gone, counts as ended with no write.
         const found = await this.registry.findEntry(listing.publishingDid);
         if (null === listing.entryId) {
+          if (found && !listing.createUnansweredAt) {
+            // Dev's review of docs #33: no create went unanswered, so an entry found for the DID may be another
+            // organisation's, or ours from a create whose answer was lost with the database. NDI decides which.
+            return this.hold(locked, 'An entry is found for the DID, but no create of this listing went unanswered.');
+          }
           if (!found) {
             // Dev's review of #217: a create that timed out can land a little later. A write in progress holds the
             // ending back, so the listing is closed only once a lookup this long after the ending started is empty.
@@ -381,7 +400,14 @@ export class TrustRegistrySync {
                 reason: 'A create that timed out may still land, so it is looked up again later.'
               };
             }
-            // The create never landed, so there is nothing to end.
+            // A create that went unanswered may have landed and had its publicDid changed by NDI core since, which
+            // leaves the DID trusted, so that is held. With none unanswered, the DID is trusted through another entry.
+            if (listing.createUnansweredAt && (await this.stillTrusted(listing.publishingDid))) {
+              return this.hold(
+                locked,
+                'No entry is found for the DID, but a create went unanswered and it still validates.'
+              );
+            }
             await locked.markEnded();
             return { outcome: 'ENDED' };
           }
