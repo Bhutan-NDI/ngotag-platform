@@ -215,6 +215,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   });
 
   beforeEach(async () => {
+    process.env.MARKETPLACE_ENABLED = 'true';
     features = ALL_FEATURES;
     duringListing = async (): Promise<void> => undefined;
     gateway.acceptInvitation.mockClear();
@@ -226,6 +227,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
   });
 
   afterAll(async () => {
+    delete process.env.MARKETPLACE_ENABLED;
     await prisma?.$disconnect();
   });
 

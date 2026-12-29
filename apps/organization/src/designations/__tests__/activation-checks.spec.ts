@@ -118,6 +118,13 @@ const result = (report: ActivationReport, check: string): ActivationCheckResult 
   report.results.find((r) => check === r.check);
 
 describe('ActivationChecks', () => {
+  beforeEach(() => {
+    process.env.MARKETPLACE_ENABLED = 'true';
+  });
+  afterAll(() => {
+    delete process.env.MARKETPLACE_ENABLED;
+  });
+
   it('passes every check for an accepted designation with a ready organisation, and returns what steps 4a and 5 use', async () => {
     const { checks } = build();
 
@@ -278,15 +285,6 @@ describe('ActivationChecks', () => {
   });
 
   describe('P5 — entitlements', () => {
-    const marketplace = process.env.MARKETPLACE_ENABLED;
-    afterEach(() => {
-      if (marketplace === undefined) {
-        delete process.env.MARKETPLACE_ENABLED;
-      } else {
-        process.env.MARKETPLACE_ENABLED = marketplace;
-      }
-    });
-
     it('E4 names what is missing, including a feature that is not exactly true', async () => {
       const report = await build({
         features: { schemaCreate: true, issuance: false, verification: 'yes' as never }
@@ -310,17 +308,20 @@ describe('ActivationChecks', () => {
     });
 
     it.each([undefined, 'false', ''])(
-      'E4, not to be retried, when no marketplace is run (MARKETPLACE_ENABLED %p) (Dev, #237)',
+      'passes without asking when no marketplace is run (MARKETPLACE_ENABLED %p)',
       async (enabled) => {
         if (enabled === undefined) {
           delete process.env.MARKETPLACE_ENABLED;
         } else {
           process.env.MARKETPLACE_ENABLED = enabled;
         }
-        const p5 = result(await build({ features: new Error('no marketplace') }).checks.evaluate(ID), 'P5');
+        const { checks, entitlements } = build({ features: new Error('no marketplace') });
 
-        expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true } });
-        expect(p5).not.toHaveProperty('unreadable');
+        const report = await checks.evaluate(ID);
+
+        expect(result(report, 'P5')).toMatchObject({ status: 'PASSED' });
+        expect(report.passed).toBe(true);
+        expect(entitlements.features).not.toHaveBeenCalled();
       }
     );
 
