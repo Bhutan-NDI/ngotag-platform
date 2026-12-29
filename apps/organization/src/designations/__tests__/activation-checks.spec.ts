@@ -289,12 +289,14 @@ describe('ActivationChecks', () => {
         observed: { missing: ['issuance', 'verification'] }
       });
       expect(result(report, 'P5')?.message).toBe('Royal Registry is missing: issuance, verification.');
+      // Read and missing: a refusal, not something to retry.
+      expect(result(report, 'P5')).not.toHaveProperty('unreadable');
     });
 
     it('E4, unreadable, when the marketplace cannot be reached: it never passes on an error', async () => {
       const p5 = result(await build({ features: new Error('timeout') }).checks.evaluate(ID), 'P5');
 
-      expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true } });
+      expect(p5).toMatchObject({ status: 'FAILED', code: 'E4', observed: { unreadable: true }, unreadable: true });
     });
 
     it('is not checked until an organisation is linked', async () => {
@@ -474,7 +476,8 @@ describe('ActivationChecks', () => {
         code: 'E16',
         message:
           'The roles in the sign-in client of Royal Registry could not be read, so it cannot be confirmed that only Karma Wangmo has more than member access.',
-        observed: { keycloak: 'UNREADABLE' }
+        observed: { keycloak: 'UNREADABLE' },
+        unreadable: true
       });
     });
 

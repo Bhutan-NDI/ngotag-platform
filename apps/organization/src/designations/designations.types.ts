@@ -122,12 +122,17 @@ export interface ProposeDesignationInput {
 }
 
 /** What activation recorded (FLOW-ORG-02 step 5). The checks that precede it belong to the caller. */
+/** Set on an activation attempt's audit entries when no person made that submission. */
+export type SubmittedVia = 'ACTIVATION_RETRY_JOB';
+
 export interface ActivationInput {
   publishingDid: string;
   didMethodAtActivation: string;
   trustRegistryEntryId: number;
   /** The checks that passed, for the audit entry (AC-10). */
   checksPassed?: string[];
+  /** For the audit entry: the submission was made by the retry job, in the submitter's name. */
+  submittedVia?: SubmittedVia;
 }
 
 /** One activation check that did not pass (FLOW-ORG-02 step 3), as the audit entry records it. */

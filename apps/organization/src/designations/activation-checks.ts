@@ -78,6 +78,8 @@ export interface ActivationCheckResult {
   /** For NDI (FLOW-ORG-02 §6). */
   message: string;
   observed?: Record<string, unknown>;
+  /** The check failed only because what it reads could not be read (P5's marketplace, P8's Keycloak): transient. */
+  unreadable?: true;
 }
 
 /** What steps 4a and 5 need, as observed at step 3. Present only when the agent and DID checks passed. */
@@ -255,9 +257,12 @@ export class ActivationChecks {
     try {
       features = await this.entitlements.features(orgId);
     } catch {
-      return failed('P5', 'E4', `The marketplace entitlements of ${organisation} could not be read.`, {
+      return {
+        ...failed('P5', 'E4', `The marketplace entitlements of ${organisation} could not be read.`, {
+          unreadable: true
+        }),
         unreadable: true
-      });
+      };
     }
     const missing = REQUIRED_ENTITLEMENTS.filter((feature) => true !== features?.[feature]);
     return missing.length
@@ -286,12 +291,15 @@ export class ActivationChecks {
     try {
       keycloak = await this.roleHoldings.inIdentityProvider(orgId, officialId);
     } catch {
-      return failed(
-        'P8',
-        'E16',
-        `The roles in the sign-in client of ${organisation} could not be read, so it cannot be confirmed that only ${official} has more than member access.`,
-        { keycloak: 'UNREADABLE' }
-      );
+      return {
+        ...failed(
+          'P8',
+          'E16',
+          `The roles in the sign-in client of ${organisation} could not be read, so it cannot be confirmed that only ${official} has more than member access.`,
+          { keycloak: 'UNREADABLE' }
+        ),
+        unreadable: true
+      };
     }
 
     const officialOwns = (holders: RoleHolder[]): boolean =>

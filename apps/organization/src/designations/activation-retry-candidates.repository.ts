@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 
 /** What `DesignationsService` records each activation attempt as, on the audit chain. */
@@ -26,7 +27,18 @@ export class ActivationRetryCandidates {
   constructor(private readonly prisma: PrismaService) {}
 
   /** Oldest retry first. */
-  async list(limit: number): Promise<ActivationRetryCandidate[]> {
+  list(limit: number): Promise<ActivationRetryCandidate[]> {
+    return this.read(limit, null);
+  }
+
+  /** The designation as a candidate now, or null if it no longer is one: read again just before it is submitted. */
+  async get(designationId: string): Promise<ActivationRetryCandidate | null> {
+    const [found] = await this.read(1, designationId);
+    return found ?? null;
+  }
+
+  private async read(limit: number, designationId: string | null): Promise<ActivationRetryCandidate[]> {
+    const only = designationId ? Prisma.sql`AND d."id" = ${designationId}::uuid` : Prisma.empty;
     // One platform chain holds every designation's records, so `seq` orders them.
     const rows = await this.prisma.$queryRaw<
       { designationId: string; submittedBy: string; lastRetryAt: Date; retries: number }[]
@@ -47,7 +59,7 @@ export class ActivationRetryCandidates {
         WHERE e."subjectType" = ${SUBJECT} AND e."subjectId" = d."id"::text
           AND e."action" IN (${ACTIVATION_REFUSED}, ${ACTIVATED})
       ) ended ON TRUE
-      WHERE d."status" = 'PENDING' AND latest."action" = ${ACTIVATION_RETRIED} AND latest."actorId" IS NOT NULL
+      WHERE d."status" = 'PENDING' AND latest."action" = ${ACTIVATION_RETRIED} AND latest."actorId" IS NOT NULL ${only}
       ORDER BY latest."occurredAt" ASC
       LIMIT ${limit}`;
     return rows.map((row) => ({ ...row, retries: Number(row.retries) }));

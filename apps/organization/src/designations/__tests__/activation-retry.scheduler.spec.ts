@@ -23,11 +23,13 @@ const candidate = (designationId: string, minutesAgo: number, retries = 1): Acti
 interface Harness {
   scheduler: ActivationRetryScheduler;
   registry: { addInterval: jest.Mock; deleteInterval: jest.Mock };
-  candidates: { list: jest.Mock };
+  candidates: { list: jest.Mock; get: jest.Mock };
   activation: { submit: jest.Mock };
   logs: string[];
+  at: (time: number) => void;
 }
 
+/** `get` answers from the rows `list` last gave, unless a test replaces it. */
 function setUp(
   list: jest.Mock = jest.fn(async () => []),
   submit: jest.Mock = jest.fn(async () => ({ outcome: 'ACTIVATED' }))
@@ -37,7 +39,14 @@ function setUp(
     addInterval: jest.fn((_name: string, handle: NodeJS.Timeout) => clearInterval(handle)),
     deleteInterval: jest.fn()
   };
-  const candidates = { list };
+  let lastRows: ActivationRetryCandidate[] = [];
+  const candidates = {
+    list: jest.fn(async (limit: number) => {
+      lastRows = await list(limit);
+      return lastRows;
+    }),
+    get: jest.fn(async (id: string) => lastRows.find((row) => row.designationId === id) ?? null)
+  };
   const activation = { submit };
   const logger = { log: jest.fn((m: string) => logs.push(m)), error: jest.fn((m: string) => logs.push(m)) };
   const scheduler = new ActivationRetryScheduler(
@@ -46,8 +55,18 @@ function setUp(
     activation as never,
     logger as never
   );
-  (scheduler as unknown as { clock: () => number }).clock = (): number => NOW;
-  return { scheduler, registry, candidates, activation, logs };
+  let now = NOW;
+  (scheduler as unknown as { clock: () => number }).clock = (): number => now;
+  return {
+    scheduler,
+    registry,
+    candidates,
+    activation,
+    logs,
+    at: (time: number): void => {
+      now = time;
+    }
+  };
 }
 
 describe('ActivationRetryScheduler', () => {
@@ -98,8 +117,8 @@ describe('ActivationRetryScheduler', () => {
 
     expect(candidates.list).toHaveBeenCalledWith(CANDIDATES_PER_RUN);
     expect(activation.submit.mock.calls).toEqual([
-      ['d1', 'user-of-d1'],
-      ['d2', 'user-of-d2']
+      ['d1', 'user-of-d1', 'ACTIVATION_RETRY_JOB'],
+      ['d2', 'user-of-d2', 'ACTIVATION_RETRY_JOB']
     ]);
     expect(logs).toEqual([
       '[activation-retry] designation d1 submitted again: ACTIVATED',
@@ -159,6 +178,115 @@ describe('ActivationRetryScheduler', () => {
       '[activation-retry] designation d1 failed: P1001',
       '[activation-retry] designation d2 submitted again: ALREADY_ACTIVE'
     ]);
+  });
+
+  describe('reading each designation again just before it is submitted (Dev, #237)', () => {
+    it('skips one that is no longer a candidate, as when an admin submission refused it since', async () => {
+      const { scheduler, candidates, activation } = setUp(
+        jest.fn(async () => [candidate('d1', 30), candidate('d2', 30)])
+      );
+      candidates.get.mockImplementation(async (id: string) => ('d1' === id ? null : candidate('d2', 30)));
+
+      await scheduler.tick();
+
+      expect(activation.submit.mock.calls.map(([id]) => id)).toEqual(['d2']);
+    });
+
+    it('skips one another replica has just submitted, and submits as whoever the fresh read names', async () => {
+      const { scheduler, candidates, activation } = setUp(
+        jest.fn(async () => [candidate('d1', 30), candidate('d2', 30)])
+      );
+      candidates.get.mockImplementation(async (id: string) =>
+        'd1' === id ? candidate('d1', 0, 2) : { ...candidate('d2', 30), submittedBy: 'someone-newer' }
+      );
+
+      await scheduler.tick();
+
+      expect(activation.submit.mock.calls).toEqual([['d2', 'someone-newer', 'ACTIVATION_RETRY_JOB']]);
+    });
+  });
+
+  describe('a submission that throws (Dev, #237)', () => {
+    const throwing = (): jest.Mock => jest.fn().mockRejectedValue(Object.assign(new Error('x'), { code: 'P1001' }));
+
+    it('waits 5 minutes, then 10, before the next attempt, though no audit entry was written', async () => {
+      const { scheduler, activation, at } = setUp(
+        jest.fn(async () => [candidate('d1', 30)]),
+        throwing()
+      );
+
+      await scheduler.tick();
+      at(NOW + minutes(4));
+      await scheduler.tick();
+      expect(activation.submit).toHaveBeenCalledTimes(1);
+
+      at(NOW + minutes(5));
+      await scheduler.tick();
+      expect(activation.submit).toHaveBeenCalledTimes(2);
+
+      at(NOW + minutes(14));
+      await scheduler.tick();
+      expect(activation.submit).toHaveBeenCalledTimes(2);
+      at(NOW + minutes(15));
+      await scheduler.tick();
+      expect(activation.submit).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not hold up the designations behind it', async () => {
+      const stuck = Array.from({ length: SUBMITS_PER_RUN }, (_, i) => candidate(`stuck${i}`, 40));
+      const { scheduler, activation } = setUp(
+        jest.fn(async () => [...stuck, candidate('healthy', 30)]),
+        jest.fn(async (id: string) => {
+          if (id.startsWith('stuck')) {
+            throw new Error('boom');
+          }
+          return { outcome: 'ACTIVATED' };
+        })
+      );
+
+      await scheduler.tick();
+      await scheduler.tick();
+
+      expect(activation.submit.mock.calls.map(([id]) => id)).toContain('healthy');
+    });
+
+    it('starts the wait again once a submission answers', async () => {
+      const submit = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce({ outcome: 'RETRY', step: 'LISTING' })
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValue({ outcome: 'RETRY', step: 'LISTING' });
+      const { scheduler, activation, at } = setUp(
+        jest.fn(async () => [candidate('d1', 30)]),
+        submit
+      );
+
+      await scheduler.tick();
+      at(NOW + minutes(5));
+      await scheduler.tick();
+      at(NOW + minutes(10));
+      await scheduler.tick();
+      at(NOW + minutes(15));
+      await scheduler.tick();
+
+      expect(activation.submit).toHaveBeenCalledTimes(4);
+    });
+
+    it('forgets the wait of a designation that is no longer a candidate', async () => {
+      const list = jest
+        .fn()
+        .mockResolvedValueOnce([candidate('d1', 30)])
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([candidate('d1', 30)]);
+      const { scheduler, activation } = setUp(list, throwing());
+
+      await scheduler.tick();
+      await scheduler.tick();
+      await scheduler.tick();
+
+      expect(activation.submit).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('never throws when the candidates cannot be read, and runs again next time', async () => {
