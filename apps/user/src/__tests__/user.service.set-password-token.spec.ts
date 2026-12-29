@@ -618,7 +618,40 @@ describe('Asking again for an address that is verified but has no password yet',
     const { url } = linkInLastEmail(sendEmail);
     expect(url.searchParams.get('invitationId')).toBe('invitation-2');
     expect(url.searchParams.get('redirectTo')).toBe('/invitations/2');
-    expect(repo.tokens.get(id).linkContext.platformName).toBe('Agency');
+    expect(repo.tokens.get(id).linkContext).not.toHaveProperty('platformName');
+  });
+
+  it.each([
+    ['without an invitation', {}],
+    ['with a new invitation', { invitationId: 'invitation-2' }]
+  ])('does not keep the front end an earlier request picked, %s', async (_kind, extra) => {
+    process.env.MOBILE_VERIFIER_PLATFORM_NAME = 'MobileVerifier';
+    process.env.MOBILE_VERIFIER_FRONT_END_URL = 'https://verifier.example.test';
+    try {
+      const { service, repo, sendEmail } = buildUserService();
+      const { id } = repo.addUser(INVITED);
+      repo.giveToken(id, issuedAgo(61 * 1000), { platformName: 'MobileVerifier', clientAlias: 'VERIFIER' });
+
+      await service.sendVerificationMail(request(extra));
+
+      const { url } = linkInLastEmail(sendEmail);
+      expect(url.origin).toBe(new URL(process.env.FRONT_END_URL).origin);
+      expect(url.searchParams.get('clientAlias')).toBe('STUDIO');
+    } finally {
+      delete process.env.MOBILE_VERIFIER_PLATFORM_NAME;
+      delete process.env.MOBILE_VERIFIER_FRONT_END_URL;
+    }
+  });
+
+  it('returns people to the page they asked from this time', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const { id } = repo.addUser(INVITED);
+    repo.giveToken(id, issuedAgo(61 * 1000), { redirectTo: 'https://studio.example.test', clientAlias: 'STUDIO' });
+
+    await service.sendVerificationMail(request({ redirectTo: '/marketplace?token=abc' }));
+
+    expect(linkInLastEmail(sendEmail).url.searchParams.get('redirectTo')).toBe('/marketplace?token=abc');
+    expect(repo.tokens.get(id).linkContext.redirectTo).toBe('/marketplace?token=abc');
   });
 
   it('ignores a requested name and logo', async () => {

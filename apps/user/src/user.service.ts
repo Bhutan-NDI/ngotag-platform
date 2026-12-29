@@ -387,10 +387,10 @@ export class UserService {
       ? { platformName: process.env.MOBILE_VERIFIER_PLATFORM_NAME }
       : {};
     const route = { redirectTo, clientAlias, invitationId };
-    // What was stored with the last link is kept, except that a new invitation replaces the old one.
-    const linkContext: ISetPasswordLinkContext = invitationId
-      ? { ...previous?.linkContext, ...branding, ...route }
-      : { ...branding, ...route, ...previous?.linkContext };
+    // Only a stored invitation outlives the request that saved it, until a new one comes; the rest follows this request.
+    const saved = previous?.linkContext;
+    const linkContext: ISetPasswordLinkContext =
+      saved?.invitationId && !invitationId ? { ...route, ...saved } : { ...branding, ...route };
     const issued = generateSetPasswordToken();
     await this.sendSetPasswordEmail(email, issued.token, linkContext);
     await this.userRepository.saveSetPasswordToken(userId, issued, linkContext);
