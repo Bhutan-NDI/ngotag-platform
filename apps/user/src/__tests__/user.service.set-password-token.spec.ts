@@ -112,6 +112,13 @@ class FakeUserRepository {
       user: { email: owner.email, keycloakUserId: owner.keycloakUserId, supabaseUserId: owner.supabaseUserId }
     };
   });
+  findSetPasswordTokenByUserId = jest.fn(async (userId: string) => this.tokens.get(userId) ?? null);
+  saveSetPasswordToken = jest.fn(
+    async (userId: string, issued: IIssuedSetPasswordToken, linkContext: ISetPasswordLinkContext) => {
+      this.giveToken(userId, issued, linkContext);
+    }
+  );
+  hasPendingInvitation = jest.fn(async () => false);
   completeSignupWithSetPasswordToken = jest.fn(async (userId: string, keycloakUserId: string) => {
     const owner = this.byId(userId);
     owner.keycloakUserId = keycloakUserId;
@@ -411,5 +418,122 @@ describe('"Send me a new link"', () => {
 
     await expect(service.requestSetPasswordLink(old.token)).rejects.toBeInstanceOf(RpcException);
     expect(repo.tokens.get(owner.id).tokenHash).toBe(old.tokenHash);
+  });
+});
+
+describe('Asking again for an address that is verified but has no password yet', () => {
+  const { verificationAlreadySent, exists, signUpByInvitation } = ResponseMessages.user.error;
+  const request = (extra: Record<string, unknown> = {}): never =>
+    ({ email: INVITED, clientAlias: 'STUDIO', platformName: 'NDI', ...extra }) as never;
+  const issuedAgo = (ms: number): IIssuedSetPasswordToken => generateSetPasswordToken(new Date(Date.now() - ms));
+
+  afterEach(() => {
+    process.env.SELF_SERVICE_SIGNUP_ENABLED = 'true';
+  });
+
+  it('emails a set-password link when there was never a token, and the link finishes the sign-up', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    repo.addUser(INVITED);
+
+    const answer = await service.sendVerificationMail(request());
+
+    const { to, url } = linkInLastEmail(sendEmail);
+    const token = url.searchParams.get('setPasswordToken');
+    expect(to).toBe(INVITED);
+    expect(token).toBeTruthy();
+    expect(answer).toMatchObject({ isEmailVerified: true, setPasswordLinkSent: true });
+    expect(JSON.stringify(answer)).not.toContain(token);
+    expect(JSON.stringify(answer)).not.toContain(hashSetPasswordToken(token));
+    await expect(service.createUserForToken(signupPayload(INVITED, token))).resolves.toEqual({ userId: 'user-1' });
+  });
+
+  it('helps someone who verified, left without setting a password, and whose token has expired', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const { id } = repo.addUser(INVITED, { isEmailVerified: false });
+    const verified = await service.verifyEmail({ email: INVITED, verificationCode: 'verify-code' } as never);
+    repo.tokens.get(id).expiresAt = new Date(Date.now() - 1000);
+    await expectRefused(service.createUserForToken(signupPayload(INVITED, verified.setPasswordToken)), 410, EXPIRED);
+
+    await service.sendVerificationMail(request());
+
+    const { to, url } = linkInLastEmail(sendEmail);
+    expect(to).toBe(INVITED);
+    await expectRefused(service.createUserForToken(signupPayload(INVITED, verified.setPasswordToken)), 400, INVALID);
+    await expect(
+      service.createUserForToken(signupPayload(INVITED, url.searchParams.get('setPasswordToken')))
+    ).resolves.toEqual({ userId: id });
+  });
+
+  it('replaces an older token and keeps its invitation and branding', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const old = issuedAgo(61 * 1000);
+    const { id } = repo.addUser(INVITED);
+    repo.giveToken(id, old, { invitationId: 'invitation-1', platformName: 'Agency' });
+
+    await service.sendVerificationMail(request());
+
+    expect(repo.tokens.get(id).linkContext).toMatchObject({
+      invitationId: 'invitation-1',
+      platformName: 'Agency',
+      clientAlias: 'STUDIO'
+    });
+    expect(linkInLastEmail(sendEmail).url.searchParams.get('invitationId')).toBe('invitation-1');
+    await expectRefused(service.createUserForToken(signupPayload(INVITED, old.token)), 400, INVALID);
+  });
+
+  it('refuses with 409 within a minute of the last token, sending nothing and leaving it valid', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const recent = issuedAgo(50 * 1000);
+    repo.giveToken(repo.addUser(INVITED).id, recent);
+
+    await expectRefused(service.sendVerificationMail(request()), 409, verificationAlreadySent);
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    await expect(service.createUserForToken(signupPayload(INVITED, recent.token))).resolves.toEqual({
+      userId: 'user-1'
+    });
+  });
+
+  it('keeps the old token if the email fails', async () => {
+    const { service, repo, sendEmail } = buildUserService();
+    const old = issuedAgo(61 * 1000);
+    repo.giveToken(repo.addUser(INVITED).id, old);
+    sendEmail.mockResolvedValueOnce(false);
+
+    await expect(service.sendVerificationMail(request())).rejects.toBeInstanceOf(RpcException);
+
+    expect(repo.saveSetPasswordToken).not.toHaveBeenCalled();
+    await expect(service.createUserForToken(signupPayload(INVITED, old.token))).resolves.toEqual({ userId: 'user-1' });
+  });
+
+  it.each([
+    ['a finished Keycloak account', { keycloakUserId: 'kc-9' }, exists],
+    ['a finished Supabase account', { supabaseUserId: 'sb-9' }, exists],
+    ['an address that is not verified', { isEmailVerified: false }, verificationAlreadySent]
+  ])('still answers 409 for %s and sends nothing', async (_case, overrides, message) => {
+    const { service, repo, sendEmail } = buildUserService();
+    repo.addUser(INVITED, overrides);
+
+    await expectRefused(service.sendVerificationMail(request({ invitationId: 'invitation-1' })), 409, message);
+
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('with public sign-up off, needs an invitation first', async () => {
+    process.env.SELF_SERVICE_SIGNUP_ENABLED = 'false';
+    const { service, repo, sendEmail } = buildUserService();
+    repo.addUser(INVITED);
+
+    await expectRefused(service.sendVerificationMail(request()), 403, signUpByInvitation);
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    // The gateway passes an invitationId on only when it is pending for this address.
+    await service.sendVerificationMail(request({ invitationId: 'invitation-1' }));
+    expect(linkInLastEmail(sendEmail).to).toBe(INVITED);
+
+    repo.tokens.clear();
+    repo.hasPendingInvitation.mockResolvedValueOnce(true);
+    await service.sendVerificationMail(request());
+    expect(sendEmail).toHaveBeenCalledTimes(2);
   });
 });

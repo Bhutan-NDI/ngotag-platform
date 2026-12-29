@@ -185,6 +185,40 @@ export class UserRepository {
     }
   }
 
+  async findSetPasswordTokenByUserId(
+    userId: string
+  ): Promise<Pick<ISetPasswordTokenRecord, 'expiresAt' | 'linkContext'> | null> {
+    try {
+      const record = await this.prisma.user_set_password_token.findUnique({
+        where: { userId },
+        select: { expiresAt: true, linkContext: true }
+      });
+      return record ? { ...record, linkContext: (record.linkContext ?? {}) as ISetPasswordLinkContext } : null;
+    } catch (error) {
+      this.logger.error(`Error in findSetPasswordTokenByUserId: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** For an address that may have no token yet; any previous link stops working. */
+  async saveSetPasswordToken(
+    userId: string,
+    issued: IIssuedSetPasswordToken,
+    linkContext: ISetPasswordLinkContext
+  ): Promise<void> {
+    const { tokenHash, expiresAt } = issued;
+    try {
+      await this.prisma.user_set_password_token.upsert({
+        where: { userId },
+        create: { userId, tokenHash, expiresAt, linkContext },
+        update: { tokenHash, expiresAt, linkContext, createDateTime: new Date() }
+      });
+    } catch (error) {
+      this.logger.error(`Error in saveSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
   /** Takes the raw token and hashes it here, so no caller can query with an unhashed value. */
   async findSetPasswordToken(rawToken: string): Promise<ISetPasswordTokenRecord | null> {
     if (!rawToken) {

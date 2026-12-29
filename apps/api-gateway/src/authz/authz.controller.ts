@@ -159,10 +159,10 @@ export class AuthzController {
     const finalResponse: IResponseType = {
       statusCode: HttpStatus.CREATED,
       message: ResponseMessages.user.success.sendVerificationCode,
-      // A valid invitation gets a set-password link instead of a verification link; both mean "check your inbox".
+      // An invited or already verified address gets a set-password link instead of a verification link.
       data: {
         isEmailVerified: Boolean(createdUser?.isEmailVerified),
-        setPasswordLinkSent: Boolean(userEmailVerification.invitationId)
+        setPasswordLinkSent: Boolean(createdUser?.setPasswordLinkSent || userEmailVerification.invitationId)
       }
     };
     return res.status(HttpStatus.CREATED).json(finalResponse);
