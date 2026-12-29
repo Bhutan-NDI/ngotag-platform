@@ -397,6 +397,15 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       candidates = new ActivationRetryCandidates(prisma as unknown as PrismaService);
     });
 
+    const marketplace = process.env.MARKETPLACE_ENABLED;
+    afterEach(() => {
+      if (marketplace === undefined) {
+        delete process.env.MARKETPLACE_ENABLED;
+      } else {
+        process.env.MARKETPLACE_ENABLED = marketplace;
+      }
+    });
+
     it('submits a stopped designation again, once the wait is over, in the name of whoever submitted it', async () => {
       const id = await stopped(ids.pema);
       expect(await candidates.list(10)).toEqual([
@@ -447,6 +456,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
 
     it('keeps retrying through a marketplace outage, and marks what the job submitted (Dev, #237)', async () => {
       const id = await stopped(ids.pema);
+      process.env.MARKETPLACE_ENABLED = 'true';
       marketplaceDown = true;
 
       await job(5).tick();
@@ -472,6 +482,21 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
         step: 'CHECKS',
         checks: expect.arrayContaining([{ check: 'P5', status: 'FAILED' }])
       });
+    });
+
+    it('refuses, and stops retrying, when P5 cannot be read because no marketplace is run (Dev, #237)', async () => {
+      const id = await stopped(ids.pema);
+      delete process.env.MARKETPLACE_ENABLED;
+      marketplaceDown = true;
+
+      await job(5).tick();
+      await job(60).tick();
+
+      expect((await stateOf(id)).status).toBe('PENDING');
+      const actions = await auditOf(id);
+      expect(actions.filter((action) => 'DESIGNATION_ACTIVATION_REFUSED' === action)).toHaveLength(1);
+      expect(actions.filter((action) => 'DESIGNATION_ACTIVATION_RETRY' === action)).toHaveLength(1);
+      expect(await candidates.list(10)).toEqual([]);
     });
 
     it('marks the refusal of a submission the job made', async () => {
