@@ -240,6 +240,32 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       expect(await listingOf()).toMatchObject({ action: 'CREATE', entryId: registry.entryFor(did)?.id });
     });
 
+    it.each([
+      ['refused', (): Error => new TrustRegistryRefusedError(400, 'orgName must be a string')],
+      ['never sent', unreachable]
+    ])(
+      'does not take as ours an entry a retry finds after a create that was %s, and holds its ending (Dev, #217)',
+      async (_, failure) => {
+        const caller = designation();
+        registry.failures.create = [failure()];
+        await sync.list(caller, subject(), ids.admin);
+        expect(await listingOf()).toMatchObject({ action: 'CREATE', entryId: null, createUnansweredAt: null });
+        // NDI core then puts the DID on another organisation's entry, before the retry.
+        const theirs = registry.add('Other Registry', did, 'CURRENT');
+
+        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+        expect(await listingOf()).toMatchObject({ entryId: null, confirmedAt: expect.any(Date) });
+        registry.calls = [];
+
+        expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
+
+        expect(registry.writes()).toEqual([]);
+        expect(registry.entryFor(did)).toEqual(theirs);
+        expect(await listingOf()).toMatchObject({ entryId: null, heldAt: expect.any(Date), endedAt: null });
+        expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
+      }
+    );
+
     it('records, once, that a create went unanswered, and not a create the registry refused (docs #33)', async () => {
       const caller = designation();
       registry.failures.create = [unanswered(), unanswered()];

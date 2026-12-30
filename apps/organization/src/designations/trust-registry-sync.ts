@@ -294,10 +294,14 @@ export class TrustRegistrySync {
         if (null !== listing.entryId) {
           return { entryId: listing.entryId };
         }
-        // AC-22: after a create that timed out, the entry may still have been written. It is the one we created.
+        // AC-22: after a create that went unanswered, the entry may still have been written, so one found is ours. After
+        // a create that was refused or never sent, an entry found is someone else's: its id is not recorded, so an
+        // ending holds rather than terminating it (Dev's review of #217).
         const landed = await this.registry.findEntry(listing.publishingDid);
         const entry = landed ?? (await this.create(locked, subject));
-        await locked.setEntryId(entry.id);
+        if (!landed || listing.createUnansweredAt) {
+          await locked.setEntryId(entry.id);
+        }
         return { entryId: entry.id };
       }
       if (null === listing.entryId) {
