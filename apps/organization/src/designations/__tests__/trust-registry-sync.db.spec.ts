@@ -15,6 +15,7 @@ import { randomUUID } from 'crypto';
 import { FakeRegistry, unanswered, unreachable } from './fake-trust-registry';
 import { ListingCaller, TrustRegistryListings } from '../trust-registry-listings';
 import { CREATE_SETTLE_MS, ListingSubject, TRUST_REGISTRY_ALERTS, TrustRegistrySync } from '../trust-registry-sync';
+import { TrustRegistryRetryScheduler } from '../trust-registry-retry.scheduler';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -836,6 +837,41 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       expect(registry.calls).toEqual(['find']);
       expect(registry.entryFor(did)).toEqual(theirs);
       expect(await listingOf()).toMatchObject({ entryId, endedAt: expect.any(Date) });
+    });
+  });
+
+  describe('the retry job (EW-FLOW4-SD §7.3)', () => {
+    const job = (): TrustRegistryRetryScheduler =>
+      new TrustRegistryRetryScheduler({ addInterval: jest.fn(), deleteInterval: jest.fn() } as never, sync, {
+        log: jest.fn(),
+        error: jest.fn()
+      } as never);
+
+    it('finishes an ending the registry could not be reached for, and leaves a held one for an NDI Platform Admin', async () => {
+      const unreached = designation();
+      await sync.list(unreached, subject(), ids.admin);
+      registry.failures.update = [unreachable()];
+      expect(await sync.release(unreached, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+      const unreachedListing = await listingOf();
+
+      const otherDid = `did:ethr:sepolia:0x${randomUUID().replace(/-/g, '')}`;
+      const refused = designation();
+      await sync.list(
+        refused,
+        subject({ orgId: ids.other, orgName: 'Other Registry', publishingDid: otherDid }),
+        ids.admin
+      );
+      registry.failures.update = [new TrustRegistryRefusedError(403, 'organization refused the service token')];
+      expect(await sync.release(refused, ids.admin)).toMatchObject({ outcome: 'HELD' });
+      registry.calls = [];
+
+      await job().tick();
+
+      expect(registry.entryFor(did)?.status).toBe('TERMINATED');
+      expect(await listingOf()).toMatchObject({ id: unreachedListing.id, endedAt: expect.any(Date) });
+      expect(registry.entryFor(otherDid)?.status).toBe('CURRENT');
+      expect(await listingOf(otherDid)).toMatchObject({ heldAt: expect.any(Date), endedAt: null });
+      expect(await sync.outstandingEndings()).toEqual([]);
     });
   });
 

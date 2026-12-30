@@ -83,6 +83,7 @@ import { TRUST_REGISTRY_CLIENT, TrustRegistryClient, createTrustRegistryClient }
 import { TrustRegistryDesignationListing } from './designations/trust-registry-designation-listing';
 import { TrustRegistryListings } from './designations/trust-registry-listings';
 import { TrustRegistrySync } from './designations/trust-registry-sync';
+import { TrustRegistryRetryScheduler } from './designations/trust-registry-retry.scheduler';
 import { PRINCIPAL_GRANTS, PrincipalAcceptance, PrismaPrincipalGrants } from './designations/principal-acceptance';
 import {
   HttpPrincipalGateway,
@@ -183,6 +184,7 @@ import {
     },
     TrustRegistryListings,
     TrustRegistrySync,
+    TrustRegistryRetryScheduler,
     { provide: TRUST_REGISTRY_LISTING, useClass: TrustRegistryDesignationListing },
     {
       provide: DESIGNATION_STORE,
