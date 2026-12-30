@@ -1,5 +1,5 @@
 import { AGENT_WEBHOOK_KEY_HEADER, AgentWebhookGuard } from './agent-webhook.guard';
-import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, Logger, UnauthorizedException } from '@nestjs/common';
 import { readFileSync, readdirSync } from 'fs';
 
 import { deriveAgentWebhookKey } from './agent-webhook-key';
@@ -24,6 +24,8 @@ describe('AgentWebhookGuard', () => {
   afterEach(() => {
     delete process.env.AGENT_WEBHOOK_MASTER_KEY;
     delete process.env.AGENT_WEBHOOK_MIN_VERSIONS;
+    delete process.env.AGENT_WEBHOOK_LOG_ONLY;
+    jest.restoreAllMocks();
   });
 
   it.each([undefined, '', '  '])('is optional: master key %p', (key) => {
@@ -72,6 +74,29 @@ describe('AgentWebhookGuard', () => {
     expect(send(deriveAgentWebhookKey(MASTER, OTHER_ORG, 'org', 1), 'default', { orgId: OTHER_ORG })).toBe(true);
   });
 
+  it.each([
+    ['a missing key', undefined, 'default', 'key is missing'],
+    ['a wrong key', 'org.1.wrong', 'default', 'key is not valid'],
+    ['a tenant event', deriveAgentWebhookKey(MASTER, ORG, 'org'), 'a-tenant', 'org key does not cover tenant wallets']
+  ])('logs the organization for %s, and lets the event through only in log-only mode', (_, key, tenant, reason) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const message = `Agent webhook ${reason}, organization ${ORG}`;
+
+    expect(() => send(key, tenant)).toThrow();
+    expect(warn).toHaveBeenLastCalledWith(message);
+
+    warn.mockClear();
+    process.env.AGENT_WEBHOOK_LOG_ONLY = 'true';
+    expect(send(key, tenant)).toBe(true);
+    expect(warn).toHaveBeenLastCalledWith(message);
+  });
+
+  it('does not log the key or an organization id that is not a UUID', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    expect(() => send('org.1.secret', 'default', { orgId: 'x\nforged line' })).toThrow(UnauthorizedException);
+    expect(warn.mock.calls.flat()).toEqual(['Agent webhook key is not valid, organization unknown']);
+  });
+
   it('does not start with unreadable minimum versions', () => {
     process.env.AGENT_WEBHOOK_MIN_VERSIONS = `${ORG}:2`;
     expect(() => new AgentWebhookGuard()).toThrow('AGENT_WEBHOOK_MIN_VERSIONS');
@@ -87,8 +112,7 @@ describe('AgentWebhookGuard', () => {
       ])
       .map(([, path, nextDecorator]) => ({ path, isGuarded: '@UseGuards(AgentWebhookGuard)' === nextDecorator }));
 
-    expect(routes.filter(({ isGuarded }) => isGuarded)).toHaveLength(6);
-    // The probe checks its own one-time id.
-    expect(routes.filter(({ isGuarded }) => !isGuarded).map(({ path }) => path)).toEqual(['/wh/:orgId/probe']);
+    expect(routes.filter(({ isGuarded }) => isGuarded)).toHaveLength(7);
+    expect(routes.filter(({ isGuarded }) => !isGuarded)).toEqual([]);
   });
 });
