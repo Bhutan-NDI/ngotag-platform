@@ -402,7 +402,12 @@ describe('Trust Registry client', () => {
           ['429', { status: 429, data: { statusCode: 429, message: 'Too Many Requests' } }, false],
           ['route 404', { status: 404, data: { statusCode: 404, message: 'Cannot POST /organization' } }, false],
           ['refused connection', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), false],
-          ['unknown host', Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }), false]
+          ['unknown host', Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }), false],
+          ['failed DNS lookup', Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }), false],
+          ['connect timeout', Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), true],
+          ['unreachable host', Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }), true],
+          ['unreachable network', Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' }), true],
+          ['error without a code', new Error('something else'), true]
         ];
         for (const [name, reply, landed] of cases) {
           http.writes.push(reply);

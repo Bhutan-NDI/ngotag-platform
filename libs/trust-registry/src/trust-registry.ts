@@ -72,15 +72,11 @@ function errorName(error: unknown): string {
   return String(e?.code ?? e?.name ?? 'unknown error');
 }
 
-/** Failures before a connection is open: a request that meets one was never sent. */
-const NEVER_SENT = new Set([
-  'ECONNREFUSED',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ERR_INVALID_URL'
-]);
+/**
+ * A refused connection or a failed DNS lookup: a request that meets one was never sent. Every other network error may
+ * have come after the request went out, so it counts as sent (Dev, docs #33).
+ */
+const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
 
 const wasSent = (error: unknown): boolean => !NEVER_SENT.has(String((error as { code?: unknown })?.code));
 
@@ -93,8 +89,9 @@ export class TrustRegistryUnavailableError extends TrustRegistryError {
     reason: string,
     /**
      * Set only by a write that went out and may have been applied, though no readable answer said so: a timeout or a
-     * dropped connection once it was sent, a 408 or 5xx, or a 2xx that isn't the entry. A failed login, a connection
-     * that never opened, a 429, a 404 for the route itself and every read leave it false: nothing was written.
+     * dropped connection once it was sent, a 408 or 5xx, or a 2xx that isn't the entry. A failed login, a refused
+     * connection or failed DNS lookup, a 429, a 404 for the route itself and every read leave it false: nothing was
+     * written.
      */
     readonly writeMayHaveLanded = false
   ) {
