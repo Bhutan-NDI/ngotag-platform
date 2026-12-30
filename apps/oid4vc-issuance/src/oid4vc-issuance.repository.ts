@@ -5,7 +5,7 @@ import { IssuerMetadata, IssuerUpdation, OrgAgent } from '../interfaces/oid4vc-i
 import { Prisma, credential_templates, oidc_issuer, org_agents } from '@prisma/client';
 import { x5cKeyType, x5cRecordStatus } from '@credebl/enum/enum';
 
-import { PrismaService } from '@credebl/prisma-service';
+import { PrismaService, upsertOwned } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { X509CertificateRecord } from '@credebl/common/interfaces/x509.interface';
 
@@ -79,29 +79,32 @@ export class Oid4vcIssuanceRepository {
         issuerId
       } = payload;
 
-      const credentialDetails = await this.prisma.oid4vc_credentials.upsert({
-        where: {
-          issuanceSessionId
-        },
-        update: {
-          lastChangedBy: orgId,
-          state,
-          credentialConfigurationIds: credentialOfferPayload.credential_configuration_ids ?? [],
-          ...(issuedCredentials !== undefined ? { issuedCredentials } : {})
-        },
-        create: {
-          lastChangedBy: orgId,
-          createdBy: orgId,
-          state,
-          orgId,
-          credentialOfferId,
-          contextCorrelationId,
-          issuanceSessionId,
-          publicIssuerId: issuerId,
-          credentialConfigurationIds: credentialOfferPayload.credential_configuration_ids ?? [],
-          ...(issuedCredentials !== undefined ? { issuedCredentials } : {})
-        }
-      });
+      const credentialDetails = await upsertOwned(orgId, () =>
+        this.prisma.oid4vc_credentials.upsert({
+          where: {
+            issuanceSessionId,
+            orgId
+          },
+          update: {
+            lastChangedBy: orgId,
+            state,
+            credentialConfigurationIds: credentialOfferPayload.credential_configuration_ids ?? [],
+            ...(issuedCredentials !== undefined ? { issuedCredentials } : {})
+          },
+          create: {
+            lastChangedBy: orgId,
+            createdBy: orgId,
+            state,
+            orgId,
+            credentialOfferId,
+            contextCorrelationId,
+            issuanceSessionId,
+            publicIssuerId: issuerId,
+            credentialConfigurationIds: credentialOfferPayload.credential_configuration_ids ?? [],
+            ...(issuedCredentials !== undefined ? { issuedCredentials } : {})
+          }
+        })
+      );
 
       return credentialDetails;
     } catch (error) {

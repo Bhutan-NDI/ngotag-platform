@@ -496,7 +496,9 @@ export class VerificationService {
   async webhookProofPresentation(proofPresentationPayload: IProofPresentation): Promise<presentations> {
     try {
       const proofPresentation = await this.verificationRepository.storeProofPresentation(proofPresentationPayload);
-      await this.updateResponseCodeSession(proofPresentationPayload);
+      if (proofPresentation) {
+        await this.updateResponseCodeSession(proofPresentationPayload);
+      }
       return proofPresentation;
     } catch (error) {
       this.logger.error(`[webhookProofPresentation] - error in webhook proof presentation : ${JSON.stringify(error)}`);
