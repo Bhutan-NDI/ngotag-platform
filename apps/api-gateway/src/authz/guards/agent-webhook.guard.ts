@@ -2,6 +2,7 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   UnauthorizedException
@@ -9,6 +10,7 @@ import {
 import { verifyAgentWebhookKey } from './agent-webhook-key';
 
 export const AGENT_WEBHOOK_KEY_HEADER = 'x-agent-webhook-key';
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const parseMinVersions = (value = ''): Map<string, number> =>
   new Map(
@@ -29,13 +31,15 @@ const parseMinVersions = (value = ''): Map<string, number> =>
 @Injectable()
 export class AgentWebhookGuard implements CanActivate {
   private static hasWarned = false;
+  private readonly logger = new Logger('AgentWebhookGuard');
   private readonly masterKey = process.env.AGENT_WEBHOOK_MASTER_KEY?.trim();
+  private readonly isLogOnly = 'true' === process.env.AGENT_WEBHOOK_LOG_ONLY?.trim();
   private readonly minVersions = parseMinVersions(process.env.AGENT_WEBHOOK_MIN_VERSIONS);
 
   constructor() {
-    if (!this.masterKey && !AgentWebhookGuard.hasWarned) {
+    if ((!this.masterKey || this.isLogOnly) && !AgentWebhookGuard.hasWarned) {
       AgentWebhookGuard.hasWarned = true;
-      new Logger('AgentWebhookGuard').warn('AGENT_WEBHOOK_MASTER_KEY is not set');
+      this.logger.warn(this.masterKey ? 'AGENT_WEBHOOK_LOG_ONLY is on' : 'AGENT_WEBHOOK_MASTER_KEY is not set');
     }
   }
 
@@ -46,18 +50,22 @@ export class AgentWebhookGuard implements CanActivate {
 
     const { headers, params, body } = context.switchToHttp().getRequest();
     const orgId = params.orgId ?? params.id;
-    const scope = verifyAgentWebhookKey(
-      this.masterKey,
-      orgId,
-      headers[AGENT_WEBHOOK_KEY_HEADER],
-      this.minVersions.get(orgId)
-    );
+    const key = headers[AGENT_WEBHOOK_KEY_HEADER];
+    const scope = verifyAgentWebhookKey(this.masterKey, orgId, key, this.minVersions.get(orgId));
     if (!scope) {
-      throw new UnauthorizedException();
+      return this.refuse(orgId, key ? 'key is not valid' : 'key is missing', new UnauthorizedException());
     }
     if ('org' === scope && 'default' !== body?.contextCorrelationId) {
-      throw new ForbiddenException();
+      return this.refuse(orgId, 'org key does not cover tenant wallets', new ForbiddenException());
     }
     return true;
+  }
+
+  private refuse(orgId: string, reason: string, error: HttpException): boolean {
+    this.logger.warn(`Agent webhook ${reason}, organization ${UUID.test(orgId) ? orgId : 'unknown'}`);
+    if (this.isLogOnly) {
+      return true;
+    }
+    throw error;
   }
 }
