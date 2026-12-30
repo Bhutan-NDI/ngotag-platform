@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { OrgRoles } from 'libs/org-roles/enums';
-import { ENTITLEMENT_READER, EntitlementReader } from './activation-checks';
+import { ENTITLEMENT_READER, EntitlementReader, marketplaceEnabled } from './activation-checks';
 import {
   ADOPTION_READINGS,
   AdoptedProofRequest,
@@ -39,25 +39,6 @@ export type IssuerLookup =
   /** `E1`: the entity type is not supported. */
   | { supported: false; entityType: string; unmet: UnmetCondition[] };
 
-/**
- * C2: the adopted issuance artefact for the entity type. ADR-003 (docs PR 35) replaces the W3C schema of EW-FLOW5-SD
- * §4.2 with an SD-JWT credential template, whose table is not built yet (ngotag-platform #212 leaves `adopted_schemas`
- * out), so nothing can be adopted yet.
- */
-export interface AdoptedCredentialArtefacts {
-  isAdopted(designationId: string, entityType: string): Promise<boolean>;
-}
-
-export const ADOPTED_CREDENTIAL_ARTEFACTS = 'ADOPTED_CREDENTIAL_ARTEFACTS';
-
-/** Until the adopted credential template exists: nothing is adopted, so no entity type is supported. */
-@Injectable()
-export class NoAdoptedCredentialArtefacts implements AdoptedCredentialArtefacts {
-  async isAdopted(): Promise<boolean> {
-    return false;
-  }
-}
-
 /** A condition could not be read (FLOW-ORG-01 P6): the person is told to come back later, and nothing changes. */
 export class IssuerLookupUnavailableError extends Error {
   constructor(reason: string) {
@@ -79,7 +60,6 @@ export class FoundationalIssuerLookup {
 
   constructor(
     @Inject(ADOPTION_READINGS) private readonly readings: AdoptionReadings,
-    @Inject(ADOPTED_CREDENTIAL_ARTEFACTS) private readonly artefacts: AdoptedCredentialArtefacts,
     @Inject(ENTITLEMENT_READER) private readonly entitlements: EntitlementReader,
     @Inject(NDI_SERVICE_PRINCIPAL) private readonly principal: NdiServicePrincipal
   ) {}
@@ -94,14 +74,15 @@ export class FoundationalIssuerLookup {
     if (!issuer) {
       return this.notSupported(type, [unmet('C1', 'No ACTIVE designation covers the entity type.')]);
     }
-    const [adopted, proofRequest, authorisation, verification] = await Promise.all([
-      this.artefacts.isAdopted(issuer.designationId, type),
+    const [template, proofRequest, authorisation, verification] = await Promise.all([
+      this.readings.activeCredentialTemplate(issuer.designationId, type),
       this.readings.activeProofRequest(issuer.designationId, type),
       this.readings.activeAuthorisation(issuer.designationId, type),
       this.verificationEntitled(issuer.orgId)
     ]);
     const failed: UnmetCondition[] = [];
-    if (!adopted) {
+    if (!template) {
+      // C2, as ADR-003 reshapes EW-FLOW5-SD §4.2: an ACTIVE adopted SD-JWT credential template, not a W3C schema.
       failed.push(unmet('C2', 'No credential template is adopted for the entity type.'));
     }
     if (!proofRequest) {
@@ -157,6 +138,9 @@ export class FoundationalIssuerLookup {
 
   /** C5. A readiness condition, never a security control (EW-FLOW5-SD §2.1); unreadable is P6, not "unsupported". */
   private async verificationEntitled(orgId: string): Promise<boolean> {
+    if (!marketplaceEnabled()) {
+      return true;
+    }
     try {
       return true === (await this.entitlements.features(orgId)).verification;
     } catch (error) {

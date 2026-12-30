@@ -404,6 +404,8 @@ model trust_registry_listings {
   priorStatus         String?
   /// When validate confirmed the listing. Set once.
   confirmedAt         DateTime? @db.Timestamptz(6)
+  /// CREATE only: when a create first went unanswered, so it may have landed. Set once.
+  createUnansweredAt  DateTime? @db.Timestamptz(6)
   /// Failures of the current write or of the ending, and the registry's last answer.
   attempts            Int       @default(0)
   lastError           String?

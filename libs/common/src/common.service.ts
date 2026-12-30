@@ -13,6 +13,7 @@ import { IFormattedResponse, IOptionalParams } from './interfaces/interface';
 import { CommonConstants } from './common.constant';
 import { HttpService } from '@nestjs/axios';
 import { ResponseMessages } from './response-messages';
+import { decryptJsonString } from './credential-decryption';
 import { RpcException } from '@nestjs/microservices';
 
 dotenv.config();
@@ -149,6 +150,12 @@ export class CommonService {
   }
   // To decrypt password
   decryptPassword(encryptedPassword) {
+    const decrypted = decryptJsonString(encryptedPassword);
+    if (decrypted !== undefined) {
+      return decrypted;
+    }
+
+    // Clients that encrypt a password themselves may send a JSON value that is not a string
     try {
       const password = CryptoJS.AES.decrypt(encryptedPassword, process.env.CRYPTO_PRIVATE_KEY);
 

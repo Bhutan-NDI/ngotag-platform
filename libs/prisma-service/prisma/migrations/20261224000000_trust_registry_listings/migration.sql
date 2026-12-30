@@ -22,6 +22,7 @@ CREATE TABLE "trust_registry_listings" (
     "priorName" TEXT,
     "priorStatus" TEXT,
     "confirmedAt" TIMESTAMPTZ(6),
+    "createUnansweredAt" TIMESTAMPTZ(6),
     "attempts" INTEGER NOT NULL DEFAULT 0,
     "lastError" TEXT,
     "endAction" TEXT,
@@ -71,7 +72,7 @@ ALTER TABLE "trust_registry_listing_claims" ADD CONSTRAINT "trust_registry_listi
 ALTER TABLE "trust_registry_listing_claims" ADD CONSTRAINT "trust_registry_listing_claims_createdBy_fkey" FOREIGN KEY ("createdBy") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 
--- The rules below are EW-FLOW4-SD §7.3's, as written there (docs PR #33 at 57975b9). The service checks each first,
+-- The rules below are EW-FLOW4-SD §7.3's, as written there (docs PR #33 at 57975b9; `createUnansweredAt` as at 928c348). The service checks each first,
 -- to answer with the right error path.
 -- One open listing per DID, and one open claim per caller
 CREATE UNIQUE INDEX "trust_registry_listings_one_open_per_did"
@@ -84,7 +85,7 @@ ALTER TABLE "trust_registry_listings"
   ADD CONSTRAINT "trust_registry_listings_action_check"
     CHECK (CASE "action"
              WHEN 'CREATE' THEN "priorName" IS NULL AND "priorStatus" IS NULL
-             WHEN 'UPDATE' THEN "priorStatus" IS NOT NULL
+             WHEN 'UPDATE' THEN "priorStatus" IS NOT NULL AND "createUnansweredAt" IS NULL
              ELSE false
            END),
   ADD CONSTRAINT "trust_registry_listings_attempts_check" CHECK ("attempts" >= 0),
@@ -117,7 +118,8 @@ BEGIN
   END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW."confirmedAt" IS NOT NULL OR NEW."endAction" IS NOT NULL OR NEW."endedAt" IS NOT NULL
-       OR NEW."heldAt" IS NOT NULL OR NEW."endClosedBy" IS NOT NULL THEN
+       OR NEW."heldAt" IS NOT NULL OR NEW."endClosedBy" IS NOT NULL
+       OR NEW."createUnansweredAt" IS NOT NULL THEN
       RAISE EXCEPTION 'a listing is created unconfirmed and open';
     END IF;
     RETURN NEW;
@@ -133,8 +135,10 @@ BEGIN
   END IF;
   IF (OLD."entryId" IS NOT NULL AND NEW."entryId" IS DISTINCT FROM OLD."entryId")
      OR (OLD."confirmedAt" IS NOT NULL AND NEW."confirmedAt" IS DISTINCT FROM OLD."confirmedAt")
-     OR (OLD."endAction" IS NOT NULL AND NEW."endAction" IS DISTINCT FROM OLD."endAction") THEN
-    RAISE EXCEPTION 'the entry id, the confirmation and the end action are set once';
+     OR (OLD."endAction" IS NOT NULL AND NEW."endAction" IS DISTINCT FROM OLD."endAction")
+     OR (OLD."createUnansweredAt" IS NOT NULL
+         AND NEW."createUnansweredAt" IS DISTINCT FROM OLD."createUnansweredAt") THEN
+    RAISE EXCEPTION 'the entry id, confirmation, unanswered create and end action are set once';
   END IF;
   IF OLD."endAction" IS NULL AND NEW."endAction" IS NOT NULL
      AND EXISTS (SELECT 1 FROM "trust_registry_listing_claims" c

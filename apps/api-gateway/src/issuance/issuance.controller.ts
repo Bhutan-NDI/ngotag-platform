@@ -63,6 +63,7 @@ import { ResponseMessages } from '@credebl/common/response-messages';
 import { Roles } from '../authz/decorators/roles.decorator';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { AgentWebhookGuard } from '../authz/guards/agent-webhook.guard';
 import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler';
 import {
   FileExportResponse,
@@ -952,6 +953,7 @@ export class IssuanceController {
    * @returns The details of the issued credential
    */
   @Post('wh/:id/credentials')
+  @UseGuards(AgentWebhookGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({
     summary: 'Catch issue credential webhook responses',

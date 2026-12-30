@@ -33,6 +33,8 @@ export class UtilitiesController {
    * @returns The created shortening URL details
    */
   @Post('/')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard('jwt'))
   @ApiOperation({ summary: 'Create Shortening URL', description: 'Create a shortening URL for the provided details.' })
   @ApiResponse({ status: HttpStatus.CREATED, description: 'Shortening URL created successfully', type: ApiResponseDto })
   async createShorteningUrl(@Body() shorteningUrlDto: UtilitiesDto, @Res() res: Response): Promise<Response> {

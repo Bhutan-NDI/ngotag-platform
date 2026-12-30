@@ -22,6 +22,7 @@ import {
 import { ISchemaFields } from './interfaces/schema.interface';
 import { ResponseMessages } from './response-messages';
 import { jsonLdProofTypeForDid } from './common.utils';
+import { decryptJsonString, isCiphertext } from './credential-decryption';
 import { plainToClass } from 'class-transformer';
 
 const logger = new Logger();
@@ -474,18 +475,20 @@ export const decryptClientCredential = async (encryptedClientCredential: string)
       throw new Error('CRYPTO_PRIVATE_KEY environment variable is not set');
     }
 
-    const bytes = CryptoJS.AES.decrypt(encryptedClientCredential, process.env.CRYPTO_PRIVATE_KEY);
-    const decryptedDataString = bytes.toString(CryptoJS.enc.Utf8);
+    if (!encryptedClientCredential) {
+      throw new Error('There is no value to decrypt');
+    }
 
-    if (!decryptedDataString) {
+    // Older rows can hold plain text, which is returned as it is
+    if (!isCiphertext(encryptedClientCredential)) {
       return encryptedClientCredential;
     }
 
-    try {
-      return JSON.parse(decryptedDataString);
-    } catch (error) {
-      return decryptedDataString;
+    const decrypted = decryptJsonString(encryptedClientCredential);
+    if (decrypted === undefined) {
+      throw new Error('The value cannot be decrypted with the configured keys');
     }
+    return decrypted;
   } catch (error) {
     logger.error('An error occurred during decryptClientCredential:', error);
     throw error;

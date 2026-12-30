@@ -8,10 +8,11 @@ import { PrismaService } from '@credebl/prisma-service';
 import {
   TrustRegistryDidOfAnotherOrganisationError,
   TrustRegistryEntry,
-  TrustRegistryRefusedError
+  TrustRegistryRefusedError,
+  TrustRegistryUnavailableError
 } from '@credebl/trust-registry';
 import { randomUUID } from 'crypto';
-import { FakeRegistry, unreachable } from './fake-trust-registry';
+import { FakeRegistry, unanswered, unreachable } from './fake-trust-registry';
 import { ListingCaller, TrustRegistryListings } from '../trust-registry-listings';
 import { CREATE_SETTLE_MS, ListingSubject, TRUST_REGISTRY_ALERTS, TrustRegistrySync } from '../trust-registry-sync';
 
@@ -150,9 +151,66 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       expect(await listingOf()).toMatchObject({ action: 'CREATE', entryId: registry.entryFor(did)?.id });
     });
 
+    it.each([
+      ['refused', (): Error => new TrustRegistryRefusedError(400, 'orgName must be a string')],
+      ['never sent', unreachable]
+    ])(
+      'does not take as ours an entry a retry finds after a create that was %s, and holds its ending (Dev, #217)',
+      async (_, failure) => {
+        const caller = designation();
+        registry.failures.create = [failure()];
+        await sync.list(caller, subject(), ids.admin);
+        expect(await listingOf()).toMatchObject({ action: 'CREATE', entryId: null, createUnansweredAt: null });
+        // NDI core then puts the DID on another organisation's entry, before the retry.
+        const theirs = registry.add('Other Registry', did, 'CURRENT');
+
+        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+        expect(await listingOf()).toMatchObject({ entryId: null, confirmedAt: expect.any(Date) });
+        registry.calls = [];
+
+        expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
+
+        expect(registry.writes()).toEqual([]);
+        expect(registry.entryFor(did)).toEqual(theirs);
+        expect(await listingOf()).toMatchObject({ entryId: null, heldAt: expect.any(Date), endedAt: null });
+        expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
+      }
+    );
+
+    it('records, once, that a create went unanswered, and not a create the registry refused (docs #33)', async () => {
+      const caller = designation();
+      registry.failures.create = [unanswered(), unanswered()];
+      await sync.list(caller, subject(), ids.admin);
+      const { createUnansweredAt: first } = await listingOf();
+      expect(first).toEqual(expect.any(Date));
+
+      await sync.list(caller, subject(), ids.admin);
+      expect(await listingOf()).toMatchObject({ createUnansweredAt: first, attempts: 2 });
+
+      did = `${did}1`;
+      registry.failures.create = [new TrustRegistryDidOfAnotherOrganisationError(400)];
+      await sync.list(designation(), subject(), ids.admin);
+      expect(await listingOf()).toMatchObject({ createUnansweredAt: null, attempts: 1 });
+    });
+
+    it('records no unanswered create for one that cannot have landed, or for a failed lookup (Dev, docs #33)', async () => {
+      const caller = designation();
+      registry.failures.create = [
+        new TrustRegistryUnavailableError('organization answered 429'),
+        new TrustRegistryUnavailableError('login answered 503')
+      ];
+      await sync.list(caller, subject(), ids.admin);
+      await sync.list(caller, subject(), ids.admin);
+      registry.failures.find = [unreachable()];
+      await sync.list(caller, subject(), ids.admin);
+
+      expect(registry.calls).toEqual(['find', 'find', 'create', 'find', 'create', 'find']);
+      expect(await listingOf()).toMatchObject({ action: 'CREATE', createUnansweredAt: null, attempts: 3 });
+    });
+
     it('retries an unreachable registry, and alerts NDI on the third failure', async () => {
       const caller = designation();
-      registry.failures.create = [unreachable(), unreachable(), unreachable(), unreachable()];
+      registry.failures.create = [unanswered(), unanswered(), unanswered(), unanswered()];
 
       // NDI hears of it on the third failure, and once.
       for (const [attempt, alerts] of [
@@ -172,7 +230,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
     });
 
     it('counts a new run of failures from nought after a confirmation, so NDI hears of it again', async () => {
-      registry.failures.create = [unreachable(), unreachable(), unreachable()];
+      registry.failures.create = [unanswered(), unanswered(), unanswered()];
       for (let attempt = 0; 4 > attempt; attempt++) {
         await sync.list(designation(), subject(), ids.admin);
       }
@@ -279,7 +337,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
     });
 
     it('a listing claimed but not written yet is written by whichever caller comes next, once', async () => {
-      registry.failures.create = [unreachable()];
+      registry.failures.create = [unanswered()];
       expect(await sync.list(designation(), subject(), ids.admin)).toMatchObject({ outcome: 'RETRY' });
 
       expect(await sync.list(accreditation(), subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
@@ -304,7 +362,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
     it('tells a caller to try again, rather than waiting, while another call is writing the listing', async () => {
       const caller = designation();
-      registry.failures.create = [unreachable()];
+      registry.failures.create = [unanswered()];
       await sync.list(caller, subject(), ids.admin);
       const { id } = await listingOf();
       registry.calls = [];
@@ -335,7 +393,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
     it('does not write a listing a delist has started to end, and says so rather than failing', async () => {
       const caller = designation();
-      registry.failures.create = [unreachable()];
+      registry.failures.create = [unanswered()];
       await sync.list(caller, subject(), ids.admin);
       const { id } = await listingOf();
       afterCreatesSettle();
@@ -423,7 +481,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
     it('ends without writing when the create never landed, once a create that timed out would have landed', async () => {
       const caller = designation();
-      registry.failures.create = [unreachable()];
+      registry.failures.create = [unanswered()];
       await sync.list(caller, subject(), ids.admin);
       registry.calls = [];
 
@@ -434,13 +492,18 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
       expect(await sync.end(id)).toEqual({ outcome: 'ENDED' });
 
-      expect(registry.calls).toEqual(['find', 'find']);
-      expect(await listingOf()).toMatchObject({ entryId: null, endedAt: expect.any(Date) });
+      // The create went unanswered, so the DID is checked before the listing counts as ended (Dev, docs #33).
+      expect(registry.calls).toEqual(['find', 'find', 'validate']);
+      expect(await listingOf()).toMatchObject({
+        entryId: null,
+        createUnansweredAt: expect.any(Date),
+        endedAt: expect.any(Date)
+      });
     });
 
     it('ends a create that lands after the caller let go (E20), rather than closing the listing too soon', async () => {
       const caller = designation();
-      registry.failures.create = [unreachable()];
+      registry.failures.create = [unanswered()];
       await sync.list(caller, subject(), ids.admin);
       expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
       const landed = registry.add('Royal Registry', did, 'CURRENT');
@@ -450,6 +513,74 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
       expect(registry.entryFor(did)?.status).toBe('TERMINATED');
       expect(await listingOf()).toMatchObject({ entryId: landed.id, endedAt: expect.any(Date) });
+    });
+
+    it('holds, rather than terminating, an entry found for a DID whose create was refused (Dev, docs #33)', async () => {
+      const caller = designation();
+      registry.failures.create = [new TrustRegistryDidOfAnotherOrganisationError(400)];
+      await sync.list(caller, subject(), ids.admin);
+      // NDI core then puts the DID on another organisation's entry.
+      const theirs = registry.add('Other Registry', did, 'CURRENT');
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
+
+      expect(registry.calls).toEqual(['find']);
+      expect(registry.entryFor(did)).toEqual(theirs);
+      expect(await listingOf()).toMatchObject({ entryId: null, heldAt: expect.any(Date), endedAt: null });
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
+    });
+
+    it('holds a create that landed when the database lost the record of it (Dev, docs #33)', async () => {
+      const caller = designation();
+      const withLock = listings.withLock.bind(listings);
+      // The create lands and is recorded, then the connection drops before the commit, so nothing is kept.
+      jest.spyOn(listings, 'withLock').mockImplementationOnce(async (id, actorId, work) =>
+        withLock(id, actorId, async (locked) => {
+          await work(locked);
+          throw new Error('Connection terminated unexpectedly');
+        })
+      );
+      await expect(sync.list(caller, subject(), ids.admin)).rejects.toThrow('Connection terminated unexpectedly');
+      expect(await listingOf()).toMatchObject({ entryId: null, createUnansweredAt: null, attempts: 0 });
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
+
+      expect(registry.writes()).toEqual([]);
+      expect(registry.entryFor(did)?.status).toBe('CURRENT');
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
+    });
+
+    it('ends a listing whose create was refused once nothing is found, while the DID validates through another entry', async () => {
+      const caller = designation();
+      registry.failures.create = [new TrustRegistryDidOfAnotherOrganisationError(400)];
+      await sync.list(caller, subject(), ids.admin);
+      registry.validateAnswer = true;
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'RETRY' });
+      afterCreatesSettle();
+      const { id } = await listingOf();
+      expect(await sync.end(id)).toEqual({ outcome: 'ENDED' });
+
+      expect(registry.calls).toEqual(['find', 'find']);
+      expect(await listingOf()).toMatchObject({ heldAt: null, endedAt: expect.any(Date) });
+    });
+
+    it('holds a listing whose create went unanswered when nothing is found but the DID still validates', async () => {
+      const caller = designation();
+      registry.failures.create = [unanswered()];
+      await sync.list(caller, subject(), ids.admin);
+      registry.validateAnswer = true;
+      afterCreatesSettle();
+      registry.calls = [];
+
+      expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
+
+      expect(registry.calls).toEqual(['find', 'validate']);
+      expect(await listingOf()).toMatchObject({ heldAt: expect.any(Date), endedAt: null });
+      expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
     });
 
     it('a release waits out a registry write longer than 5 s, then ends the entry', async () => {
@@ -755,6 +886,40 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       await expect(prisma.trust_registry_listings.update({ where: { id }, data: { attempts: 1 } })).rejects.toThrow(
         /an ended listing does not change/
       );
+    });
+
+    it('records an unanswered create only after the listing is recorded, only under CREATE, and only once', async () => {
+      await expect(
+        prisma.trust_registry_listings.create({
+          data: {
+            orgId: ids.authority,
+            publishingDid: did,
+            action: 'CREATE',
+            createdBy: ids.admin,
+            lastChangedBy: ids.admin,
+            createUnansweredAt: new Date()
+          }
+        })
+      ).rejects.toThrow(/a listing is created unconfirmed and open/);
+      const { id } = await newListing();
+      await prisma.trust_registry_listings.update({ where: { id }, data: { createUnansweredAt: new Date() } });
+      await expect(
+        prisma.trust_registry_listings.update({ where: { id }, data: { createUnansweredAt: null } })
+      ).rejects.toThrow(/unanswered create and end action are set once/);
+      const adopted = await prisma.trust_registry_listings.create({
+        data: {
+          orgId: ids.authority,
+          publishingDid: `${did}2`,
+          action: 'UPDATE',
+          entryId: 7,
+          priorStatus: 'CURRENT',
+          createdBy: ids.admin,
+          lastChangedBy: ids.admin
+        }
+      });
+      await expect(
+        prisma.trust_registry_listings.update({ where: { id: adopted.id }, data: { createUnansweredAt: new Date() } })
+      ).rejects.toThrow(/trust_registry_listings_action_check/);
     });
 
     it('releases a claim only with a reason, and only once', async () => {
