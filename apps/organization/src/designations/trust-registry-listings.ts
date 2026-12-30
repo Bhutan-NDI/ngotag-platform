@@ -28,6 +28,8 @@ export interface Listing {
   priorName: string | null;
   priorStatus: string | null;
   confirmedAt: Date | null;
+  /** When a create first went unanswered, so it may have landed. Null if every create was refused or none was sent. */
+  createUnansweredAt: Date | null;
   attempts: number;
   lastError: string | null;
   endAction: ListingEndAction | null;
@@ -96,6 +98,7 @@ const LISTING_SELECT = {
   priorName: true,
   priorStatus: true,
   confirmedAt: true,
+  createUnansweredAt: true,
   attempts: true,
   lastError: true,
   endAction: true,
@@ -130,6 +133,8 @@ export interface LockedListing {
   /** Confirms the listing, if it is not yet, and resets its attempts and last error. */
   confirmed(): Promise<void>;
   recordFailure(error: string): Promise<number>;
+  /** Records, once, that a create went unanswered. */
+  createUnanswered(): Promise<void>;
   /** When the ending started: the last release of a claim on the listing, which starts it in the same transaction. */
   endingStartedAt(): Promise<Date | null>;
   markEnded(): Promise<void>;
@@ -386,6 +391,11 @@ export class TrustRegistryListings {
         await update({ ...(listing.confirmedAt ? {} : { confirmedAt: new Date() }), attempts: 0, lastError: null });
       },
       recordFailure: async (error) => (await update({ attempts: { increment: 1 }, lastError: cut(error) })).attempts,
+      createUnanswered: async (): Promise<void> => {
+        if (!listing.createUnansweredAt) {
+          await update({ createUnansweredAt: new Date() });
+        }
+      },
       endingStartedAt: async (): Promise<Date | null> =>
         (
           await tx.trust_registry_listing_claims.aggregate({

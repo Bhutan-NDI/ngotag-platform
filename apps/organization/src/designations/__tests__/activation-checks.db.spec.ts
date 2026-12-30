@@ -167,6 +167,7 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
   });
 
   beforeEach(async () => {
+    process.env.MARKETPLACE_ENABLED = 'true';
     features = ALL_FEATURES;
     signIn = {};
     jest.clearAllMocks();
@@ -180,6 +181,7 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
   });
 
   afterAll(async () => {
+    delete process.env.MARKETPLACE_ENABLED;
     await prisma?.$disconnect();
   });
 
@@ -483,7 +485,12 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
 
       const p8 = resultOf(await evaluate(id), 'P8');
 
-      expect(p8).toMatchObject({ status: 'FAILED', code: 'E16', observed: { keycloak: 'UNREADABLE' } });
+      expect(p8).toMatchObject({
+        status: 'FAILED',
+        code: 'E16',
+        observed: { keycloak: 'UNREADABLE' },
+        unreadable: true
+      });
       expect(p8?.message).not.toContain('is not the owner');
     });
   });

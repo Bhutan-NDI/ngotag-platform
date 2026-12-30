@@ -13,6 +13,16 @@ export interface IssuerDesignation {
   credentialTypes: string[];
 }
 
+/**
+ * EW-FLOW5-SD §4.2 as ADR-003 reshapes it: the ACTIVE adopted SD-JWT credential template. The row keeps its own copy of
+ * what was adopted (`templateDefinition`, `vct`), and the RESTRICT foreign key stops the template being deleted. Nothing
+ * yet stops the template itself being updated: ADR-003 rule 8's refusal is still to be built, and must be before an
+ * authority adopts one.
+ */
+export interface AdoptedCredentialTemplate {
+  id: string;
+}
+
 /** EW-FLOW5-SD §4.3: the ACTIVE adopted proof request, which nothing changes once written. */
 export interface AdoptedProofRequest {
   id: string;
@@ -33,6 +43,7 @@ export interface AdoptionAuthorisation {
 export interface AdoptionReadings {
   /** The ACTIVE designation of an organisation whose scope covers the entity type; at most one, by the table's rule. */
   activeDesignationFor(entityType: string): Promise<IssuerDesignation | null>;
+  activeCredentialTemplate(designationId: string, entityType: string): Promise<AdoptedCredentialTemplate | null>;
   activeProofRequest(designationId: string, entityType: string): Promise<AdoptedProofRequest | null>;
   activeAuthorisation(designationId: string, entityType: string): Promise<AdoptionAuthorisation | null>;
   /** The account's email, if it holds the role in the organisation. */
@@ -65,6 +76,13 @@ export class PrismaAdoptionReadings implements AdoptionReadings {
         .filter((scope) => scope.designation.id === designation.id)
         .map((scope) => scope.credentialType)
     };
+  }
+
+  activeCredentialTemplate(designationId: string, entityType: string): Promise<AdoptedCredentialTemplate | null> {
+    return this.prisma.adopted_credential_templates.findFirst({
+      where: { designationId, entityType, status: 'ACTIVE' },
+      select: { id: true }
+    });
   }
 
   activeProofRequest(designationId: string, entityType: string): Promise<AdoptedProofRequest | null> {

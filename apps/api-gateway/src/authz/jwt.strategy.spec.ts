@@ -13,6 +13,9 @@ import { CommonConstants } from '@credebl/common/common.constant';
 import { JwtStrategy } from './jwt.strategy';
 import { UserRole } from '@credebl/enum/enum';
 
+process.env.KEYCLOAK_DOMAIN = 'https://idp.example.com/';
+process.env.KEYCLOAK_REALM = 'platform';
+
 function makeStrategy(userRow: Record<string, unknown>): JwtStrategy {
   const usersService = { findUserinKeycloak: jest.fn(async () => userRow) };
   return new JwtStrategy(usersService as never, {} as never, {} as never);

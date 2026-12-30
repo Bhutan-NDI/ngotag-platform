@@ -21,6 +21,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse
 } from '@nestjs/swagger';
+import { AgentWebhookGuard } from '../authz/guards/agent-webhook.guard';
 import { AuthGuard } from '@nestjs/passport';
 import { Response } from 'express';
 import { user } from '@prisma/client';
@@ -283,10 +284,11 @@ export class OrgAgentMigrationController {
   }
 
   /**
-   * The dedicated agent's webhook test event. Open like the other webhook routes, so it answers only for the live
+   * The dedicated agent's webhook test event, with the same key as its real events. It answers only for the live
    * one-time probe of this organisation's unfinished move, and with nothing more for anything else.
    */
   @Post('/wh/:orgId/probe')
+  @UseGuards(AgentWebhookGuard)
   @ApiExcludeEndpoint()
   async confirmWebhookProbe(
     @Param('orgId', ...orgIdPipes) orgId: string,

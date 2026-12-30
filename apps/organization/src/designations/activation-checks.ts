@@ -20,6 +20,10 @@ export const ROLE_HOLDINGS = 'ROLE_HOLDINGS';
 
 const DID_METHOD = 'ethr';
 const REQUIRED_ENTITLEMENTS = ['schemaCreate', 'issuance', 'verification'];
+
+/** As MarketplaceEntitlementGuard reads it: entitlements apply only when MARKETPLACE_ENABLED is `true`. */
+export const marketplaceEnabled = (): boolean => 'true' === `${process.env.MARKETPLACE_ENABLED}`.toLowerCase();
+
 /** Q7, P8: what NDI's service principal may hold; every other account but the official holds MEMBER only. */
 const PRINCIPAL_MAY_HOLD: string[] = [OrgRoles.VERIFIER, OrgRoles.MEMBER];
 const ANYONE_MAY_HOLD: string[] = [OrgRoles.MEMBER];
@@ -78,6 +82,8 @@ export interface ActivationCheckResult {
   /** For NDI (FLOW-ORG-02 §6). */
   message: string;
   observed?: Record<string, unknown>;
+  /** Failed only because what it reads could not be read (P5's marketplace, when run; P8's Keycloak): transient. */
+  unreadable?: true;
 }
 
 /** What steps 4a and 5 need, as observed at step 3. Present only when the agent and DID checks passed. */
@@ -251,13 +257,19 @@ export class ActivationChecks {
     if (!orgId) {
       return notChecked('P5', 'No organisation is linked to this designation yet.');
     }
+    if (!marketplaceEnabled()) {
+      return passed('P5', 'No marketplace is run, so no entitlement is required.');
+    }
     let features: Record<string, boolean>;
     try {
       features = await this.entitlements.features(orgId);
     } catch {
-      return failed('P5', 'E4', `The marketplace entitlements of ${organisation} could not be read.`, {
+      return {
+        ...failed('P5', 'E4', `The marketplace entitlements of ${organisation} could not be read.`, {
+          unreadable: true
+        }),
         unreadable: true
-      });
+      };
     }
     const missing = REQUIRED_ENTITLEMENTS.filter((feature) => true !== features?.[feature]);
     return missing.length
@@ -286,12 +298,15 @@ export class ActivationChecks {
     try {
       keycloak = await this.roleHoldings.inIdentityProvider(orgId, officialId);
     } catch {
-      return failed(
-        'P8',
-        'E16',
-        `The roles in the sign-in client of ${organisation} could not be read, so it cannot be confirmed that only ${official} has more than member access.`,
-        { keycloak: 'UNREADABLE' }
-      );
+      return {
+        ...failed(
+          'P8',
+          'E16',
+          `The roles in the sign-in client of ${organisation} could not be read, so it cannot be confirmed that only ${official} has more than member access.`,
+          { keycloak: 'UNREADABLE' }
+        ),
+        unreadable: true
+      };
     }
 
     const officialOwns = (holders: RoleHolder[]): boolean =>

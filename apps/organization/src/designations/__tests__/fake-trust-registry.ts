@@ -52,7 +52,7 @@ export class FakeRegistry implements TrustRegistryClient {
       this.landsThenTimesOut = false;
       this.calls.push('create');
       this.add(entry.orgName, entry.publicDid, 'CURRENT');
-      throw new TrustRegistryUnavailableError('organization: ECONNABORTED');
+      throw new TrustRegistryUnavailableError('organization: ECONNABORTED', true);
     }
     this.record('create');
     return this.add(entry.orgName, entry.publicDid, 'CURRENT');
@@ -93,3 +93,5 @@ export class FakeRegistry implements TrustRegistryClient {
 }
 
 export const unreachable = (): Error => new TrustRegistryUnavailableError('organization answered 503');
+/** A create that went out and was answered 503: it may have landed. */
+export const unanswered = (): Error => new TrustRegistryUnavailableError('organization answered 503', true);

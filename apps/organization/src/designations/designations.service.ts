@@ -36,6 +36,7 @@ import {
   NdiServicePrincipal,
   ProposeDesignationInput,
   REASON_REQUIRED,
+  SubmittedVia,
   WITHDRAWN_BY_NO_ONE,
   WithdrawalInput
 } from './designations.types';
@@ -575,7 +576,8 @@ export class DesignationsService {
           scope: found.scope.map((item) => ({ ...item })),
           publishingDid: activation.publishingDid,
           didMethodAtActivation: activation.didMethodAtActivation,
-          checksPassed: activation.checksPassed ?? []
+          checksPassed: activation.checksPassed ?? [],
+          ...(activation.submittedVia ? { submittedVia: activation.submittedVia } : {})
         }
       });
       return this.reload(store, id);
@@ -662,14 +664,36 @@ export class DesignationsService {
     id: string,
     requestedBy: string,
     failed: ActivationFailure[],
+    submittedVia?: SubmittedVia,
     join: Joined = {}
   ): Promise<void> {
-    const detail = JSON.parse(JSON.stringify({ failed })) as AuditDetail;
+    const attempt = { failed, ...(submittedVia ? { submittedVia } : {}) };
+    await this.recordAttempt('DESIGNATION_ACTIVATION_REFUSED', id, requestedBy, attempt, join);
+  }
+
+  /** An activation attempt stopped by a transient failure (E17), for the audit chain: nothing else keeps it. */
+  async recordActivationRetry(
+    id: string,
+    requestedBy: string,
+    attempt: Record<string, unknown>,
+    join: Joined = {}
+  ): Promise<void> {
+    await this.recordAttempt('DESIGNATION_ACTIVATION_RETRY', id, requestedBy, attempt, join);
+  }
+
+  private async recordAttempt(
+    action: string,
+    id: string,
+    requestedBy: string,
+    attempt: Record<string, unknown>,
+    join: Joined
+  ): Promise<void> {
+    const detail = JSON.parse(JSON.stringify(attempt)) as AuditDetail;
     await this.run(join, (store) =>
       store.appendAudit({
         actorType: 'USER',
         actorId: requestedBy,
-        action: 'DESIGNATION_ACTIVATION_REFUSED',
+        action,
         subjectType: SUBJECT,
         subjectId: id,
         detail
