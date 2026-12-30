@@ -45,6 +45,7 @@ import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler
 import { OrgRoles } from 'libs/org-roles/enums';
 import { Roles } from '../authz/decorators/roles.decorator';
 import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { AgentWebhookGuard } from '../authz/guards/agent-webhook.guard';
 import { GetAllAgentConnectionsDto, GetAllConnectionsDto } from './dtos/get-all-connections.dto';
 import { ApiResponseDto } from '../dtos/apiResponse.dto';
 import { IConnectionSearchCriteria } from '../interfaces/IConnectionSearch.interface';
@@ -358,6 +359,7 @@ export class ConnectionController {
    * @returns Callback URL for connection and created connections details
    */
   @Post('wh/:orgId/connections/')
+  @UseGuards(AgentWebhookGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({
     summary: 'Catch connection webhook responses',
@@ -411,6 +413,7 @@ export class ConnectionController {
    * @returns Callback URL for question-answer
    */
   @Post('wh/:orgId/question-answer/')
+  @UseGuards(AgentWebhookGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({
     summary: 'Catch question-answer webhook responses',

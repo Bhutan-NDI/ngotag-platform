@@ -45,6 +45,7 @@ import { Roles } from '../authz/decorators/roles.decorator';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { AuthGuard } from '@nestjs/passport';
 import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { AgentWebhookGuard } from '../authz/guards/agent-webhook.guard';
 import { WebhookPresentationProofDto } from './dto/webhook-proof.dto';
 import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler';
 import { User } from '../authz/decorators/user.decorator';
@@ -537,6 +538,7 @@ export class VerificationController {
    * @returns Proof presentation details
    */
   @Post('wh/:orgId/proofs')
+  @UseGuards(AgentWebhookGuard)
   @ApiOperation({
     summary: 'Receive webhook proof presentation',
     description: 'Handle proof presentations for a specified organization via a webhook.'
