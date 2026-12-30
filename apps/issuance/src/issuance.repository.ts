@@ -27,7 +27,7 @@ import { FileUploadStatus } from 'apps/api-gateway/src/enum';
 import { IDeletedIssuanceRecords } from '@credebl/common/interfaces/issuance.interface';
 import { IIssuedCredentialSearchParams } from 'apps/api-gateway/src/issuance/interfaces';
 import { IUserRequest } from '@credebl/user-request/user-request.interface';
-import { PrismaService } from '@credebl/prisma-service';
+import { PrismaService, upsertOwned } from '@credebl/prisma-service';
 import { findReuseInvitationDids, ReuseInvitationDids } from '@credebl/common/invitation-dids';
 import { ResponseMessages } from '@credebl/common/response-messages';
 
@@ -246,32 +246,35 @@ export class IssuanceRepository {
         credDefId = issueCredentialDto?.metadata?.['_anoncreds/credential']?.credentialDefinitionId;
       }
 
-      const credentialDetails = await this.prisma.credentials.upsert({
-        where: {
-          threadId: issueCredentialDto?.threadId
-        },
-        update: {
-          lastChangedBy: organisationId,
-          createDateTime: issueCredentialDto?.createDateTime,
-          threadId: issueCredentialDto?.threadId,
-          connectionId: issueCredentialDto?.connectionId,
-          state: issueCredentialDto?.state,
-          credDefId,
-          ...(schemaId ? { schemaId } : {})
-        },
-        create: {
-          createDateTime: issueCredentialDto?.createDateTime,
-          lastChangedBy: organisationId,
-          createdBy: organisationId,
-          connectionId: issueCredentialDto?.connectionId,
-          state: issueCredentialDto?.state,
-          threadId: issueCredentialDto?.threadId,
-          schemaId,
-          credDefId,
-          credentialExchangeId: issueCredentialDto?.id,
-          orgId: organisationId
-        }
-      });
+      const credentialDetails = await upsertOwned(organisationId, () =>
+        this.prisma.credentials.upsert({
+          where: {
+            threadId: issueCredentialDto?.threadId,
+            orgId: organisationId
+          },
+          update: {
+            lastChangedBy: organisationId,
+            createDateTime: issueCredentialDto?.createDateTime,
+            threadId: issueCredentialDto?.threadId,
+            connectionId: issueCredentialDto?.connectionId,
+            state: issueCredentialDto?.state,
+            credDefId,
+            ...(schemaId ? { schemaId } : {})
+          },
+          create: {
+            createDateTime: issueCredentialDto?.createDateTime,
+            lastChangedBy: organisationId,
+            createdBy: organisationId,
+            connectionId: issueCredentialDto?.connectionId,
+            state: issueCredentialDto?.state,
+            threadId: issueCredentialDto?.threadId,
+            schemaId,
+            credDefId,
+            credentialExchangeId: issueCredentialDto?.id,
+            orgId: organisationId
+          }
+        })
+      );
 
       return credentialDetails;
     } catch (error) {

@@ -2,7 +2,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 // eslint-disable-next-line camelcase
 import { oid4vp_verifier, org_agents } from '@prisma/client';
-import { PrismaService } from '@credebl/prisma-service';
+import { PrismaService, upsertOwned } from '@credebl/prisma-service';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { OrgAgent } from '../interfaces/oid4vp-verifier.interfaces';
 import { Oid4vpPresentationWh } from '../interfaces/oid4vp-verification-sessions.interfaces';
@@ -188,25 +188,28 @@ export class Oid4vpRepository {
         authorizationRequestId,
         verifierId
       } = oid4vpPresentationPayload;
-      const credentialDetails = await this.prisma.oid4vp_presentations.upsert({
-        where: {
-          verificationSessionId
-        },
-        update: {
-          lastChangedBy: orgId,
-          state
-        },
-        create: {
-          lastChangedBy: orgId,
-          createdBy: orgId,
-          state,
-          orgId,
-          contextCorrelationId,
-          verificationSessionId,
-          presentationId: authorizationRequestId,
-          publicVerifierId: verifierId
-        }
-      });
+      const credentialDetails = await upsertOwned(orgId, () =>
+        this.prisma.oid4vp_presentations.upsert({
+          where: {
+            verificationSessionId,
+            orgId
+          },
+          update: {
+            lastChangedBy: orgId,
+            state
+          },
+          create: {
+            lastChangedBy: orgId,
+            createdBy: orgId,
+            state,
+            orgId,
+            contextCorrelationId,
+            verificationSessionId,
+            presentationId: authorizationRequestId,
+            publicVerifierId: verifierId
+          }
+        })
+      );
 
       return credentialDetails;
     } catch (error) {

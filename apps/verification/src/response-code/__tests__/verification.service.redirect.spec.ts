@@ -166,6 +166,21 @@ describe('VerificationService — DIDComm redirect / response_code', () => {
     expect(await service.getProofCallbackResult(responseCode)).toEqual({ status: ResponseCodeStatus.EXPIRED });
   });
 
+  it('stays pending when the event is not from the organization that owns the presentation', async () => {
+    const { service, verificationRepository } = makeService();
+    const { returnUrl } = (await sendOob(service, REDIRECT_URI)) as OobResult;
+    verificationRepository.storeProofPresentation.mockResolvedValueOnce(null);
+
+    await service.webhookProofPresentation({
+      orgId: 'another-org',
+      proofPresentationPayload: { id: 'proof-1', threadId: THREAD_ID, state: 'done', isVerified: true } as never
+    });
+
+    expect(await service.getProofCallbackResult(responseCodeFrom(returnUrl))).toEqual({
+      status: ResponseCodeStatus.PENDING
+    });
+  });
+
   it('reports the agent proof record id as presentationId, the id the presentations row stores', async () => {
     const { service } = makeService();
     const { returnUrl } = (await sendOob(service, REDIRECT_URI)) as OobResult;
