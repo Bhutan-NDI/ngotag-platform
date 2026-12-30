@@ -1,32 +1,62 @@
-import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
-import { createHash, timingSafeEqual } from 'crypto';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  UnauthorizedException
+} from '@nestjs/common';
+import { verifyAgentWebhookKey } from './agent-webhook-key';
 
 export const AGENT_WEBHOOK_KEY_HEADER = 'x-agent-webhook-key';
 
-const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
-const configuredKey = (): string | undefined => process.env.AGENT_WEBHOOK_KEY?.trim();
+const parseMinVersions = (value = ''): Map<string, number> =>
+  new Map(
+    value
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => {
+        const match = /^([\w-]+)=([1-9]\d{0,8})$/.exec(entry);
+        if (!match) {
+          throw new Error('AGENT_WEBHOOK_MIN_VERSIONS must look like <orgId>=<version>,<orgId>=<version>');
+        }
+        return [match[1], Number(match[2])];
+      })
+  );
 
-/** Checks the key the agents send with their events against AGENT_WEBHOOK_KEY. */
+/** Checks that an agent's key belongs to the organization in the path and covers the wallet the event is for. */
 @Injectable()
 export class AgentWebhookGuard implements CanActivate {
   private static hasWarned = false;
+  private readonly masterKey = process.env.AGENT_WEBHOOK_MASTER_KEY?.trim();
+  private readonly minVersions = parseMinVersions(process.env.AGENT_WEBHOOK_MIN_VERSIONS);
 
   constructor() {
-    if (!configuredKey() && !AgentWebhookGuard.hasWarned) {
+    if (!this.masterKey && !AgentWebhookGuard.hasWarned) {
       AgentWebhookGuard.hasWarned = true;
-      new Logger('AgentWebhookGuard').warn('AGENT_WEBHOOK_KEY is not set');
+      new Logger('AgentWebhookGuard').warn('AGENT_WEBHOOK_MASTER_KEY is not set');
     }
   }
 
   canActivate(context: ExecutionContext): boolean {
-    const expected = configuredKey();
-    if (!expected) {
+    if (!this.masterKey) {
       return true;
     }
 
-    const received = context.switchToHttp().getRequest().headers[AGENT_WEBHOOK_KEY_HEADER];
-    if ('string' !== typeof received || !timingSafeEqual(digest(received), digest(expected))) {
+    const { headers, params, body } = context.switchToHttp().getRequest();
+    const orgId = params.orgId ?? params.id;
+    const scope = verifyAgentWebhookKey(
+      this.masterKey,
+      orgId,
+      headers[AGENT_WEBHOOK_KEY_HEADER],
+      this.minVersions.get(orgId)
+    );
+    if (!scope) {
       throw new UnauthorizedException();
+    }
+    if ('org' === scope && 'default' !== body?.contextCorrelationId) {
+      throw new ForbiddenException();
     }
     return true;
   }

@@ -1,33 +1,80 @@
 import { AGENT_WEBHOOK_KEY_HEADER, AgentWebhookGuard } from './agent-webhook.guard';
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { readFileSync, readdirSync } from 'fs';
 
+import { deriveAgentWebhookKey } from './agent-webhook-key';
 import { join } from 'path';
 
-const withHeaders = (headers: Record<string, unknown>): ExecutionContext =>
-  ({ switchToHttp: () => ({ getRequest: () => ({ headers }) }) }) as never;
+const MASTER = 'a-long-random-master-key-for-tests';
+const ORG = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
+const OTHER_ORG = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
+
+const send = (key: unknown, contextCorrelationId: unknown = 'default', params: object = { orgId: ORG }): boolean =>
+  new AgentWebhookGuard().canActivate({
+    switchToHttp: () => ({
+      getRequest: () => ({ headers: { [AGENT_WEBHOOK_KEY_HEADER]: key }, params, body: { contextCorrelationId } })
+    })
+  } as unknown as ExecutionContext);
 
 describe('AgentWebhookGuard', () => {
-  const guard = new AgentWebhookGuard();
+  beforeEach(() => {
+    process.env.AGENT_WEBHOOK_MASTER_KEY = MASTER;
+  });
 
   afterEach(() => {
-    delete process.env.AGENT_WEBHOOK_KEY;
+    delete process.env.AGENT_WEBHOOK_MASTER_KEY;
+    delete process.env.AGENT_WEBHOOK_MIN_VERSIONS;
   });
 
-  it.each([undefined, '', '  '])('is optional: key %p', (key) => {
+  it.each([undefined, '', '  '])('is optional: master key %p', (key) => {
+    delete process.env.AGENT_WEBHOOK_MASTER_KEY;
     if (key !== undefined) {
-      process.env.AGENT_WEBHOOK_KEY = key;
+      process.env.AGENT_WEBHOOK_MASTER_KEY = key;
     }
-    expect(guard.canActivate(withHeaders({}))).toBe(true);
+    expect(send(undefined, 'a-tenant')).toBe(true);
   });
 
-  it.each(['a-long-random-key', ' a-long-random-key '])('accepts only the right key once it is %p', (configured) => {
-    process.env.AGENT_WEBHOOK_KEY = configured;
+  it.each([{ orgId: ORG }, { id: ORG }])('accepts the own events of an agent on %p', (params) => {
+    expect(send(deriveAgentWebhookKey(MASTER, ORG, 'org'), 'default', params)).toBe(true);
+  });
 
-    expect(guard.canActivate(withHeaders({ [AGENT_WEBHOOK_KEY_HEADER]: 'a-long-random-key' }))).toBe(true);
-    [undefined, '', 'another-key', ['a-long-random-key']].forEach((key) =>
-      expect(() => guard.canActivate(withHeaders({ [AGENT_WEBHOOK_KEY_HEADER]: key }))).toThrow(UnauthorizedException)
+  it('refuses a key that is missing, malformed or not for this organization', () => {
+    const key = deriveAgentWebhookKey(MASTER, ORG, 'org');
+    [
+      undefined,
+      '',
+      MASTER,
+      [key],
+      `${key}x`,
+      key.replace('org.', 'tenants.'),
+      key.replace('.1.', '.2.'),
+      deriveAgentWebhookKey(MASTER, OTHER_ORG, 'org'),
+      deriveAgentWebhookKey(MASTER, OTHER_ORG, 'tenants'),
+      deriveAgentWebhookKey('another-master-key', ORG, 'org')
+    ].forEach((value) => expect(() => send(value)).toThrow(UnauthorizedException));
+  });
+
+  it('lets only a tenants key send events for a tenant', () => {
+    const tenantsKey = deriveAgentWebhookKey(MASTER, ORG, 'tenants');
+    ['default', 'a-tenant', 'tenant-a-tenant'].forEach((id) => expect(send(tenantsKey, id)).toBe(true));
+
+    const orgKey = deriveAgentWebhookKey(MASTER, ORG, 'org');
+    ['a-tenant', 'tenant-default', ['default'], null, ''].forEach((id) =>
+      expect(() => send(orgKey, id)).toThrow(ForbiddenException)
     );
+  });
+
+  it('refuses the old key of one organization once its minimum version is raised', () => {
+    process.env.AGENT_WEBHOOK_MIN_VERSIONS = `${ORG}=2`;
+
+    expect(() => send(deriveAgentWebhookKey(MASTER, ORG, 'org', 1))).toThrow(UnauthorizedException);
+    expect(send(deriveAgentWebhookKey(MASTER, ORG, 'org', 2))).toBe(true);
+    expect(send(deriveAgentWebhookKey(MASTER, OTHER_ORG, 'org', 1), 'default', { orgId: OTHER_ORG })).toBe(true);
+  });
+
+  it('does not start with unreadable minimum versions', () => {
+    process.env.AGENT_WEBHOOK_MIN_VERSIONS = `${ORG}:2`;
+    expect(() => new AgentWebhookGuard()).toThrow('AGENT_WEBHOOK_MIN_VERSIONS');
   });
 
   // Reads the source because these controllers cannot be imported under Jest.
