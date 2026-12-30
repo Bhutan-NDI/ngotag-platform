@@ -41,6 +41,7 @@ import { ResponseMessages } from '@credebl/common/response-messages';
 import { Roles } from '../authz/decorators/roles.decorator';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { OrgRolesGuard } from '../authz/guards/org-roles.guard';
+import { AgentWebhookGuard } from '../authz/guards/agent-webhook.guard';
 import { CustomExceptionFilter } from 'apps/api-gateway/common/exception-handler';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import { user } from '@prisma/client';
@@ -491,6 +492,7 @@ export class Oid4vcVerificationController {
    * @returns The details of the oid4vp presentation webhook
    */
   @Post('wh/:id/openid4vc-verification')
+  @UseGuards(AgentWebhookGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({
     summary: 'Catch OID4VP presentation states',

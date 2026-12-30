@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
 
 export const SET_PASSWORD_TOKEN_TTL_MS = 30 * 60 * 1000;
+export const SET_PASSWORD_LINK_RESEND_WAIT_MS = 60 * 1000;
 
 const TOKEN_BYTES = 32;
 
@@ -38,6 +39,11 @@ export function generateSetPasswordToken(now: Date = new Date()): IIssuedSetPass
     tokenHash: hashSetPasswordToken(token),
     expiresAt: new Date(now.getTime() + SET_PASSWORD_TOKEN_TTL_MS)
   };
+}
+
+// Read from the expiry, because the row's createDateTime isn't the issue time after every kind of update.
+export function wasSetPasswordTokenJustIssued(expiresAt: Date, now: Date = new Date()): boolean {
+  return now.getTime() - (expiresAt.getTime() - SET_PASSWORD_TOKEN_TTL_MS) < SET_PASSWORD_LINK_RESEND_WAIT_MS;
 }
 
 export function isSetPasswordTokenExpired(expiresAt: Date, now: Date = new Date()): boolean {

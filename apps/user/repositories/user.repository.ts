@@ -37,7 +37,7 @@ import {
   user,
   user_org_roles
 } from '@prisma/client';
-import { CloudWalletType, ProviderType, UserRole } from '@credebl/enum/enum';
+import { CloudWalletType, Invitation, InviteType, ProviderType, UserRole } from '@credebl/enum/enum';
 import { InvitationStatus } from 'apps/organization/src/organisation-invitations/organisation-invitations.types';
 
 import { PrismaService } from '@credebl/prisma-service';
@@ -194,6 +194,35 @@ export class UserRepository {
     return 0 < pending;
   }
 
+  /** An invitation of any kind: to register an organisation, to join one, or to an ecosystem. */
+  async hasPendingInvitation(email: string): Promise<boolean> {
+    if (await this.hasPendingOrganisationInvitation(email)) {
+      return true;
+    }
+    const address = email.trim().toLowerCase();
+    const emailFilter = { equals: address, mode: 'insensitive' as const };
+    const select = { email: true };
+    const invitations = [
+      ...(await this.prisma.org_invitations.findMany({
+        where: { email: emailFilter, status: Invitation.PENDING },
+        select
+      })),
+      ...(await this.prisma.ecosystem_invitations.findMany({
+        where: {
+          email: emailFilter,
+          OR: [
+            { status: Invitation.PENDING },
+            // An invitation to create an ecosystem is stored as accepted; it is open until the ecosystem exists.
+            { status: Invitation.ACCEPTED, type: InviteType.ECOSYSTEM, ecosystemId: null }
+          ]
+        },
+        select
+      }))
+    ];
+    // Compared again here because the case-insensitive filter reads _ and % in an address as wildcards.
+    return invitations.some((invitation) => invitation.email?.trim().toLowerCase() === address);
+  }
+
   /** One transaction, so a verified email never ends up without a token to finish sign-up with. */
   async verifyUserAndIssueSetPasswordToken(email: string, issued: IIssuedSetPasswordToken): Promise<void> {
     try {
@@ -232,6 +261,40 @@ export class UserRepository {
       });
     } catch (error) {
       this.logger.error(`Error in replaceSetPasswordToken: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  async findSetPasswordTokenByUserId(
+    userId: string
+  ): Promise<Pick<ISetPasswordTokenRecord, 'expiresAt' | 'linkContext'> | null> {
+    try {
+      const record = await this.prisma.user_set_password_token.findUnique({
+        where: { userId },
+        select: { expiresAt: true, linkContext: true }
+      });
+      return record ? { ...record, linkContext: (record.linkContext ?? {}) as ISetPasswordLinkContext } : null;
+    } catch (error) {
+      this.logger.error(`Error in findSetPasswordTokenByUserId: ${error.code ?? error.name}`);
+      throw error;
+    }
+  }
+
+  /** For an address that may have no token yet; any previous link stops working. */
+  async saveSetPasswordToken(
+    userId: string,
+    issued: IIssuedSetPasswordToken,
+    linkContext: ISetPasswordLinkContext
+  ): Promise<void> {
+    const { tokenHash, expiresAt } = issued;
+    try {
+      await this.prisma.user_set_password_token.upsert({
+        where: { userId },
+        create: { userId, tokenHash, expiresAt, linkContext },
+        update: { tokenHash, expiresAt, linkContext, createDateTime: new Date() }
+      });
+    } catch (error) {
+      this.logger.error(`Error in saveSetPasswordToken: ${error.code ?? error.name}`);
       throw error;
     }
   }

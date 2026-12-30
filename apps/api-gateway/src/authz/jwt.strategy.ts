@@ -1,6 +1,5 @@
 /* eslint-disable camelcase */
 import * as dotenv from 'dotenv';
-import * as jwt from 'jsonwebtoken';
 
 import { CommonConstants, uuidRegex } from '@credebl/common/common.constant';
 import { ExtractJwt, Strategy } from 'passport-jwt';
@@ -14,7 +13,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { UserRole } from '@credebl/enum/enum';
 import { UserService } from '../user/user.service';
-import { passportJwtSecret } from 'jwks-rsa';
+import { createKeycloakKeyProvider, getKeycloakIssuer } from './keycloak-token.config';
 
 dotenv.config();
 
@@ -27,30 +26,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly organizationService: OrganizationService,
     private readonly authzService: AuthzService
   ) {
+    const issuer = getKeycloakIssuer();
+
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      secretOrKeyProvider: async (request, jwtToken, done) => {
-        // Todo: We need to add this logic in seprate jwt gurd to handle the token expiration functionality.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const decodedToken: any = jwt.decode(jwtToken);
-        if (!decodedToken) {
-          return done(new UnauthorizedException(ResponseMessages.user.error.invalidAccessToken), null);
-        }
-
-        const audiance = decodedToken.iss.toString();
-        const jwtOptions = {
-          cache: true,
-          rateLimit: true,
-          jwksRequestsPerMinute: 5,
-          jwksUri: `${audiance}${CommonConstants.URL_KEYCLOAK_JWKS}`
-        };
-        const secretprovider = passportJwtSecret(jwtOptions);
-        let certkey;
-        secretprovider(request, jwtToken, async (err, data) => {
-          certkey = data;
-          done(null, certkey);
-        });
-      },
+      secretOrKeyProvider: createKeycloakKeyProvider(issuer),
+      issuer,
       algorithms: ['RS256']
     });
   }

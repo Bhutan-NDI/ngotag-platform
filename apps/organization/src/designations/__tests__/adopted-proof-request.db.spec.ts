@@ -282,6 +282,7 @@ const DEFINITION = {
   });
 
   beforeEach(async () => {
+    process.env.MARKETPLACE_ENABLED = 'true';
     await prisma.$executeRawUnsafe(
       'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts", ' +
         '"foundational_designation_scopes", "foundational_designations" CASCADE'
@@ -305,6 +306,7 @@ const DEFINITION = {
   });
 
   afterAll(async () => {
+    delete process.env.MARKETPLACE_ENABLED;
     await prisma?.$executeRawUnsafe(
       'TRUNCATE "adoption_authorisations", "adopted_proof_requests", "proof_request_drafts", ' +
         '"foundational_designation_scopes", "foundational_designations" CASCADE'
@@ -453,6 +455,14 @@ const DEFINITION = {
 
       features = new Error('The marketplace did not answer in time');
       await expect(lookupWith().find(ENTITY_TYPE)).rejects.toBeInstanceOf(IssuerLookupUnavailableError);
+    });
+
+    it('C5: does not apply where no marketplace is run', async () => {
+      await ready();
+      delete process.env.MARKETPLACE_ENABLED;
+      features = new Error('no marketplace');
+
+      expect(await lookupWith().find(ENTITY_TYPE)).toMatchObject({ supported: true });
     });
 
     it('reports every condition that fails, not only the first', async () => {

@@ -167,6 +167,7 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
   });
 
   beforeEach(async () => {
+    process.env.MARKETPLACE_ENABLED = 'true';
     features = ALL_FEATURES;
     signIn = {};
     jest.clearAllMocks();
@@ -180,6 +181,7 @@ const CLIENT_ROLES = ['owner', 'admin', 'issuer', 'verifier', 'member'];
   });
 
   afterAll(async () => {
+    delete process.env.MARKETPLACE_ENABLED;
     await prisma?.$disconnect();
   });
 
