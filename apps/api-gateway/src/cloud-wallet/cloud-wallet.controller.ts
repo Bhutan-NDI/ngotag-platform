@@ -97,7 +97,8 @@ export class CloudWalletController {
   @Post('/configure/base-wallet')
   @ApiOperation({ summary: 'Configure base wallet', description: 'Configure base wallet' })
   @ApiResponse({ status: HttpStatus.CREATED, description: 'Created', type: ApiResponseDto })
-  @UseGuards(AuthGuard('jwt'))
+  @Roles(OrgRoles.PLATFORM_ADMIN)
+  @UseGuards(AuthGuard('jwt'), OrgRolesGuard)
   async configureBaseWallet(
     @Res() res: Response,
     @Body() cloudBaseWalletConfigure: CloudBaseWalletConfigureDto,
