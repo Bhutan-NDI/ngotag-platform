@@ -1,5 +1,5 @@
 import { Injectable, Logger, ConflictException } from '@nestjs/common';
-import { PrismaService } from '@credebl/prisma-service';
+import { PrismaService, upsertOwned } from '@credebl/prisma-service';
 import { findReuseInvitationDids, ReuseInvitationDids } from '@credebl/common/invitation-dids';
 // eslint-disable-next-line camelcase
 import { agent_invitations, org_agents, platform_config, shortening_url } from '@prisma/client';
@@ -166,26 +166,29 @@ export class ConnectionRepository {
           break;
       }
 
-      return this.prisma.connections.upsert({
-        where: {
-          connectionId: connectionDto?.id
-        },
-        update: {
-          lastChangedDateTime: connectionDto?.lastChangedDateTime,
-          lastChangedBy: organisationId,
-          state: connectionDto?.state
-        },
-        create: {
-          createDateTime: connectionDto?.createDateTime,
-          lastChangedDateTime: connectionDto?.lastChangedDateTime,
-          createdBy: organisationId,
-          lastChangedBy: organisationId,
-          connectionId: connectionDto?.id,
-          state: connectionDto?.state,
-          theirLabel: maskedTheirLabel,
-          orgId: organisationId
-        }
-      });
+      return upsertOwned(organisationId, () =>
+        this.prisma.connections.upsert({
+          where: {
+            connectionId: connectionDto?.id,
+            orgId: organisationId
+          },
+          update: {
+            lastChangedDateTime: connectionDto?.lastChangedDateTime,
+            lastChangedBy: organisationId,
+            state: connectionDto?.state
+          },
+          create: {
+            createDateTime: connectionDto?.createDateTime,
+            lastChangedDateTime: connectionDto?.lastChangedDateTime,
+            createdBy: organisationId,
+            lastChangedBy: organisationId,
+            connectionId: connectionDto?.id,
+            state: connectionDto?.state,
+            theirLabel: maskedTheirLabel,
+            orgId: organisationId
+          }
+        })
+      );
     } catch (error) {
       this.logger.error(`Error in saveConnectionWebhook: ${error.message} `);
       throw error;

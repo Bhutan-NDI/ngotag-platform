@@ -13,7 +13,7 @@ import { Prisma, org_agents, organisation, platform_config, presentations } from
 
 import { CommonService } from '@credebl/common';
 import { IUserRequest } from '@credebl/user-request/user-request.interface';
-import { PrismaService } from '@credebl/prisma-service';
+import { PrismaService, upsertOwned } from '@credebl/prisma-service';
 import { findReuseInvitationDids, ReuseInvitationDids } from '@credebl/common/invitation-dids';
 import { ResponseMessages } from '@credebl/common/response-messages';
 import { SortValue } from '@credebl/enum/enum';
@@ -239,32 +239,35 @@ export class VerificationRepository {
       } else {
         organisationId = orgId;
       }
-      const proofPresentationsDetails = await this.prisma.presentations.upsert({
-        where: {
-          threadId: proofPresentationPayload?.threadId
-        },
-        update: {
-          state: proofPresentationPayload.state,
-          threadId: proofPresentationPayload.threadId,
-          isVerified: proofPresentationPayload.isVerified,
-          lastChangedBy: organisationId,
-          connectionId: proofPresentationPayload.connectionId,
-          emailId: encryptEmailId,
-          errorMessage: proofPresentationPayload.errorMessage
-        },
-        create: {
-          connectionId: proofPresentationPayload.connectionId,
-          createdBy: organisationId,
-          lastChangedBy: organisationId,
-          state: proofPresentationPayload.state,
-          threadId: proofPresentationPayload.threadId,
-          isVerified: proofPresentationPayload.isVerified,
-          presentationId: proofPresentationPayload.id,
-          orgId: organisationId,
-          schemaId,
-          emailId: encryptEmailId
-        }
-      });
+      const proofPresentationsDetails = await upsertOwned(organisationId, () =>
+        this.prisma.presentations.upsert({
+          where: {
+            threadId: proofPresentationPayload?.threadId,
+            orgId: organisationId
+          },
+          update: {
+            state: proofPresentationPayload.state,
+            threadId: proofPresentationPayload.threadId,
+            isVerified: proofPresentationPayload.isVerified,
+            lastChangedBy: organisationId,
+            connectionId: proofPresentationPayload.connectionId,
+            emailId: encryptEmailId,
+            errorMessage: proofPresentationPayload.errorMessage
+          },
+          create: {
+            connectionId: proofPresentationPayload.connectionId,
+            createdBy: organisationId,
+            lastChangedBy: organisationId,
+            state: proofPresentationPayload.state,
+            threadId: proofPresentationPayload.threadId,
+            isVerified: proofPresentationPayload.isVerified,
+            presentationId: proofPresentationPayload.id,
+            orgId: organisationId,
+            schemaId,
+            emailId: encryptEmailId
+          }
+        })
+      );
       return proofPresentationsDetails;
     } catch (error) {
       this.logger.error(`Error in get saveProofPresentationDetails: ${error.message} `);
