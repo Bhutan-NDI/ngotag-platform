@@ -1,7 +1,7 @@
 import * as CryptoJS from 'crypto-js';
 
 // CryptoJS passphrase output is base64 that starts with "Salted__"
-const CIPHERTEXT_PREFIX = 'U2FsdGVkX1';
+export const CIPHERTEXT_PREFIX = 'U2FsdGVkX1';
 
 const decryptionKeys = (): string[] =>
   [process.env.CRYPTO_PRIVATE_KEY, process.env.CRYPTO_PRIVATE_KEY_SECONDARY].filter(Boolean);
