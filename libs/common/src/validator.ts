@@ -9,9 +9,6 @@ export class Validator {
     const errors = [];
 
     switch (true) {
-      case DidMethod.WEB === createDid.method && !createDid.domain:
-        errors.push(ResponseMessages.agent.error.requiredDomain);
-        break;
       case (createDid.method === DidMethod.INDY || createDid.method === DidMethod.POLYGON) && !createDid.network:
         errors.push(ResponseMessages.agent.error.requiredNetwork);
         break;
@@ -19,7 +16,7 @@ export class Validator {
         'ed25519' !== createDid.keyType:
         errors.push(ResponseMessages.agent.error.keyType);
         break;
-      case (createDid.method === DidMethod.WEB || createDid.method === DidMethod.KEY) &&
+      case createDid.method === DidMethod.KEY &&
         !('ed25519' === createDid.keyType || 'bls12381g2' === createDid.keyType):
         errors.push(ResponseMessages.agent.error.keyTypeWeb);
         break;
@@ -32,10 +29,7 @@ export class Validator {
       case DidMethod.POLYGON === createDid.method && createDid.privatekey && 64 !== createDid.privatekey.length:
         errors.push(ResponseMessages.agent.error.privateKeyLength);
         break;
-      case (DidMethod.INDY === createDid.method ||
-        DidMethod.KEY === createDid.method ||
-        DidMethod.WEB === createDid.method) &&
-        !createDid.seed:
+      case (DidMethod.INDY === createDid.method || DidMethod.KEY === createDid.method) && !createDid.seed:
         errors.push(ResponseMessages.agent.error.requiredSeed);
         break;
       default:

@@ -8,11 +8,14 @@ import {
   Matches,
   MaxLength,
   Min,
-  MinLength
+  MinLength,
+  NotEquals
 } from 'class-validator';
 
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsNotSQLInjection, trim } from '@credebl/common/cast.helper';
+import { ResponseMessages } from '@credebl/common/response-messages';
+import { DidMethod } from '@credebl/enum/enum';
 import { Transform } from 'class-transformer';
 
 export class CreateCloudWalletDto {
@@ -170,6 +173,7 @@ export class CreateCloudWalletDidDto {
   @IsNotEmpty({ message: 'method is required' })
   @Transform(({ value }) => trim(value))
   @IsString({ message: 'method must be in string format.' })
+  @NotEquals(DidMethod.WEB, { message: ResponseMessages.agent.error.didWebNotSupported })
   method: string;
 
   @ApiPropertyOptional({ example: 'bcovrin:testnet' })
