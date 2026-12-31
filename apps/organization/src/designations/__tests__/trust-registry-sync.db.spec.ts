@@ -278,6 +278,23 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
       }
     );
 
+    it('answers the entry id of a listing confirmed without one to a second designation of the DID, still not recording it (Dev, #217)', async () => {
+      const first = designation();
+      registry.failures.create = [new TrustRegistryRefusedError(400, 'orgName must be a string')];
+      await sync.list(first, subject(), ids.admin);
+      const theirs = registry.add('Other Registry', did, 'CURRENT');
+      expect(await sync.list(first, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED', entryId: theirs.id });
+      registry.calls = [];
+
+      const second = designation();
+      expect(await sync.list(second, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED', entryId: theirs.id });
+
+      expect(registry.writes()).toEqual([]);
+      const listing = await listingOf();
+      expect(listing).toMatchObject({ entryId: null });
+      expect(listing.claims.map((claim) => claim.callerId).sort()).toEqual([first.id, second.id].sort());
+    });
+
     it('retries the lookup for a confirmed listing with no recorded id when the registry cannot be reached (Kinzang, #217)', async () => {
       const caller = designation();
       registry.failures.create = [new TrustRegistryRefusedError(400, 'orgName must be a string')];
