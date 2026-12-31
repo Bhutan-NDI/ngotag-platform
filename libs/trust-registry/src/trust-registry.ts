@@ -27,6 +27,8 @@ import axios from 'axios';
  *   - TrustRegistryRefusedError (E19, not retried): any other 4xx, or a 401 or 403 that persists after the token is
  *     renewed, on any call.
  * 408 and 429 are not refusals of the request, so they count as unavailable and are retried.
+ * An unavailable write also says whether it may have been applied (`writeMayHaveLanded`): a create that may have
+ * landed is one whose entry a later lookup can find.
  *
  * Fails closed: if the registry cannot be reached, answers oddly, refuses, or is not configured, every call throws a
  * TrustRegistryError. Nothing is ever reported trusted on an error.
@@ -70,12 +72,29 @@ function errorName(error: unknown): string {
   return String(e?.code ?? e?.name ?? 'unknown error');
 }
 
+/**
+ * A refused connection or a failed DNS lookup: a request that meets one was never sent. Every other network error may
+ * have come after the request went out, so it counts as sent (Dev, docs #33).
+ */
+const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+const wasSent = (error: unknown): boolean => !NEVER_SENT.has(String((error as { code?: unknown })?.code));
+
 /** Every failure of a Trust Registry call. */
 export class TrustRegistryError extends Error {}
 
 /** E17: the registry could not be reached or answered oddly. Retried. */
 export class TrustRegistryUnavailableError extends TrustRegistryError {
-  constructor(reason: string) {
+  constructor(
+    reason: string,
+    /**
+     * Set only by a write that went out and may have been applied, though no readable answer said so: a timeout or a
+     * dropped connection once it was sent, a 408 or 5xx, or a 2xx that isn't the entry. A failed login, a refused
+     * connection or failed DNS lookup, a 429, a 404 for the route itself and every read leave it false: nothing was
+     * written.
+     */
+    readonly writeMayHaveLanded = false
+  ) {
     super(`Trust Registry unavailable: ${reason}`);
     this.name = 'TrustRegistryUnavailableError';
   }
@@ -239,7 +258,7 @@ const asEntry = (data: unknown): TrustRegistryEntry | null => {
  * Throws the error a non-2xx answer stands for (see the top of this file). A 401 or 403 never reaches here:
  * `authorisedRequest` has already renewed the token or refused.
  */
-function refuseUnlessOk(label: string, status: number, data: unknown): void {
+function refuseUnlessOk(label: string, status: number, data: unknown, write = false): void {
   if (isOk(status)) {
     return;
   }
@@ -253,7 +272,8 @@ function refuseUnlessOk(label: string, status: number, data: unknown): void {
     }
     throw new TrustRegistryRefusedError(status, reason);
   }
-  throw new TrustRegistryUnavailableError(`${label} answered ${status}`);
+  // A 429 turns the request away unread; a 408 or 5xx may come after a write was applied.
+  throw new TrustRegistryUnavailableError(`${label} answered ${status}`, write && 429 !== status);
 }
 
 export class HttpTrustRegistryClient implements TrustRegistryClient {
@@ -354,11 +374,14 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
       CredentialMap: types.map((credentialType) => ({ credentialType, canIssue: true, canVerify: true }))
     };
     const { status, data } = await this.authorisedRequest('POST', ORGANIZATION_PATH, { body });
-    refuseUnlessOk(ORGANIZATION_PATH, status, data);
+    refuseUnlessOk(ORGANIZATION_PATH, status, data, true);
     // Created is { statusCode: 201, message, data: <entry> }.
     const entry = asEntry(isPlainObject(data) ? data.data : undefined);
     if (!entry || entry.publicDid !== did) {
-      throw new TrustRegistryUnavailableError(`${ORGANIZATION_PATH} answered ${status} without the entry it created`);
+      throw new TrustRegistryUnavailableError(
+        `${ORGANIZATION_PATH} answered ${status} without the entry it created`,
+        true
+      );
     }
     return entry;
   }
@@ -382,11 +405,11 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
     }
     const label = `${ORGANIZATION_PATH}/:id`;
     const { status, data } = await this.authorisedRequest('PATCH', `${ORGANIZATION_PATH}/${id}`, { body, label });
-    refuseUnlessOk(label, status, data);
+    refuseUnlessOk(label, status, data, true);
     // PATCH answers with the entry itself; the usual envelope is accepted too.
     const entry = asEntry(data) ?? asEntry(isPlainObject(data) ? data.data : undefined);
     if (!entry || entry.id !== id) {
-      throw new TrustRegistryUnavailableError(`${label} answered ${status} without the entry`);
+      throw new TrustRegistryUnavailableError(`${label} answered ${status} without the entry`, true);
     }
     return entry;
   }
@@ -419,7 +442,8 @@ export class HttpTrustRegistryClient implements TrustRegistryClient {
           response = 'POST' === method ? await this.http.post(url, body, json) : await this.http.patch(url, body, json);
         }
       } catch (error) {
-        throw new TrustRegistryUnavailableError(`${label}: ${errorName(error)}`);
+        // A write that went out may have been applied though no answer came back. The login is above, outside this.
+        throw new TrustRegistryUnavailableError(`${label}: ${errorName(error)}`, 'GET' !== method && wasSent(error));
       }
       if (401 === response.status && 1 === attempt) {
         this.token = null;
