@@ -131,7 +131,7 @@ describe('ActivationOrchestrator', () => {
     await orchestrator.submit(ID, BY);
 
     expect(principal.accept).toHaveBeenCalledWith(ORG);
-    expect(listing.list).toHaveBeenCalledWith(ID, report().observation);
+    expect(listing.list).toHaveBeenCalledWith(ID, report().observation, BY);
   });
 
   it('answers ALREADY_ACTIVE for an active designation, without checking or listing again', async () => {
@@ -396,7 +396,7 @@ describe('ActivationOrchestrator', () => {
       const result = await orchestrator.submit(ID, BY);
 
       expect(result).toMatchObject({ outcome: 'REFUSED', step: 'DID' });
-      expect(listing.undo).toHaveBeenCalledWith(ID);
+      expect(listing.undo).toHaveBeenCalledWith(ID, BY);
       expect(designations.activate).not.toHaveBeenCalled();
       expect(calls).toEqual(['checks', 'accept', 'list', 'didRead', 'refusal', 'undo']);
     });
@@ -413,7 +413,7 @@ describe('ActivationOrchestrator', () => {
         const result = await orchestrator.submit(ID, BY);
 
         expect(result).toMatchObject({ outcome: 'REFUSED', step: 'ACTIVATION', code, reason: 'the register said no' });
-        expect(listing.undo).toHaveBeenCalledWith(ID);
+        expect(listing.undo).toHaveBeenCalledWith(ID, BY);
         expect(designations.recordActivationRefusal).toHaveBeenCalledWith(
           ID,
           BY,
@@ -483,7 +483,7 @@ describe('ActivationOrchestrator', () => {
       designations.recordActivationRefusal.mockRejectedValueOnce(new Error('audit write failed'));
 
       await expect(orchestrator.submit(ID, BY)).rejects.toThrow('audit write failed');
-      expect(listing.undo).toHaveBeenCalledWith(ID);
+      expect(listing.undo).toHaveBeenCalledWith(ID, BY);
     });
   });
 

@@ -79,7 +79,10 @@ import {
 import { PrismaActivationReadings } from './designations/activation-readings.repository';
 import { MarketplaceEntitlementReader } from './designations/marketplace-entitlements';
 import { OrganisationRoleHoldings } from './designations/organisation-role-holdings';
-import { TrustRegistryListingNotConnected } from './designations/trust-registry-listing-not-connected';
+import { TRUST_REGISTRY_CLIENT, TrustRegistryClient, createTrustRegistryClient } from '@credebl/trust-registry';
+import { TrustRegistryDesignationListing } from './designations/trust-registry-designation-listing';
+import { TrustRegistryListings } from './designations/trust-registry-listings';
+import { TrustRegistrySync } from './designations/trust-registry-sync';
 import { PRINCIPAL_GRANTS, PrincipalAcceptance, PrismaPrincipalGrants } from './designations/principal-acceptance';
 import {
   HttpPrincipalGateway,
@@ -172,7 +175,15 @@ import {
     { provide: ACTIVATION_READINGS, useClass: PrismaActivationReadings },
     { provide: ENTITLEMENT_READER, useClass: MarketplaceEntitlementReader },
     { provide: ROLE_HOLDINGS, useClass: OrganisationRoleHoldings },
-    { provide: TRUST_REGISTRY_LISTING, useClass: TrustRegistryListingNotConnected },
+    // Step 4a (EW-FLOW4-SD §7.2, §7.3). Without the TRUST_REGISTRY_* settings every registry call fails closed, so
+    // activation stops at the listing and retries, as it did before this was connected.
+    {
+      provide: TRUST_REGISTRY_CLIENT,
+      useFactory: (): TrustRegistryClient => createTrustRegistryClient(process.env, new Logger('TrustRegistry'))
+    },
+    TrustRegistryListings,
+    TrustRegistrySync,
+    { provide: TRUST_REGISTRY_LISTING, useClass: TrustRegistryDesignationListing },
     {
       provide: DESIGNATION_STORE,
       useFactory: (prisma: PrismaService): PrismaDesignationStore => new PrismaDesignationStore(prisma),

@@ -1,11 +1,13 @@
 /**
  * The orchestrator over the real register, checks and readings in a migrated PostgreSQL database; the principal, the
- * entitlements and the registry listing are fakes. Skipped unless DESIGNATIONS_TEST_DB_URL is set; it TRUNCATES the
+ * entitlements and the registry listing are fakes, except in the last block, which lists through the real sync component
+ * over an in-memory registry. Skipped unless DESIGNATIONS_TEST_DB_URL is set; it TRUNCATES the
  * tables it uses, so use a throwaway database.
  */
 import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { ClientRegistrationService } from '@credebl/client-registration/client-registration.service';
+import { TrustRegistryDidOfAnotherOrganisationError } from '@credebl/trust-registry';
 import { randomBytes, randomUUID } from 'crypto';
 import { AnchoredIdentityCheck } from '../../organisation-invitations/organisation-invitations.adapters';
 import { ActivationChecks } from '../activation-checks';
@@ -19,6 +21,10 @@ import { DesignationsService } from '../designations.service';
 import { DesignationKind, DesignationWithdrawReason } from '../designations.types';
 import { OrganisationRoleHoldings } from '../organisation-role-holdings';
 import { TrustRegistryListingNotConnected } from '../trust-registry-listing-not-connected';
+import { TrustRegistryDesignationListing } from '../trust-registry-designation-listing';
+import { TrustRegistryListings } from '../trust-registry-listings';
+import { TrustRegistrySync } from '../trust-registry-sync';
+import { FakeRegistry } from './fake-trust-registry';
 
 const url = process.env.DESIGNATIONS_TEST_DB_URL;
 
@@ -336,7 +342,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     const result = await orchestrator.submit(id, ids.dorji);
 
     expect(result).toMatchObject({ outcome: 'REFUSED', step: 'ACTIVATION', code: 'ALREADY_ACTIVE' });
-    expect(listing.undo).toHaveBeenCalledWith(id);
+    expect(listing.undo).toHaveBeenCalledWith(id, ids.dorji);
     expect((await stateOf(id)).status).toBe('PENDING');
     expect((await stateOf(rival)).status).toBe('ACTIVE');
     expect(await auditOf(id)).toContain('DESIGNATION_ACTIVATION_REFUSED');
@@ -355,7 +361,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     const result = await orchestrator.submit(id, ids.dorji);
 
     expect(result).toMatchObject({ outcome: 'REFUSED', step: 'ACTIVATION' });
-    expect(listing.undo).toHaveBeenCalledWith(id);
+    expect(listing.undo).toHaveBeenCalledWith(id, ids.dorji);
     expect((await stateOf(id)).status).toBe('WITHDRAWN');
   });
 
@@ -368,7 +374,7 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
     const result = await orchestrator.submit(id, ids.dorji);
 
     expect(result).toMatchObject({ outcome: 'REFUSED', step: 'DID' });
-    expect(listing.undo).toHaveBeenCalledWith(id);
+    expect(listing.undo).toHaveBeenCalledWith(id, ids.dorji);
     expect(await stateOf(id)).toEqual({ status: 'PENDING', trustRegistryEntryId: null });
   });
 
@@ -553,6 +559,80 @@ const ALL_FEATURES = { schemaCreate: true, issuance: true, verification: true };
       submit.mockRestore();
       expect(await auditOf(id)).toEqual(expect.arrayContaining(['DESIGNATION_ACTIVATION_REFUSED']));
       expect(await candidates.list(10)).toEqual([]);
+    });
+  });
+
+  describe('step 4a through the sync component (EW-FLOW4-SD §7.2, §7.3)', () => {
+    let registry: FakeRegistry;
+    let listed: ActivationOrchestrator;
+
+    beforeEach(async () => {
+      await prisma.$executeRawUnsafe('TRUNCATE "trust_registry_listing_claims", "trust_registry_listings"');
+      registry = new FakeRegistry();
+      const db = prisma as unknown as PrismaService;
+      listed = new ActivationOrchestrator(
+        service,
+        checksOverRegister,
+        readings,
+        principal,
+        new TrustRegistryDesignationListing(new TrustRegistrySync(new TrustRegistryListings(db), registry), service),
+        lock
+      );
+    });
+
+    const listingOf = (): Promise<{
+      action: string;
+      endAction: string | null;
+      endedAt: Date | null;
+      createdBy: string;
+    }> =>
+      prisma.trust_registry_listings.findFirstOrThrow({
+        where: { publishingDid: readyAgent.orgDid },
+        select: { action: true, endAction: true, endedAt: true, createdBy: true }
+      });
+
+    it('activates with the entry it created, recording the submitter on the claim of the designation', async () => {
+      const id = await acceptedKindN(ids.authority);
+
+      expect(await listed.submit(id, ids.dorji)).toMatchObject({ outcome: 'ACTIVATED' });
+
+      const entry = registry.entryFor(readyAgent.orgDid);
+      expect(entry).toMatchObject({ orgName: 'Royal Registry', status: 'CURRENT' });
+      expect(await stateOf(id)).toEqual({ status: 'ACTIVE', trustRegistryEntryId: entry?.id });
+      expect(await listingOf()).toMatchObject({ action: 'CREATE', endAction: null, createdBy: ids.dorji });
+      expect(await prisma.trust_registry_listing_claims.findFirstOrThrow({ where: { callerId: id } })).toMatchObject({
+        callerKind: 'DESIGNATION',
+        createdBy: ids.dorji,
+        releasedAt: null
+      });
+    });
+
+    it('sets the entry it created to TERMINATED when the primary DID changes while it is listed (E20)', async () => {
+      const id = await acceptedKindN(ids.authority);
+      registry.onWrite = async (): Promise<void> => {
+        registry.onWrite = null;
+        await prisma.org_agents.updateMany({
+          where: { orgId: ids.authority },
+          data: { orgDid: 'did:ethr:0xswitched' }
+        });
+      };
+
+      expect(await listed.submit(id, ids.dorji)).toMatchObject({ outcome: 'REFUSED', step: 'DID' });
+
+      expect(registry.entryFor(readyAgent.orgDid)?.status).toBe('TERMINATED');
+      expect(await listingOf()).toMatchObject({ endAction: 'UNDO', endedAt: expect.any(Date) });
+      expect(await stateOf(id)).toEqual({ status: 'PENDING', trustRegistryEntryId: null });
+    });
+
+    it('refuses with E18 when the registry holds the DID for another organisation, and writes nothing', async () => {
+      const id = await acceptedKindN(ids.authority);
+      registry.failures.create = [new TrustRegistryDidOfAnotherOrganisationError(400)];
+
+      expect(await listed.submit(id, ids.dorji)).toMatchObject({ outcome: 'REFUSED', step: 'LISTING', code: 'E18' });
+
+      expect(registry.entries.size).toBe(0);
+      expect((await stateOf(id)).status).toBe('PENDING');
+      expect(await auditOf(id)).toContain('DESIGNATION_ACTIVATION_REFUSED');
     });
   });
 });
