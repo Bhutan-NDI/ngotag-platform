@@ -396,8 +396,6 @@ export const ResponseMessages = {
       create: 'Organization wallet created successfully',
       createWallet: 'Wallet created successfully',
       createDid: 'Did created successfully',
-      generateWebDid:
-        'did:web DID Document generated successfully. Host the document then call the create DID endpoint.',
       // Export/import against agent-controller's native WalletPortabilityService are async jobs —
       // these responses mean the job was started, not that the wallet is exported/imported yet.
       // Poll the corresponding status endpoint for actual completion.
@@ -460,9 +458,6 @@ export const ResponseMessages = {
       invalidTenantIdIdFormat: 'Invalid tenantId format',
       requiredTenantId: 'Tenant Id is required',
       createDid: 'Error while creating DID',
-      webDidDocumentMismatch:
-        'Hosted DID Document does not match the generated DID Document. Ensure you host the exact document returned by the generate endpoint.',
-      webDidDomainAlreadyExists: 'A did:web DID for this domain already exists for this organization.',
       networkMismatch: 'The network is mismatched.',
       didAlreadyExist: 'DID already exist',
       storeDid: 'Error while storing DID',
@@ -510,7 +505,7 @@ export const ResponseMessages = {
       stepUpRequired: 'STEP_UP_REQUIRED: sign in again to continue',
       migrationAlertFailed: 'The security alert for this key export could not be sent, so the export was not started',
       walletDoesNotExists: 'Organization wallet does not exists',
-      requiredDomain: 'Domain is required for Web method',
+      didWebNotSupported: 'did:web is not supported',
       requiredNetwork: 'Network is required',
       keyType: 'Only ed25519 key type is supported',
       keyTypeWeb: 'Only ed25519 and bls12381g2 key type is supported',

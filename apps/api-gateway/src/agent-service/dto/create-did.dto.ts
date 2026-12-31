@@ -1,7 +1,9 @@
 import { trim } from '@credebl/common/cast.helper';
+import { ResponseMessages } from '@credebl/common/response-messages';
+import { DidMethod } from '@credebl/enum/enum';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { MaxLength, IsString, Matches, IsNotEmpty, IsOptional } from 'class-validator';
+import { MaxLength, IsString, Matches, IsNotEmpty, IsOptional, NotEquals } from 'class-validator';
 
 export class CreateDidDto {
 
@@ -26,6 +28,7 @@ export class CreateDidDto {
     @IsNotEmpty({ message: 'method is required' })
     @Transform(({ value }) => trim(value))
     @IsString({ message: 'method must be in string format.' })
+    @NotEquals(DidMethod.WEB, { message: ResponseMessages.agent.error.didWebNotSupported })
     method: string;
 
     @ApiPropertyOptional({example: 'bcovrin:testnet'})
