@@ -10,7 +10,7 @@ import { CloudWalletController } from '../cloud-wallet.controller';
 // OrgRoles/OrgRolesGuard directly: this branch predates develop's libs/org-roles/enums jest
 // moduleNameMapper fix (landed via #76) and hasn't rebased past it yet.
 describe('CloudWalletController -- base-wallet admin endpoints require PLATFORM_ADMIN', () => {
-  it.each(['getBaseWalletDetails', 'updateBaseWalletDetails'] as const)(
+  it.each(['configureBaseWallet', 'getBaseWalletDetails', 'updateBaseWalletDetails'] as const)(
     '%s is guarded by OrgRolesGuard and requires PLATFORM_ADMIN',
     (methodName) => {
       const handler = CloudWalletController.prototype[methodName];
