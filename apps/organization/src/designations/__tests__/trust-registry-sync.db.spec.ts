@@ -253,8 +253,20 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
         // NDI core then puts the DID on another organisation's entry, before the retry.
         const theirs = registry.add('Other Registry', did, 'CURRENT');
 
-        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED' });
+        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({
+          outcome: 'CONFIRMED',
+          entryId: theirs.id
+        });
         expect(await listingOf()).toMatchObject({ entryId: null, confirmedAt: expect.any(Date) });
+
+        // A caller that comes back after the confirmation still gets the entry's id, which is still not recorded (Kinzang).
+        registry.calls = [];
+        expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({
+          outcome: 'CONFIRMED',
+          entryId: theirs.id
+        });
+        expect(registry.calls).toEqual(['find', 'validate']);
+        expect(await listingOf()).toMatchObject({ entryId: null });
         registry.calls = [];
 
         expect(await sync.release(caller, ids.admin)).toMatchObject({ outcome: 'HELD' });
@@ -265,6 +277,24 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
         expect(alerted(TRUST_REGISTRY_ALERTS.ENDING_HELD)).toBe(1);
       }
     );
+
+    it('retries the lookup for a confirmed listing with no recorded id when the registry cannot be reached (Kinzang, #217)', async () => {
+      const caller = designation();
+      registry.failures.create = [new TrustRegistryRefusedError(400, 'orgName must be a string')];
+      await sync.list(caller, subject(), ids.admin);
+      const theirs = registry.add('Other Registry', did, 'CURRENT');
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED', entryId: theirs.id });
+      const { attempts } = await listingOf();
+      registry.calls = [];
+
+      registry.failures.find = [unreachable()];
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'RETRY' });
+      expect(await listingOf()).toMatchObject({ entryId: null, attempts: attempts + 1 });
+
+      expect(await sync.list(caller, subject(), ids.admin)).toMatchObject({ outcome: 'CONFIRMED', entryId: theirs.id });
+      expect(registry.writes()).toEqual([]);
+      expect(await listingOf()).toMatchObject({ entryId: null });
+    });
 
     it('records, once, that a create went unanswered, and not a create the registry refused (docs #33)', async () => {
       const caller = designation();

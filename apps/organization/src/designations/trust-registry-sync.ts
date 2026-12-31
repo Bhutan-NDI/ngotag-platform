@@ -282,8 +282,29 @@ export class TrustRegistrySync {
         return written;
       }
       ({ entryId } = written);
+    } else if (null === entryId) {
+      const found = await this.lookUpUnrecorded(locked);
+      if ('outcome' in found) {
+        return found;
+      }
+      ({ entryId } = found);
     }
     return this.confirm(locked, entryId);
+  }
+
+  /**
+   * A listing confirmed with no recorded id found an entry it does not take as ours (`write`). Kinzang's review of #217:
+   * each later caller still needs the entry's id, so it is looked up again and answered, but not recorded, so an
+   * ending still holds rather than terminating it.
+   */
+  private async lookUpUnrecorded(locked: LockedListing): Promise<ListOutcome | { entryId: number | null }> {
+    try {
+      const entry = await this.registry.findEntry(locked.listing.publishingDid);
+      return { entryId: entry?.id ?? null };
+    } catch (error) {
+      const attempts = await locked.recordFailure(reasonOf(error));
+      return this.classifyWriteFailure(error, `listing=${locked.listing.id}`, attempts);
+    }
   }
 
   /** The create or update; answers the entry's id once it is written. */
