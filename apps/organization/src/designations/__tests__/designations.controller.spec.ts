@@ -18,13 +18,15 @@ describe('DesignationsController (NATS)', () => {
   };
   const logger = { error: jest.fn() } as unknown as Logger;
   const ndiAccess = { remove: jest.fn(), restore: jest.fn() };
+  const withdrawals = { withdraw: jest.fn() };
   const controller = new DesignationsController(
     platform as unknown as PlatformDesignations,
     {} as never,
     ndiAccess as never,
     logger,
     {} as never,
-    {} as never
+    {} as never,
+    withdrawals as never
   );
 
   const rpcError = async (work: Promise<unknown>): Promise<Record<string, unknown>> => {
@@ -46,6 +48,17 @@ describe('DesignationsController (NATS)', () => {
     platform.list.mockResolvedValue({ items: [] });
     await controller.list({ userId: 'u1' });
     expect(platform.list).toHaveBeenCalledWith('u1', {});
+  });
+
+  it('withdraws an adoption for the organisation in the request, and passes on nothing else', async () => {
+    withdrawals.withdraw.mockResolvedValue({ version: 1 });
+    const payload = { userId: 'u1', orgId: 'o1', entityType: 'PARTNERSHIP', prepareNextVersion: true, version: 9 };
+
+    expect(await controller.withdrawAdoption(payload)).toEqual({ version: 1 });
+    expect(withdrawals.withdraw).toHaveBeenCalledWith('u1', 'o1', {
+      entityType: 'PARTNERSHIP',
+      prepareNextVersion: true
+    });
   });
 
   it('submits a designation for activation as the user who asked', async () => {

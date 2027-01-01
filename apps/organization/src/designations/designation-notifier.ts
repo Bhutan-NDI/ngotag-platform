@@ -60,6 +60,11 @@ export class EmailDesignationNotifier implements DesignationNotifier {
     await this.tellAdministrators(designations, line.slice(0, -1), line);
   }
 
+  async nextDraftWanted(designation: Designation, organisationName: string | null, entityType: string): Promise<void> {
+    const line = `${organisationName ?? 'The organisation'} has stopped new verifications for ${entityType} and is waiting for a new version of the proof request.`;
+    await this.tellAdministrators([designation], `New proof request version wanted for ${entityType}`, line);
+  }
+
   /** One email to each administrator who proposed or approved any of these designations. */
   private async tellAdministrators(designations: Designation[], subject: string, line: string): Promise<void> {
     const from = await this.emailFrom();

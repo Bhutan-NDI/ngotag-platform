@@ -25,7 +25,12 @@ const PRINCIPAL = 'ndi-service@ndi.bt';
   let decisions: DesignationDecisionsService;
   const keycloak = { getManagementToken: jest.fn(), getUserClientRoles: jest.fn(), removeUserClientRoles: jest.fn() };
   const gateway = { acceptInvitation: jest.fn(), sendProofRequest: jest.fn() };
-  const notifier = { ndiAccessGranted: jest.fn(), declined: jest.fn(), ndiAccessRemoved: jest.fn() };
+  const notifier = {
+    ndiAccessGranted: jest.fn(),
+    declined: jest.fn(),
+    ndiAccessRemoved: jest.fn(),
+    nextDraftWanted: jest.fn()
+  };
   const ids = {
     dorji: randomUUID(),
     pema: randomUUID(),

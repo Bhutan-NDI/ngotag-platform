@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@credebl/prisma-service';
 import { DesignationsService } from './designations.service';
 import {
@@ -17,6 +18,29 @@ export interface AdoptionVersionView {
   adoptedAt: Date;
   withdrawnByName: string | null;
   withdrawnAt: Date | null;
+}
+
+export const VERSION_FIELDS = {
+  version: true,
+  status: true,
+  adoptedBy: true,
+  adoptedAt: true,
+  withdrawnBy: true,
+  withdrawnAt: true
+} as const;
+
+export function versionView(
+  row: Prisma.adopted_proof_requestsGetPayload<{ select: typeof VERSION_FIELDS }>,
+  names: Map<string, string>
+): AdoptionVersionView {
+  return {
+    version: row.version,
+    status: row.status,
+    adoptedByName: names.get(row.adoptedBy) ?? null,
+    adoptedAt: row.adoptedAt,
+    withdrawnByName: (row.withdrawnBy && names.get(row.withdrawnBy)) || null,
+    withdrawnAt: row.withdrawnAt
+  };
 }
 
 export interface EntityTypeView {
@@ -53,7 +77,7 @@ export interface AdoptionDraftView {
   objection: null;
 }
 
-const labelOf = (entityType: string): string => entityType.replace(/[_-]+/g, ' ').trim().toLowerCase();
+export const labelOf = (entityType: string): string => entityType.replace(/[_-]+/g, ' ').trim().toLowerCase();
 
 /** What an authority's members read about its adoptions (FLOW-ORG-03 steps 3 and 7). Changes nothing. */
 @Injectable()
@@ -72,16 +96,7 @@ export class AdoptionConsoleService {
     const [adopted, drafts, organisationName, ndiAccess] = await Promise.all([
       this.prisma.adopted_proof_requests.findMany({
         where: { designationId },
-        select: {
-          designationId: true,
-          entityType: true,
-          version: true,
-          status: true,
-          adoptedBy: true,
-          adoptedAt: true,
-          withdrawnBy: true,
-          withdrawnAt: true
-        },
+        select: { designationId: true, entityType: true, ...VERSION_FIELDS },
         orderBy: { version: 'desc' }
       }),
       this.prisma.proof_request_drafts.findMany({
@@ -92,7 +107,6 @@ export class AdoptionConsoleService {
       this.designations.ndiAccessInForce(active[0])
     ]);
     const names = await this.designations.namesOf(adopted.flatMap((row) => [row.adoptedBy, row.withdrawnBy]));
-    const nameOf = (userId: string | null): string | null => (userId && names.get(userId)) || null;
 
     const entityTypes = active.flatMap((designation) =>
       [...new Set(designation.scope.map((item) => item.entityType))].map((entityType) => {
@@ -101,14 +115,7 @@ export class AdoptionConsoleService {
         return {
           entityType,
           entityTypeLabel: labelOf(entityType),
-          versions: adopted.filter(isThis).map((row) => ({
-            version: row.version,
-            status: row.status,
-            adoptedByName: nameOf(row.adoptedBy),
-            adoptedAt: row.adoptedAt,
-            withdrawnByName: nameOf(row.withdrawnBy),
-            withdrawnAt: row.withdrawnAt
-          })),
+          versions: adopted.filter(isThis).map((row) => versionView(row, names)),
           draftReady: drafts.some(isThis),
           objection: null
         };
