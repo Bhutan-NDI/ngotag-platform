@@ -92,6 +92,23 @@ function checkField(value: unknown, where: string, ids: Set<string>): { cid: boo
   return { cid: paths.every((path) => CID_PATH === path), issuer: false };
 }
 
+export interface RequestedItem {
+  label: string;
+  why: string;
+}
+
+/** What a checked proof request asks of the citizen, and why: every field but the filters on the issuer. */
+export function requestedItems(definition: unknown): RequestedItem[] {
+  const { input_descriptors: descriptors } = definition as {
+    // eslint-disable-next-line camelcase
+    input_descriptors: { constraints: { fields: { id: string; purpose: string; path: string[] }[] } }[];
+  };
+  return descriptors
+    .flatMap((descriptor) => descriptor.constraints.fields)
+    .filter((field) => !field.path.every((path) => ISSUER_PATHS.has(path)))
+    .map((field) => ({ label: field.id, why: field.purpose }));
+}
+
 /** Returns true when the descriptor asks for the citizen ID number. */
 function checkDescriptor(value: unknown, where: string, seen: Set<string>, fieldIds: Set<string>): boolean {
   const descriptor = only(value, ['id', 'name', 'purpose', 'schema', 'constraints'], where);

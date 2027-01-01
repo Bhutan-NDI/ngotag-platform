@@ -1,6 +1,7 @@
 import { Controller, HttpException, Logger } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { toRpc } from '../organisation-invitations/organisation-invitations.controller';
+import { AdoptionConsoleService } from './adoption-console.service';
 import { AdoptionDraftsService, ProofRequestDraftInput } from './adoption-drafts.service';
 import { DesignationDecisionsService } from './designation-decisions.service';
 import { DESIGNATION_COMMANDS } from './designations.commands';
@@ -34,7 +35,8 @@ export class DesignationsController {
     private readonly decisions: DesignationDecisionsService,
     private readonly ndiAccess: NdiAccessService,
     private readonly logger: Logger,
-    private readonly drafts: AdoptionDraftsService
+    private readonly drafts: AdoptionDraftsService,
+    private readonly adoptions: AdoptionConsoleService
   ) {}
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.propose })
@@ -126,6 +128,16 @@ export class DesignationsController {
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.restoreNdiAccess })
   restoreNdiAccess(@Payload() payload: OrganisationPayload & { designationId: string }): Promise<unknown> {
     return this.runForOrganisation(() => this.ndiAccess.restore(payload.userId, payload.orgId, payload.designationId));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.adoptionConsole })
+  adoptionConsole(@Payload() payload: { orgId: string }): Promise<unknown> {
+    return this.runForOrganisation(() => this.adoptions.console(payload.orgId));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.adoptionDraft })
+  adoptionDraft(@Payload() payload: { orgId: string; entityType: string }): Promise<unknown> {
+    return this.runForOrganisation(() => this.adoptions.draft(payload.orgId, payload.entityType));
   }
 
   private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {

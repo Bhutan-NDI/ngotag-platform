@@ -3,6 +3,7 @@ import { ClientsModule, Transport } from '@nestjs/microservices';
 import { CommonConstants } from '@credebl/common/common.constant';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { getNatsOptions } from '@credebl/common/nats.config';
+import { AdoptionsController } from './adoptions.controller';
 import { DesignationsController, PlatformDesignationsController } from './designations.controller';
 import { DesignationsService } from './designations.service';
 
@@ -20,7 +21,7 @@ import { DesignationsService } from './designations.service';
       }
     ])
   ],
-  controllers: [PlatformDesignationsController, DesignationsController],
+  controllers: [PlatformDesignationsController, DesignationsController, AdoptionsController],
   providers: [DesignationsService, NATSClient]
 })
 export class DesignationsModule {}
