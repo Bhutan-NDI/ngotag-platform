@@ -56,4 +56,18 @@ describe('DesignationsService (gateway)', () => {
       });
     }
   );
+
+  it('asks for the console and a draft of the organisation in the path', async () => {
+    const sendNatsMessage = jest.fn().mockResolvedValue({});
+    const proxy = {};
+    const service = new DesignationsService(proxy as never, { sendNatsMessage } as never);
+
+    await service.adoptionConsole('org-1');
+    await service.adoptionDraft('org-1', 'PARTNERSHIP');
+
+    expect(sendNatsMessage.mock.calls).toEqual([
+      [proxy, CMD.adoptionConsole, { orgId: 'org-1' }],
+      [proxy, CMD.adoptionDraft, { orgId: 'org-1', entityType: 'PARTNERSHIP' }]
+    ]);
+  });
 });

@@ -13,6 +13,7 @@ import { OrganisationInvitationsService } from '../../organisation-invitations/o
 import { IdentityConfirmationController } from '../../user/identity-confirmation.controller';
 import { UserController } from '../../user/user.controller';
 import { UserService } from '../../user/user.service';
+import { AdoptionsController } from '../adoptions.controller';
 import { DesignationsController, PlatformDesignationsController } from '../designations.controller';
 import { DesignationsService } from '../designations.service';
 
@@ -23,7 +24,7 @@ const guardsOf = (target: unknown): unknown[] => Reflect.getMetadata(GUARDS_META
 describe('DESIGNATIONS_ENABLED', () => {
   let app: INestApplication;
   const services = {
-    designations: { listForPlatform: jest.fn(), list: jest.fn() },
+    designations: { listForPlatform: jest.fn(), list: jest.fn(), adoptionConsole: jest.fn(), adoptionDraft: jest.fn() },
     invitations: { listForInvitee: jest.fn(), rootStatus: jest.fn() },
     users: { getProfile: jest.fn().mockResolvedValue({ id: 'user-1', isIdentityConfirmed: false }) },
     nats: { sendNatsMessage: jest.fn() }
@@ -37,6 +38,8 @@ describe('DESIGNATIONS_ENABLED', () => {
   const routes = [
     '/platform/designations',
     `/orgs/${ORG_ID}/designations`,
+    `/orgs/${ORG_ID}/foundational/console`,
+    `/orgs/${ORG_ID}/foundational/drafts/PARTNERSHIP`,
     '/platform/organisation-invitations/root-status',
     '/users/organisation-invitations',
     '/users/identity-confirmation/status'
@@ -48,6 +51,7 @@ describe('DESIGNATIONS_ENABLED', () => {
         UserController,
         PlatformDesignationsController,
         DesignationsController,
+        AdoptionsController,
         OrganisationInvitationsController,
         IdentityConfirmationController
       ],
@@ -83,6 +87,7 @@ describe('DESIGNATIONS_ENABLED', () => {
   it.each([
     PlatformDesignationsController,
     DesignationsController,
+    AdoptionsController,
     OrganisationInvitationsController,
     IdentityConfirmationController
   ])('%p is switched off as a whole, before anyone is authenticated', (controller) => {

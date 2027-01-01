@@ -23,6 +23,7 @@ describe('DesignationsController (NATS)', () => {
     {} as never,
     ndiAccess as never,
     logger,
+    {} as never,
     {} as never
   );
 

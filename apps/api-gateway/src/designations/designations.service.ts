@@ -29,6 +29,14 @@ export class DesignationsService {
     });
   }
 
+  adoptionConsole(orgId: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.adoptionConsole, { orgId });
+  }
+
+  adoptionDraft(orgId: string, entityType: string): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.adoptionDraft, { orgId, entityType });
+  }
+
   approve(userId: string, designationId: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.approve, { userId, designationId });
   }

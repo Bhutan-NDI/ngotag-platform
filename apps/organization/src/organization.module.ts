@@ -54,6 +54,7 @@ import {
   NdiServicePrincipal
 } from './designations/designations.types';
 import { DesignationsController } from './designations/designations.controller';
+import { AdoptionConsoleService } from './designations/adoption-console.service';
 import { AdoptionDraftsService } from './designations/adoption-drafts.service';
 import { DESIGNATION_NOTIFIER, DesignationDecisionsService } from './designations/designation-decisions.service';
 import { EmailDesignationNotifier } from './designations/designation-notifier';
@@ -149,6 +150,7 @@ import {
     DesignationDecisionsService,
     NdiAccessService,
     AdoptionDraftsService,
+    AdoptionConsoleService,
     // NDI's service account, which accepts through the gateway what an authority's owner grants it
     { provide: PRINCIPAL_SETTINGS, useFactory: (): PrincipalSettings | null => principalSettings() },
     {

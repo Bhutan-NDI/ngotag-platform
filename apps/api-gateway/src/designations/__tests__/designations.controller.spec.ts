@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { OrgRoles } from 'libs/org-roles/enums';
 import { ROLES_KEY } from '../../authz/decorators/roles.decorator';
+import { AdoptionsController } from '../adoptions.controller';
 import { DesignationsController } from '../designations.controller';
 import { DeclineDesignationDto } from '../dtos/designation.dto';
 
@@ -27,7 +28,9 @@ describe('DesignationsController', () => {
 
   it.each([
     ['list', prototype.list],
-    ['read', prototype.read]
+    ['read', prototype.read],
+    ['console', AdoptionsController.prototype.console],
+    ['draft', AdoptionsController.prototype.draft]
   ])('%s is open to every member, who reads it with the decision disabled', (_name, handler) => {
     expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual(
       expect.arrayContaining([OrgRoles.OWNER, OrgRoles.MEMBER, OrgRoles.VERIFIER])
