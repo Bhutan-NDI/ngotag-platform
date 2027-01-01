@@ -821,7 +821,11 @@ export const ResponseMessages = {
       issuerDetailsNotFound: 'Issuer details not found.',
       templateNameAlreadyExist: 'Template name already exists for this issuer.',
       deleteTemplate: 'Error while deleting template.',
-      failedDeleteTemplate: '[createTemplate] compensating delete FAILED for templateId='
+      failedDeleteTemplate: '[createTemplate] compensating delete FAILED for templateId=',
+      adoptedNotEditable:
+        'This template is adopted for an entity type, so it cannot be changed. Create a new template and adopt that one instead.',
+      adoptedNotDeletable:
+        'This template has been adopted for an entity type, so it is kept on record and cannot be deleted.'
     }
   },
   oidcIssuerSession: {

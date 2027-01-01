@@ -1,5 +1,5 @@
 /* eslint-disable camelcase */
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { IssuerMetadata, IssuerUpdation, OrgAgent } from '../interfaces/oid4vc-issuance.interfaces';
 // eslint-disable-next-line camelcase
 import { Prisma, credential_templates, oidc_issuer, org_agents } from '@prisma/client';
@@ -415,9 +415,14 @@ export class Oid4vcIssuanceRepository {
 
   async updateTemplate(templateId: string, data: Partial<credential_templates>): Promise<credential_templates> {
     try {
-      return await this.prisma.credential_templates.update({
-        where: { id: templateId },
-        data
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "credential_templates" WHERE "id" = ${templateId} FOR UPDATE`;
+        if (
+          await tx.adopted_credential_templates.count({ where: { credentialTemplateId: templateId, status: 'ACTIVE' } })
+        ) {
+          throw new ConflictException(ResponseMessages.oidcTemplate.error.adoptedNotEditable);
+        }
+        return tx.credential_templates.update({ where: { id: templateId }, data });
       });
     } catch (error) {
       this.logger.error(`Error in updateTemplate: ${error.message}`);
@@ -427,8 +432,10 @@ export class Oid4vcIssuanceRepository {
 
   async deleteTemplate(templateId: string): Promise<credential_templates> {
     try {
-      return await this.prisma.credential_templates.delete({
-        where: { id: templateId }
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "credential_templates" WHERE "id" = ${templateId} FOR UPDATE`;
+        await this.assertNeverAdopted(tx, { id: templateId });
+        return tx.credential_templates.delete({ where: { id: templateId } });
       });
     } catch (error) {
       this.logger.error(`Error in deleteTemplate: ${error.message}`);
@@ -438,12 +445,24 @@ export class Oid4vcIssuanceRepository {
 
   async deleteTemplatesByIssuerId(issuerId: string): Promise<{ count: number }> {
     try {
-      return await this.prisma.credential_templates.deleteMany({
-        where: { issuerId }
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "credential_templates" WHERE "issuerId" = ${issuerId}::uuid ORDER BY "id" FOR UPDATE`;
+        await this.assertNeverAdopted(tx, { issuerId });
+        return tx.credential_templates.deleteMany({ where: { issuerId } });
       });
     } catch (error) {
       this.logger.error(`Error in deleteTemplatesByIssuerId: ${error.message}`);
       throw error;
+    }
+  }
+
+  /** Withdrawn adoptions count too: they stay on record, and the record refers to the template. */
+  private async assertNeverAdopted(
+    tx: Prisma.TransactionClient,
+    credentialTemplate: Prisma.credential_templatesWhereInput
+  ): Promise<void> {
+    if (await tx.adopted_credential_templates.count({ where: { credentialTemplate } })) {
+      throw new ConflictException(ResponseMessages.oidcTemplate.error.adoptedNotDeletable);
     }
   }
 }
