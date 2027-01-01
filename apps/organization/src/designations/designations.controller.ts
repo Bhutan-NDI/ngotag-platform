@@ -2,6 +2,7 @@ import { Controller, HttpException, Logger } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { toRpc } from '../organisation-invitations/organisation-invitations.controller';
 import { AdoptionConsoleService } from './adoption-console.service';
+import { AdoptionWithdrawalInput, AdoptionWithdrawalService } from './adoption-withdrawal.service';
 import { AdoptionDraftsService, ProofRequestDraftInput } from './adoption-drafts.service';
 import { DesignationDecisionsService } from './designation-decisions.service';
 import { DESIGNATION_COMMANDS } from './designations.commands';
@@ -36,7 +37,8 @@ export class DesignationsController {
     private readonly ndiAccess: NdiAccessService,
     private readonly logger: Logger,
     private readonly drafts: AdoptionDraftsService,
-    private readonly adoptions: AdoptionConsoleService
+    private readonly adoptions: AdoptionConsoleService,
+    private readonly withdrawals: AdoptionWithdrawalService
   ) {}
 
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.propose })
@@ -138,6 +140,12 @@ export class DesignationsController {
   @MessagePattern({ cmd: DESIGNATION_COMMANDS.adoptionDraft })
   adoptionDraft(@Payload() payload: { orgId: string; entityType: string }): Promise<unknown> {
     return this.runForOrganisation(() => this.adoptions.draft(payload.orgId, payload.entityType));
+  }
+
+  @MessagePattern({ cmd: DESIGNATION_COMMANDS.withdrawAdoption })
+  withdrawAdoption(@Payload() payload: OrganisationPayload & AdoptionWithdrawalInput): Promise<unknown> {
+    const { userId, orgId, entityType, prepareNextVersion } = payload;
+    return this.runForOrganisation(() => this.withdrawals.withdraw(userId, orgId, { entityType, prepareNextVersion }));
   }
 
   private async runForOrganisation<T>(work: () => Promise<T>): Promise<T> {

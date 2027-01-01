@@ -21,5 +21,6 @@ export const DESIGNATION_COMMANDS = {
   restoreNdiAccess: 'designation-ndi-access-restore',
   offerDraft: 'designation-proof-request-draft-offer',
   adoptionConsole: 'designation-adoption-console',
-  adoptionDraft: 'designation-adoption-draft'
+  adoptionDraft: 'designation-adoption-draft',
+  withdrawAdoption: 'designation-adoption-withdraw'
 };

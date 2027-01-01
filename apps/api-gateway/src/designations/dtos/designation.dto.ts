@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEmail,
   IsIn,
   IsInt,
@@ -147,4 +148,11 @@ export class DeclineDesignationDto {
   @IsNotEmpty()
   @MaxLength(2000)
   reason: string;
+}
+
+export class WithdrawAdoptionDto {
+  @ApiPropertyOptional({ description: 'Ask NDI to prepare the next version (FLOW-ORG-03 A1)', default: false })
+  @IsOptional()
+  @IsBoolean()
+  prepareNextVersion?: boolean;
 }

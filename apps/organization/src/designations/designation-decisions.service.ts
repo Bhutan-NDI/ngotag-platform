@@ -88,6 +88,8 @@ export interface DesignationNotifier {
   declined(designation: Designation, organisationName: string | null, declinedByName: string | null): Promise<void>;
   /** Tells the administrators of every affected designation that the authority took NDI's access away. */
   ndiAccessRemoved(designations: Designation[], organisationName: string | null): Promise<void>;
+  /** Asks the administrators for the next draft, when the authority stopped an entity type to change what is asked (A1). */
+  nextDraftWanted(designation: Designation, organisationName: string | null, entityType: string): Promise<void>;
 }
 
 /**

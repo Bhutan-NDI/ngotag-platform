@@ -2,7 +2,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { NATSClient } from '@credebl/common/NATSClient';
 import { DESIGNATION_COMMANDS as CMD } from 'apps/organization/src/designations/designations.commands';
-import { ListDesignationsQueryDto, OfferProofRequestDraftDto, ProposeDesignationDto } from './dtos/designation.dto';
+import {
+  ListDesignationsQueryDto,
+  OfferProofRequestDraftDto,
+  ProposeDesignationDto,
+  WithdrawAdoptionDto
+} from './dtos/designation.dto';
 
 /** Forwards to the organisation service, which decides every rule against its own records. Only the user's id is sent (S2, S3). */
 @Injectable()
@@ -35,6 +40,20 @@ export class DesignationsService {
 
   adoptionDraft(orgId: string, entityType: string): Promise<unknown> {
     return this.nats.sendNatsMessage(this.proxy, CMD.adoptionDraft, { orgId, entityType });
+  }
+
+  withdrawAdoption(
+    userId: string,
+    orgId: string,
+    entityType: string,
+    { prepareNextVersion }: WithdrawAdoptionDto
+  ): Promise<unknown> {
+    return this.nats.sendNatsMessage(this.proxy, CMD.withdrawAdoption, {
+      userId,
+      orgId,
+      entityType,
+      prepareNextVersion
+    });
   }
 
   approve(userId: string, designationId: string): Promise<unknown> {

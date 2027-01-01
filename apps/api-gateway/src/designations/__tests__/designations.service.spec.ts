@@ -70,4 +70,19 @@ describe('DesignationsService (gateway)', () => {
       [proxy, CMD.adoptionDraft, { orgId: 'org-1', entityType: 'PARTNERSHIP' }]
     ]);
   });
+
+  it('forwards a withdrawal with who asks, and for which organisation and entity type', async () => {
+    const sendNatsMessage = jest.fn().mockResolvedValue({ version: 1 });
+    const proxy = {};
+    const service = new DesignationsService(proxy as never, { sendNatsMessage } as never);
+
+    await service.withdrawAdoption('user-1', 'org-1', 'PARTNERSHIP', { prepareNextVersion: true });
+
+    expect(sendNatsMessage).toHaveBeenCalledWith(proxy, CMD.withdrawAdoption, {
+      userId: 'user-1',
+      orgId: 'org-1',
+      entityType: 'PARTNERSHIP',
+      prepareNextVersion: true
+    });
+  });
 });

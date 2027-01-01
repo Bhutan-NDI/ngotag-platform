@@ -5,7 +5,7 @@ import { OrgRoles } from 'libs/org-roles/enums';
 import { ROLES_KEY } from '../../authz/decorators/roles.decorator';
 import { AdoptionsController } from '../adoptions.controller';
 import { DesignationsController } from '../designations.controller';
-import { DeclineDesignationDto } from '../dtos/designation.dto';
+import { DeclineDesignationDto, WithdrawAdoptionDto } from '../dtos/designation.dto';
 
 const guardsOf = (handler: unknown): string[] =>
   ((Reflect.getMetadata(GUARDS_METADATA, handler) ?? []) as { name?: string }[]).map((guard) => guard.name ?? '');
@@ -17,7 +17,8 @@ describe('DesignationsController', () => {
     ['accept', prototype.accept],
     ['decline', prototype.decline],
     ['removeNdiAccess', prototype.removeNdiAccess],
-    ['restoreNdiAccess', prototype.restoreNdiAccess]
+    ['restoreNdiAccess', prototype.restoreNdiAccess],
+    ['withdraw', AdoptionsController.prototype.withdraw]
   ])(
     "%s is an OWNER's act in their own session: an organisation's client token is refused (A2, S9)",
     (_name, handler) => {
@@ -48,5 +49,16 @@ describe('DeclineDesignationDto', () => {
     expect(await errorsFor({})).toEqual(['reason']);
     expect(await errorsFor({ reason: '' })).toEqual(['reason']);
     expect(await errorsFor({ reason: 'x'.repeat(2001) })).toEqual(['reason']);
+  });
+});
+
+describe('WithdrawAdoptionDto', () => {
+  const errorsFor = async (body: Record<string, unknown>): Promise<string[]> =>
+    (await validate(plainToInstance(WithdrawAdoptionDto, body))).map((error) => error.property);
+
+  it('takes prepareNextVersion as true, false or left out', async () => {
+    expect(await errorsFor({})).toEqual([]);
+    expect(await errorsFor({ prepareNextVersion: false })).toEqual([]);
+    expect(await errorsFor({ prepareNextVersion: 'yes' })).toEqual(['prepareNextVersion']);
   });
 });
